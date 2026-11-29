@@ -1,0 +1,18 @@
+{
+  "available": true,
+  "status": "Current release",
+  "version": "0.1.0",
+  "build": "34512",
+  "releaseDate": "2026-11-29",
+  "architecture": "universal",
+  "apk": "https://drive.google.com/file/d/1LJrApz9yVZ4LS5dbsGvTu4Rsih6AUvMe/view?usp=drivesdk",
+  "localApk": "downloads/StudyShift-0.1.0-build-34512.apk",
+  "sha256": "80A8FAFC35F4CAF0084D8200CED2F8C21CEA47711FB64220C533A319F71C346A",
+  "notes": [
+    "Signed universal Android package for ARM64, ARM32 and x86_64 devices.",
+    "Overtime records keep actual time separate from credited hours and apply the configured threshold and 20-minute rule.",
+    "Work-hour detail labels use the saved overtime rate, and monthly shift and training summaries show the newest records first.",
+    "Roster PDFs without a recognized date grid remain in roster review instead of producing unrelated generic OCR event rows.",
+    "This signing identity is new. Existing debug installs require a fresh installation to use this release."
+  ]
+}
