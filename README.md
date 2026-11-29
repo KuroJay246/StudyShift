@@ -4,10 +4,11 @@ This static page has no account flow, analytics, telemetry, or schedule data. It
 
 ## Website
 
-The download page is published from `distribution-site/` with the repository's
-GitHub Pages workflow. Changes to this folder on `main` update the live page
-after the workflow succeeds. The APK is not included in the website artifact;
-the page links to the current Drive release.
+The download page is published from the `gh-pages` branch. The checked-in
+source remains `distribution-site/` on `main`; after a release is verified,
+run `tool/publish-download-site.ps1` to copy only that folder's tracked files
+to the Pages branch. The APK is not included in the website; the page links to
+the current Drive release.
 
 ## Local preview
 
