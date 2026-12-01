@@ -5,7 +5,7 @@
   "releaseDate": "2026-12-01",
   "architecture": "arm64-v8a",
   "apk": "https://drive.google.com/file/d/11bxyrRdu8Z-vAuasVHfsHFJaEEq9IrGa/view?usp=drivesdk",
-  "sha256": "070BC18C08181C5BA158FF649DBAB928E5F48B3988A9C1EBBB8A26E55B5CE807",
+  "sha256": "FB10241ABA20890F010318E8AC68649F41FFF5D3B961FEA5133AC480F3334203",
   "notes": [
     "Widget setup now previews the real home-screen layout with your schedule and selected appearance before saving.",
     "Today and Week widgets use clearer, responsive layouts; Week starts at 4 × 2 and remains resizable.",
