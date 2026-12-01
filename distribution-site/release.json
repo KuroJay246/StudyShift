@@ -1,14 +1,14 @@
 {
   "available": true,
   "status": "Private release",
-  "version": "0.2.38",
+  "version": "0.2.39",
   "releaseDate": "2026-12-01",
   "architecture": "arm64-v8a",
   "apk": "https://drive.google.com/file/d/11bxyrRdu8Z-vAuasVHfsHFJaEEq9IrGa/view?usp=drivesdk",
-  "sha256": "7D0EACF04188AC5D3C763050E85F987BFAD5FDD982737E887C7831CDF83C1024",
+  "sha256": "F20B1AD8F8F7B9985DA7E5FC608DF9A41BFCDB2EA2CB10947F86C0A0BCF5251C",
   "notes": [
-    "Restore schedules and their linked details without bringing back old app preferences.",
-    "Sparse roster grids can now reach review even when the file name does not say roster.",
-    "Updated StudyShift branding on the download page."
+    "Roster imports now combine matching code definitions while keeping different assignments distinct.",
+    "Imported shift titles use your saved workplace and confirmed code meaning; unknown codes stay unchanged.",
+    "The week widget now opens at the planned 4 × 2 size and remains resizable."
   ]
 }
