@@ -3,8 +3,6 @@
   const toggle = document.getElementById('themeToggle');
   const themeLabel = document.getElementById('themeLabel');
   const themeColor = document.querySelector('meta[name="theme-color"]');
-  const mobileMenu = document.querySelector('.mobile-nav');
-  const mobileMenuSummary = mobileMenu?.querySelector('summary');
   const storageKey = 'studyshift-download-theme';
 
   function setTheme(theme) {
@@ -40,65 +38,110 @@
     }
   });
 
-  mobileMenu?.addEventListener('toggle', () => {
-    mobileMenuSummary?.setAttribute(
-      'aria-label',
-      mobileMenu.open ? 'Close navigation menu' : 'Open navigation menu',
-    );
-  });
-
   const text = (id, value) => {
     const element = document.getElementById(id);
     if (element && value != null) element.textContent = String(value);
   };
 
+  function showUnavailable(message) {
+    text('releaseState', 'Unavailable');
+    text('releaseVersion', 'No verified release');
+    text('releaseDate', 'Release details are unavailable.');
+    text('detailsVersion', '');
+    text('architecture', '');
+    text('checksum', '');
+    text('downloadLabel', 'Download unavailable');
+    text('downloadStatus', message);
+
+    const link = document.getElementById('downloadLink');
+    link?.removeAttribute('href');
+    link?.setAttribute('aria-disabled', 'true');
+    document.getElementById('releaseState')?.setAttribute('data-state', 'unavailable');
+
+    document.getElementById('releaseNotes')?.replaceChildren();
+  }
+
+  function isAllowedDriveUrl(value) {
+    if (typeof value !== 'string') return false;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' &&
+        url.hostname === 'drive.google.com' &&
+        (url.port === '' || url.port === '443') &&
+        url.username === '' &&
+        url.password === '' &&
+        /^\/file\/d\/[A-Za-z0-9_-]+\/view\/?$/.test(url.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isVerifiedRelease(release) {
+    const releaseDate = typeof release?.releaseDate === 'string'
+      ? new Date(`${release.releaseDate}T12:00:00Z`)
+      : null;
+    const hasValidDate = releaseDate &&
+      Number.isFinite(releaseDate.getTime()) &&
+      releaseDate.toISOString().slice(0, 10) === release.releaseDate;
+
+    return release &&
+      release.available === true &&
+      typeof release.version === 'string' && /^\d+\.\d+\.\d+$/.test(release.version) &&
+      hasValidDate &&
+      ['universal', 'arm64-v8a'].includes(release.architecture) &&
+      typeof release.sha256 === 'string' && /^[A-Fa-f0-9]{64}$/.test(release.sha256) &&
+      Array.isArray(release.notes) &&
+      isAllowedDriveUrl(release.apk);
+  }
+
   async function loadRelease() {
-    if (window.location.protocol === 'file:') return;
+    if (window.location.protocol === 'file:') {
+      showUnavailable('Open the hosted page to check the current release.');
+      return;
+    }
 
     try {
       const response = await fetch('release.json', { cache: 'no-store' });
-      if (!response.ok) return;
+      if (!response.ok) {
+        showUnavailable('Current release information could not be loaded.');
+        return;
+      }
       const release = await response.json();
-      if (!release || release.available !== true) {
-        text('releaseState', 'No current download');
-        text('downloadLabel', 'Download unavailable');
-        text('downloadStatus', 'A signed Android package is not available right now.');
-        const link = document.getElementById('downloadLink');
-        link?.removeAttribute('href');
-        link?.setAttribute('aria-disabled', 'true');
+      if (!isVerifiedRelease(release)) {
+        showUnavailable('A verified Android release is not available right now.');
         return;
       }
 
-      text('releaseState', release.status || 'Android release');
-      text('releaseVersion', `StudyShift ${release.version || ''}`.trim());
-      text('buildNumber', release.build ? `Build ${release.build}` : '');
+      const releaseStatus = release.status === 'Current release'
+        ? 'Current'
+        : (release.status || 'Android release');
+      text('releaseState', releaseStatus);
+      document.getElementById('releaseState')?.removeAttribute('data-state');
+      text('releaseVersion', `Version ${release.version}`);
+      text('detailsVersion', release.version);
 
-      const date = release.releaseDate
-        ? new Date(`${release.releaseDate}T12:00:00Z`).toLocaleDateString(
-            undefined,
-            { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' },
-          )
-        : '';
-      const architecture = release.architecture === 'arm64-v8a'
-        ? 'ARM64'
-        : release.architecture === 'universal'
-          ? 'Universal Android'
-          : '';
-      text(
-        'releaseDate',
-        [date && `Released ${date}`, architecture].filter(Boolean).join(' · '),
+      const date = new Date(`${release.releaseDate}T12:00:00Z`).toLocaleDateString(
+        undefined,
+        { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' },
       );
+      const architecture = release.architecture === 'arm64-v8a'
+        ? 'ARM64 only'
+        : 'Universal Android';
+      text('architecture', architecture);
+      text('releaseDate', `Released ${date}`);
 
       const link = document.getElementById('downloadLink');
-      if (link && typeof release.apk === 'string' && /^https:\/\//i.test(release.apk)) {
+      if (link) {
         link.href = release.apk;
         link.removeAttribute('aria-disabled');
-      } else if (link) {
-        link.removeAttribute('href');
-        link.setAttribute('aria-disabled', 'true');
       }
+      text('downloadLabel', 'Download Android APK');
+      text(
+        'downloadStatus',
+        'Private Android release. Google sign-in may be required.',
+      );
 
-      text('checksum', release.sha256 || '');
+      text('checksum', release.sha256.toUpperCase());
       const notes = document.getElementById('releaseNotes');
       if (notes && Array.isArray(release.notes)) {
         notes.replaceChildren(
@@ -112,7 +155,7 @@
         );
       }
     } catch (_) {
-      // Keep the readable, verified fallback already present in the HTML.
+      showUnavailable('Current release information could not be loaded.');
     }
   }
 
