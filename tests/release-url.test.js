@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -151,10 +152,10 @@ test('the download page keeps release information concise and manifest-driven', 
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
-  assert.match(html, /assets\/studyshift-icon-master\.svg/);
-  assert.match(html, /assets\/studyshift-symbol\.svg/);
+  assert.match(html, /assets\/studyshift-icon-512\.png/);
+  assert.match(html, /assets\/studyshift-symbol\.png/);
   assert.match(html, /assets\/studyshift-wordmark\.svg/);
-  assert.match(html, /studyshift-icon-master\.svg" type="image\/svg\+xml" sizes="any"/);
+  assert.match(html, /studyshift-icon-512\.png" type="image\/png" sizes="512x512"/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
   assert.match(html, /id="install"/);
@@ -165,5 +166,15 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.match(css, /@media \(max-width: 520px\)/);
   assert.match(css, /html\[data-theme="dark"\]/);
   assert.match(css, /\.brand-logo[^}]*height: auto;[^}]*aspect-ratio: auto;[^}]*object-fit: contain;/);
-  assert.match(css, /\.brand-symbol[^}]*aspect-ratio: 1 \/ 1;[^}]*object-fit: contain;/);
+  assert.match(css, /\.brand-symbol-frame[^}]*overflow: hidden;/);
+  assert.match(css, /\.brand-symbol-frame[^}]*--mark-image-size: 70px;[^}]*--mark-left: -16px;[^}]*--mark-top: -14px;/);
+  assert.match(css, /\.brand-symbol[^}]*width: var\(--mark-image-size\);[^}]*height: var\(--mark-image-size\);/);
+});
+
+test('website raster branding is an exact copy of canonical app artwork', () => {
+  for (const name of ['studyshift-symbol.png', 'studyshift-icon-512.png']) {
+    const websiteAsset = fs.readFileSync(path.join(__dirname, '..', 'assets', name));
+    const canonicalAsset = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', name));
+    assert.deepEqual(crypto.createHash('sha256').update(websiteAsset).digest(), crypto.createHash('sha256').update(canonicalAsset).digest(), name);
+  }
 });

@@ -1,14 +1,14 @@
 {
   "available": true,
   "status": "Private release",
-  "version": "0.2.37",
+  "version": "0.2.38",
   "releaseDate": "2026-12-01",
   "architecture": "arm64-v8a",
   "apk": "https://drive.google.com/file/d/11bxyrRdu8Z-vAuasVHfsHFJaEEq9IrGa/view?usp=drivesdk",
-  "sha256": "E679302CE3E13D72E9C624520B4A5EF9F64EDE359C8899E997C71035D3349A88",
+  "sha256": "7D0EACF04188AC5D3C763050E85F987BFAD5FDD982737E887C7831CDF83C1024",
   "notes": [
-    "Work summaries distinguish scheduled hours, confirmed work and separately recorded extra time.",
-    "Smart Import drafts can be revisited; uncertain roster entries stay in review before saving.",
-    "Saved supervisor and shift-code records are reused to reduce duplicates during roster imports."
+    "Restore schedules and their linked details without bringing back old app preferences.",
+    "Sparse roster grids can now reach review even when the file name does not say roster.",
+    "Updated StudyShift branding on the download page."
   ]
 }
