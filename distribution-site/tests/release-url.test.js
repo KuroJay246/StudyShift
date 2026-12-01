@@ -76,7 +76,7 @@ test('accepts this project’s canonical Google Drive file link', async () => {
   assert.equal(elements.get('detailsVersion').textContent, '0.2.9');
   assert.equal(elements.get('architecture').textContent, 'ARM64 only');
   assert.match(elements.get('downloadStatus').textContent, /Private Android release/);
-  assert.match(elements.get('downloadStatus').textContent, /Google sign-in may be required/);
+  assert.match(elements.get('downloadStatus').textContent, /Drive may show a safety warning before download/);
   assert.equal(elements.get('releaseNotes').children.length, 1);
   assert.equal(elements.get('releaseState').attributes['data-state'], undefined);
 });
