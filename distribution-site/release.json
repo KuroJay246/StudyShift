@@ -1,14 +1,14 @@
 {
   "available": true,
   "status": "Private release",
-  "version": "0.2.39",
+  "version": "0.3.0",
   "releaseDate": "2026-12-01",
   "architecture": "arm64-v8a",
   "apk": "https://drive.google.com/file/d/11bxyrRdu8Z-vAuasVHfsHFJaEEq9IrGa/view?usp=drivesdk",
-  "sha256": "F20B1AD8F8F7B9985DA7E5FC608DF9A41BFCDB2EA2CB10947F86C0A0BCF5251C",
+  "sha256": "070BC18C08181C5BA158FF649DBAB928E5F48B3988A9C1EBBB8A26E55B5CE807",
   "notes": [
-    "Roster imports now combine matching code definitions while keeping different assignments distinct.",
-    "Imported shift titles use your saved workplace and confirmed code meaning; unknown codes stay unchanged.",
-    "The week widget now opens at the planned 4 × 2 size and remains resizable."
+    "Widget setup now previews the real home-screen layout with your schedule and selected appearance before saving.",
+    "Today and Week widgets use clearer, responsive layouts; Week starts at 4 × 2 and remains resizable.",
+    "Schedule import review and schedule-only backup restore have been refined to make uncertain changes and fresh setup clearer."
   ]
 }
