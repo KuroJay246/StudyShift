@@ -152,10 +152,10 @@ test('the download page keeps release information concise and manifest-driven', 
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
-  assert.match(html, /assets\/studyshift-icon-512\.png/);
+  assert.match(html, /assets\/studyshift-symbol\.svg/);
   assert.match(html, /assets\/studyshift-symbol\.png/);
   assert.match(html, /assets\/studyshift-wordmark\.svg/);
-  assert.match(html, /studyshift-icon-512\.png" type="image\/png" sizes="512x512"/);
+  assert.match(html, /studyshift-symbol\.svg" type="image\/svg\+xml" sizes="any"/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
   assert.match(html, /id="install"/);
@@ -171,8 +171,8 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.match(css, /\.brand-symbol[^}]*width: var\(--mark-image-size\);[^}]*height: var\(--mark-image-size\);/);
 });
 
-test('website raster branding is an exact copy of canonical app artwork', () => {
-  for (const name of ['studyshift-symbol.png', 'studyshift-icon-512.png']) {
+test('website brand artwork is an exact copy of canonical app artwork', () => {
+  for (const name of ['studyshift-symbol.png', 'studyshift-symbol.svg']) {
     const websiteAsset = fs.readFileSync(path.join(__dirname, '..', 'assets', name));
     const canonicalAsset = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', name));
     assert.deepEqual(crypto.createHash('sha256').update(websiteAsset).digest(), crypto.createHash('sha256').update(canonicalAsset).digest(), name);
