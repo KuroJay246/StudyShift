@@ -138,7 +138,7 @@
       text('downloadLabel', 'Download Android APK');
       text(
         'downloadStatus',
-        'Private Android release. Google sign-in may be required.',
+        'Private Android release. Drive may show a safety warning before download.',
       );
 
       text('checksum', release.sha256.toUpperCase());
