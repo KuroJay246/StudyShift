@@ -152,10 +152,10 @@ test('the download page keeps release information concise and manifest-driven', 
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
-  assert.match(html, /assets\/studyshift-favicon\.svg\?v=20261201-logo3/);
+  assert.match(html, /assets\/studyshift-icon-512\.png\?v=20261201-logo4/);
   assert.match(html, /assets\/studyshift-symbol\.png/);
   assert.match(html, /assets\/studyshift-wordmark\.svg/);
-  assert.match(html, /studyshift-favicon\.svg\?v=20261201-logo3" type="image\/svg\+xml" sizes="any"/);
+  assert.match(html, /studyshift-icon-512\.png\?v=20261201-logo4" type="image\/png" sizes="512x512"/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
   assert.match(html, /id="install"/);
@@ -179,8 +179,8 @@ test('website brand artwork is an exact copy of canonical app artwork', () => {
   }
 });
 
-test('favicon uses the exact canonical mark with a compact view box', () => {
-  const canonical = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', 'studyshift-symbol.svg'), 'utf8');
-  const favicon = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-favicon.svg'), 'utf8');
-  assert.equal(favicon, canonical.replace('viewBox="0 0 108 108"', 'viewBox="14 14 80 80"'));
+test('favicon uses the exact square app icon artwork', () => {
+  const canonical = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', 'studyshift-icon-512.png'));
+  const favicon = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-icon-512.png'));
+  assert.deepEqual(favicon, canonical);
 });
