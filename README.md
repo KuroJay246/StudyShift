@@ -8,7 +8,7 @@ Open `index.html` directly or serve this folder with a static HTTP server. The p
 
 ## Current release package
 
-`release.json` identifies the signed `0.3.0` ARM64 package. Its SHA-256, package identity, version, signing certificate, manifest restrictions, install, and Galaxy in-place update were checked before publishing this page update. The file is in the existing StudyShift Releases Drive folder. Do not display internal build codes on the public page.
+`release.json` identifies the signed `0.3.1` ARM64 package. Its SHA-256, package identity, version, signing certificate, manifest restrictions, install, and Galaxy in-place update were checked before publishing this page update. The file is in the existing StudyShift Releases Drive folder. Do not display internal build codes on the public page.
 
 Drive access is separate from website publishing. The current APK is shared as anyone-with-the-link, read-only. The page itself is publicly accessible. StudyShift does not require an account; Google Drive may still show its standard download confirmation for APK files.
 

@@ -1,14 +1,14 @@
 {
   "available": true,
   "status": "Private release",
-  "version": "0.3.0",
-  "releaseDate": "2026-12-01",
+  "version": "0.3.1",
+  "releaseDate": "2026-12-03",
   "architecture": "arm64-v8a",
   "apk": "https://drive.google.com/file/d/11bxyrRdu8Z-vAuasVHfsHFJaEEq9IrGa/view?usp=drivesdk",
-  "sha256": "FB10241ABA20890F010318E8AC68649F41FFF5D3B961FEA5133AC480F3334203",
+  "sha256": "72A5710B67BFB3072608F2FE20ED5C151B09026231FAB9B46AB8CC4F3B23D2E2",
   "notes": [
-    "Widget setup now previews the real home-screen layout with your schedule and selected appearance before saving.",
-    "Today and Week widgets use clearer, responsive layouts; Week starts at 4 × 2 and remains resizable.",
-    "Schedule import review and schedule-only backup restore have been refined to make uncertain changes and fresh setup clearer."
+    "Added a Month Calendar widget and a Work Summary widget for your weekly hours.",
+    "Widget summaries use saved schedule and overtime records, with training excluded from work totals.",
+    "Encrypted backup saving now opens in Downloads and confirms where the file was saved."
   ]
 }
