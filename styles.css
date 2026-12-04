@@ -45,7 +45,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px soli
 .brand { display: inline-flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 10px; text-decoration: none; }
 .brand-symbol-frame { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; }
 .brand-symbol { display: block; width: 100%; height: 100%; object-fit: contain; }
-.brand-logo { display: block; width: 198px; height: auto; flex: 0 0 auto; aspect-ratio: auto; object-fit: contain; }
+.brand-logo { display: block; width: 198px; max-width: 100%; height: auto; flex: 0 1 auto; aspect-ratio: 400 / 90; object-fit: contain; }
 html[data-theme="dark"] .brand-logo { filter: brightness(0) invert(1); }
 .header-actions { display: flex; align-items: center; gap: 12px; }
 .header-download { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; padding-inline: 18px; border-radius: 12px; color: #FFF; background: var(--blue); font-size: 15px; font-weight: 720; text-decoration: none; }
