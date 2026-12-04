@@ -43,8 +43,8 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px soli
 
 .site-header { display: flex; min-height: 76px; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 10px; text-decoration: none; }
-.brand-symbol-frame { --mark-box: 42px; --mark-image-size: 70px; --mark-left: -16px; --mark-top: -14px; position: relative; display: block; width: var(--mark-box); height: var(--mark-box); flex: 0 0 var(--mark-box); overflow: hidden; }
-.brand-symbol { position: absolute; display: block; top: var(--mark-top); left: var(--mark-left); width: var(--mark-image-size); height: var(--mark-image-size); max-width: none; object-fit: contain; }
+.brand-symbol-frame { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; }
+.brand-symbol { display: block; width: 100%; height: 100%; object-fit: contain; }
 .brand-logo { display: block; width: 198px; height: auto; flex: 0 0 auto; aspect-ratio: auto; object-fit: contain; }
 html[data-theme="dark"] .brand-logo { filter: brightness(0) invert(1); }
 .header-actions { display: flex; align-items: center; gap: 12px; }
@@ -109,7 +109,7 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
 .update-help { max-width: 85ch; margin: 0 auto 34px; color: var(--muted); font-size: 12px; text-align: center; }
 .site-footer { display: flex; min-height: 70px; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; border-top: 1px solid var(--line); }
 .footer-brand { gap: 7px; }
-.footer-brand .brand-symbol-frame { --mark-box: 30px; --mark-image-size: 50px; --mark-left: -11.4px; --mark-top: -10px; }
+.footer-brand .brand-symbol-frame { width: 30px; height: 30px; flex-basis: 30px; }
 .footer-brand .brand-logo { width: 150px; }
 .footer-status { color: var(--muted); font-size: 13px; }
 
@@ -124,7 +124,7 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
   .wrap { width: min(calc(100% - 32px), var(--content)); }
   .site-header { min-height: 66px; gap: 8px; }
   .brand { gap: 7px; }
-  .brand-symbol-frame { --mark-box: 32px; --mark-image-size: 53px; --mark-left: -12px; --mark-top: -11px; }
+  .brand-symbol-frame { width: 32px; height: 32px; flex-basis: 32px; }
   .brand-logo { width: clamp(116px, 35vw, 148px); }
   .header-actions { gap: 7px; }
   .header-download { display: none; }
@@ -147,14 +147,14 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
   .support-card { padding: 18px; }
   .update-help { margin: 0 auto 24px; text-align: left; }
   .site-footer { min-height: 64px; }
-  .footer-brand .brand-symbol-frame { --mark-box: 27px; --mark-image-size: 45px; --mark-left: -10px; --mark-top: -9px; }
+  .footer-brand .brand-symbol-frame { width: 27px; height: 27px; flex-basis: 27px; }
   .footer-brand .brand-logo { width: 130px; }
   .footer-status { font-size: 12px; }
 }
 
 @media (max-width: 350px) {
   .wrap { width: min(calc(100% - 24px), var(--content)); }
-  .brand-symbol-frame { --mark-box: 28px; --mark-image-size: 47px; --mark-left: -11px; --mark-top: -9px; }
+  .brand-symbol-frame { width: 28px; height: 28px; flex-basis: 28px; }
   .brand-logo { width: 108px; }
   .header-download { padding-inline: 9px; }
 }

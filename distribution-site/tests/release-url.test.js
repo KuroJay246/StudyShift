@@ -152,10 +152,12 @@ test('the download page keeps release information concise and manifest-driven', 
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
-  assert.match(html, /assets\/studyshift-icon-512\.png\?v=20261201-logo4/);
-  assert.match(html, /assets\/studyshift-symbol\.png/);
-  assert.match(html, /assets\/studyshift-wordmark\.svg/);
-  assert.match(html, /studyshift-icon-512\.png\?v=20261201-logo4" type="image\/png" sizes="512x512"/);
+  assert.match(html, /assets\/studyshift-symbol\.svg\?v=20261203-brand3" type="image\/svg\+xml" sizes="any"/);
+  assert.match(html, /assets\/studyshift-favicon-32\.png\?v=20261203-brand3" type="image\/png" sizes="32x32"/);
+  assert.match(html, /studyshift-touch-icon-180\.png\?v=20261203-brand3" sizes="180x180"/);
+  assert.match(html, /assets\/studyshift-favicon\.svg\?v=20261203-brand3" width="80" height="80" alt=""/);
+  assert.match(html, /assets\/studyshift-wordmark\.svg\?v=20261203-brand3/);
+  assert.match(html, /release\.js\?v=20261203-brand3/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
   assert.match(html, /id="install"/);
@@ -166,9 +168,9 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.match(css, /@media \(max-width: 520px\)/);
   assert.match(css, /html\[data-theme="dark"\]/);
   assert.match(css, /\.brand-logo[^}]*height: auto;[^}]*aspect-ratio: auto;[^}]*object-fit: contain;/);
-  assert.match(css, /\.brand-symbol-frame[^}]*overflow: hidden;/);
-  assert.match(css, /\.brand-symbol-frame[^}]*--mark-image-size: 70px;[^}]*--mark-left: -16px;[^}]*--mark-top: -14px;/);
-  assert.match(css, /\.brand-symbol[^}]*width: var\(--mark-image-size\);[^}]*height: var\(--mark-image-size\);/);
+  assert.match(css, /\.brand-symbol-frame[^}]*width: 42px;[^}]*height: 42px;/);
+  assert.match(css, /\.brand-symbol[^}]*width: 100%;[^}]*height: 100%;[^}]*object-fit: contain;/);
+  assert.doesNotMatch(css, /\.brand-symbol-frame[^}]*overflow: hidden;/);
 });
 
 test('website brand artwork is an exact copy of canonical app artwork', () => {
@@ -183,4 +185,24 @@ test('favicon uses the exact square app icon artwork', () => {
   const canonical = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', 'studyshift-icon-512.png'));
   const favicon = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-icon-512.png'));
   assert.deepEqual(favicon, canonical);
+});
+
+test('small browser and touch icons use correctly sized canonical artwork', () => {
+  for (const [name, expectedSize] of [['studyshift-favicon-32.png', 32], ['studyshift-touch-icon-180.png', 180]]) {
+    const icon = fs.readFileSync(path.join(__dirname, '..', 'assets', name));
+    assert.equal(icon.toString('ascii', 1, 4), 'PNG', name);
+    assert.equal(icon.readUInt32BE(16), expectedSize, `${name} width`);
+    assert.equal(icon.readUInt32BE(20), expectedSize, `${name} height`);
+  }
+});
+
+test('wordmark uses a content-sized viewBox and remains proportionally scaled', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const wordmark = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-wordmark.svg'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+
+  assert.match(wordmark, /viewBox="0 0 290 58"/);
+  assert.match(wordmark, /<tspan fill="#0B1F5B">Study<\/tspan><tspan fill="#0D5BFF">Shift<\/tspan>/);
+  assert.equal((html.match(/studyshift-wordmark\.svg\?v=20261203-brand3/g) || []).length, 2);
+  assert.match(css, /\.brand-logo[^}]*height: auto;[^}]*object-fit: contain;/);
 });
