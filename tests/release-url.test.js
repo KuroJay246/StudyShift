@@ -20,11 +20,15 @@ async function loadReleaseUrl(apk, protocol = 'https:', releaseOverrides = {}) {
           detailsVersion: '',
           architecture: '',
           checksum: '',
+          fileSize: '',
+          minimumAndroid: '',
+          compatibilityNotice: '',
           downloadLabel: 'Download unavailable',
           downloadStatus: 'Checking release details',
         }[id] || '',
         setAttribute(name, value) { this.attributes[name] = String(value); },
         removeAttribute(name) { delete this.attributes[name]; },
+        closest() { return element('compatibilityNoticeRow'); },
         replaceChildren(...children) { this.children = children; },
       });
     }
@@ -32,8 +36,9 @@ async function loadReleaseUrl(apk, protocol = 'https:', releaseOverrides = {}) {
   };
   [
     'releaseState', 'releaseVersion', 'releaseDate', 'detailsVersion',
-    'architecture', 'checksum', 'downloadLabel', 'downloadStatus', 'releaseNotes',
-    'downloadLink',
+    'architecture', 'checksum', 'fileSize', 'minimumAndroid', 'compatibilityNotice',
+    'downloadLabel', 'downloadStatus', 'releaseNotes', 'downloadLink', 'fileSizeRow',
+    'minimumAndroidRow', 'compatibilityNoticeRow',
   ].forEach(element);
 
   const context = {
@@ -79,6 +84,95 @@ test('accepts this project’s canonical Google Drive file link', async () => {
   assert.match(elements.get('downloadStatus').textContent, /Drive may show a safety warning before download/);
   assert.equal(elements.get('releaseNotes').children.length, 1);
   assert.equal(elements.get('releaseState').attributes['data-state'], undefined);
+});
+
+test('renders a validated schema-v2 release without exposing internal build code', async () => {
+  const apkUrl = 'https://drive.google.com/uc?export=download&id=synthetic-file-id';
+  const fixture = {
+    schemaVersion: 2,
+    available: true,
+    applicationId: 'app.shiftstudy.mobile',
+    version: '0.4.2',
+    versionCode: 62024,
+    signingCertificateSha256: 'b'.repeat(64),
+    minimumSdk: 26,
+    architectures: ['arm64-v8a', 'armeabi-v7a', 'x86_64'],
+    apkUrl,
+    apkSha256: 'c'.repeat(64),
+    apkSizeBytes: 52_428_800,
+    releaseNotes: ['Synthetic v2 release note.'],
+    compatibilityNotice: 'Synthetic compatibility notice.',
+  };
+  const { link, elements } = await loadReleaseUrl(apkUrl, 'https:', fixture);
+
+  assert.equal(link.href, apkUrl);
+  assert.equal(link.attributes['aria-disabled'], undefined);
+  assert.equal(elements.get('releaseVersion').textContent, 'Version 0.4.2');
+  assert.equal(elements.get('detailsVersion').textContent, '0.4.2');
+  assert.equal(elements.get('architecture').textContent, 'Universal Android');
+  assert.equal(elements.get('fileSize').textContent, '50 MB');
+  assert.equal(elements.get('minimumAndroid').textContent, 'Android 8.0 and later');
+  assert.equal(elements.get('checksum').textContent, 'C'.repeat(64));
+  assert.equal(elements.get('releaseNotes').children[0].textContent, 'Synthetic v2 release note.');
+  assert.equal(elements.get('compatibilityNotice').textContent, 'Synthetic compatibility notice.');
+  assert.doesNotMatch(elements.get('downloadStatus').textContent, /62024/);
+});
+
+test('serves the current 0.4 manifest through the verified direct Drive URL', async () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'release.json'), 'utf8'),
+  );
+  const { link, elements } = await loadReleaseUrl(
+    manifest.apkUrl,
+    'https:',
+    manifest,
+  );
+
+  assert.equal(manifest.version, '0.4.0');
+  assert.equal(manifest.versionCode, 62032);
+  assert.equal(
+    manifest.apkUrl,
+    'https://drive.usercontent.google.com/download?id=1BZtp-At0VrojTOjJZcr5-vKmFhDFvhbH&export=download&confirm=t',
+  );
+  assert.equal(link.href, manifest.apkUrl);
+  assert.equal(link.attributes['aria-disabled'], undefined);
+  assert.equal(elements.get('releaseVersion').textContent, 'Version 0.4.0');
+});
+
+test('rejects schema-v2 manifests with invalid package identity or artifact metadata', async (t) => {
+  const apkUrl = 'https://drive.google.com/uc?export=download&id=synthetic-file-id';
+  const fixture = {
+    schemaVersion: 2,
+    available: true,
+    applicationId: 'app.shiftstudy.mobile',
+    version: '0.4.2',
+    versionCode: 62024,
+    signingCertificateSha256: 'b'.repeat(64),
+    minimumSdk: 26,
+    architectures: ['arm64-v8a'],
+    apkUrl,
+    apkSha256: 'c'.repeat(64),
+    apkSizeBytes: 52_428_800,
+    releaseNotes: ['Synthetic v2 release note.'],
+  };
+  for (const overrides of [
+    { applicationId: 'com.example.other' },
+    { apkSha256: 'not-a-checksum' },
+    { apkSizeBytes: 0 },
+    { apkUrl: 'https://evil.example/app.apk' },
+    { architectures: ['invented-abi'] },
+  ]) {
+    await t.test(JSON.stringify(overrides), async () => {
+      const { link, elements } = await loadReleaseUrl(apkUrl, 'https:', {
+        ...fixture,
+        ...overrides,
+      });
+      assert.equal(link.attributes.href, undefined);
+      assert.equal(link.attributes['aria-disabled'], 'true');
+      assert.equal(elements.get('releaseVersion').textContent, 'No verified release');
+      assert.equal(elements.get('releaseNotes').children.length, 0);
+    });
+  }
 });
 
 test('rejects non-Drive hosts and lookalike hosts', async (t) => {
@@ -152,14 +246,20 @@ test('the download page keeps release information concise and manifest-driven', 
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
-  assert.match(html, /assets\/studyshift-symbol\.svg\?v=20261203-brand3" type="image\/svg\+xml" sizes="any"/);
-  assert.match(html, /assets\/studyshift-favicon-32\.png\?v=20261203-brand3" type="image\/png" sizes="32x32"/);
-  assert.match(html, /studyshift-touch-icon-180\.png\?v=20261203-brand3" sizes="180x180"/);
-  assert.match(html, /assets\/studyshift-favicon\.svg\?v=20261203-brand3" width="80" height="80" alt=""/);
-  assert.match(html, /assets\/studyshift-wordmark\.svg\?v=20261203-brand3/);
-  assert.match(html, /release\.js\?v=20261203-brand3/);
+  assert.match(html, /assets\/studyshift-approved-favicon-512\.png\?v=20261205-mark2" type="image\/png" sizes="512x512"/);
+  assert.match(html, /assets\/studyshift-approved-favicon-48\.png\?v=20261205-mark2" type="image\/png" sizes="48x48"/);
+  assert.match(html, /assets\/studyshift-approved-favicon-32\.png\?v=20261205-mark2" type="image\/png" sizes="32x32"/);
+  assert.match(html, /studyshift-approved-touch-icon-180\.png\?v=20261205-mark2" sizes="180x180"/);
+  assert.match(html, /studyshift-symbol-approved\.png\?v=20261205-mark3" width="1024" height="1024" alt=""/);
+  assert.doesNotMatch(html, /studyshift-approved-mark\.png/);
+  assert.doesNotMatch(html, /studyshift-symbol\.svg/);
+  assert.match(html, /studyshift-wordmark\.svg\?v=20261205-mark2/);
+  assert.match(html, /release\.js\?v=20261205-mark2/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
+  assert.match(html, /id="fileSize"/);
+  assert.match(html, /id="minimumAndroid"/);
+  assert.match(html, /id="compatibilityNotice"/);
   assert.match(html, /id="install"/);
   assert.match(html, /Not available yet/);
   assert.doesNotMatch(html, /Build\s*\d+/i);
@@ -167,28 +267,22 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.match(css, /@media \(max-width: 820px\)/);
   assert.match(css, /@media \(max-width: 520px\)/);
   assert.match(css, /html\[data-theme="dark"\]/);
-  assert.match(css, /\.brand-logo[^}]*height: auto;[^}]*aspect-ratio: auto;[^}]*object-fit: contain;/);
-  assert.match(css, /\.brand-symbol-frame[^}]*width: 42px;[^}]*height: 42px;/);
-  assert.match(css, /\.brand-symbol[^}]*width: 100%;[^}]*height: 100%;[^}]*object-fit: contain;/);
-  assert.doesNotMatch(css, /\.brand-symbol-frame[^}]*overflow: hidden;/);
+  assert.match(css, /\.brand-logo[^}]*max-width: 100%;[^}]*height: auto;[^}]*aspect-ratio: 290 \/ 90;[^}]*object-fit: contain;/);
+  assert.match(css, /\.brand-symbol-frame[^}]*width: 42px;[^}]*height: 42px;[^}]*overflow: hidden;[^}]*border-radius: 10px;[^}]*background: #0B1F5B;/);
+  assert.match(css, /\.brand-symbol[^}]*width: 100%;[^}]*height: 100%;[^}]*object-fit: contain;[^}]*transform: scale\(1\.65\);/);
 });
 
-test('website brand artwork is an exact copy of canonical app artwork', () => {
-  for (const name of ['studyshift-symbol.png', 'studyshift-symbol.svg']) {
-    const websiteAsset = fs.readFileSync(path.join(__dirname, '..', 'assets', name));
-    const canonicalAsset = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', name));
-    assert.deepEqual(crypto.createHash('sha256').update(websiteAsset).digest(), crypto.createHash('sha256').update(canonicalAsset).digest(), name);
-  }
-});
-
-test('favicon uses the exact square app icon artwork', () => {
-  const canonical = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'assets', 'branding', 'studyshift-icon-512.png'));
-  const favicon = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-icon-512.png'));
-  assert.deepEqual(favicon, canonical);
-});
-
-test('small browser and touch icons use correctly sized canonical artwork', () => {
-  for (const [name, expectedSize] of [['studyshift-favicon-32.png', 32], ['studyshift-touch-icon-180.png', 180]]) {
+test('site logo uses the owner-approved mark and favicon files have the declared sizes', () => {
+  const approved = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-symbol-approved.png'));
+  assert.equal(approved.toString('ascii', 1, 4), 'PNG');
+  assert.equal(approved.readUInt32BE(16), 1024);
+  assert.equal(approved.readUInt32BE(20), 1024);
+  for (const [name, expectedSize] of [
+    ['studyshift-approved-favicon-32.png', 32],
+    ['studyshift-approved-favicon-48.png', 48],
+    ['studyshift-approved-touch-icon-180.png', 180],
+    ['studyshift-approved-favicon-512.png', 512],
+  ]) {
     const icon = fs.readFileSync(path.join(__dirname, '..', 'assets', name));
     assert.equal(icon.toString('ascii', 1, 4), 'PNG', name);
     assert.equal(icon.readUInt32BE(16), expectedSize, `${name} width`);
@@ -201,8 +295,9 @@ test('wordmark uses a content-sized viewBox and remains proportionally scaled', 
   const wordmark = fs.readFileSync(path.join(__dirname, '..', 'assets', 'studyshift-wordmark.svg'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
-  assert.match(wordmark, /viewBox="0 0 290 58"/);
+  assert.match(wordmark, /viewBox="0 0 290 90"/);
   assert.match(wordmark, /<tspan fill="#0B1F5B">Study<\/tspan><tspan fill="#0D5BFF">Shift<\/tspan>/);
-  assert.equal((html.match(/studyshift-wordmark\.svg\?v=20261203-brand3/g) || []).length, 2);
+  assert.match(html, /studyshift-wordmark\.svg\?v=20261205-mark2" width="290" height="90"/);
+  assert.equal((html.match(/studyshift-wordmark\.svg\?v=20261205-mark2/g) || []).length, 2);
   assert.match(css, /\.brand-logo[^}]*height: auto;[^}]*object-fit: contain;/);
 });

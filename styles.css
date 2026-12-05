@@ -43,9 +43,9 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px soli
 
 .site-header { display: flex; min-height: 76px; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 10px; text-decoration: none; }
-.brand-symbol-frame { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; }
-.brand-symbol { display: block; width: 100%; height: 100%; object-fit: contain; }
-.brand-logo { display: block; width: 198px; max-width: 100%; height: auto; flex: 0 1 auto; aspect-ratio: 400 / 90; object-fit: contain; }
+.brand-symbol-frame { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; overflow: hidden; border-radius: 10px; background: #0B1F5B; }
+.brand-symbol { display: block; width: 100%; height: 100%; object-fit: contain; transform: scale(1.65); transform-origin: center; }
+.brand-logo { display: block; width: 198px; max-width: 100%; height: auto; flex: 0 1 auto; aspect-ratio: 290 / 90; object-fit: contain; }
 html[data-theme="dark"] .brand-logo { filter: brightness(0) invert(1); }
 .header-actions { display: flex; align-items: center; gap: 12px; }
 .header-download { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; padding-inline: 18px; border-radius: 12px; color: #FFF; background: var(--blue); font-size: 15px; font-weight: 720; text-decoration: none; }
@@ -94,6 +94,9 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
 .release-details { margin-top: 13px; border-top: 1px solid var(--line); padding-top: 4px; }
 .release-details summary { display: inline-flex; min-height: 42px; align-items: center; cursor: pointer; color: var(--blue); font-size: 13px; font-weight: 720; }
 .apk-version { margin: 0 0 9px; color: var(--muted); font-size: 12px; }
+.manifest-detail[hidden], .compatibility-notice[hidden] { display: none; }
+.compatibility-notice { margin: 14px 0 0; padding: 11px 13px; border-left: 3px solid var(--blue); border-radius: 0 8px 8px 0; color: var(--muted); background: var(--accent); font-size: 13px; }
+.compatibility-notice strong { color: var(--ink); }
 .apk-version strong { color: var(--ink); }
 .checksum-label { margin: 10px 0 4px; color: var(--muted); font-size: 11px; font-weight: 700; }
 .release-details code { color: var(--ink); font-size: 10px; overflow-wrap: anywhere; }
@@ -109,7 +112,7 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
 .update-help { max-width: 85ch; margin: 0 auto 34px; color: var(--muted); font-size: 12px; text-align: center; }
 .site-footer { display: flex; min-height: 70px; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; border-top: 1px solid var(--line); }
 .footer-brand { gap: 7px; }
-.footer-brand .brand-symbol-frame { width: 30px; height: 30px; flex-basis: 30px; }
+.footer-brand .brand-symbol-frame { width: 30px; height: 30px; flex-basis: 30px; border-radius: 7px; }
 .footer-brand .brand-logo { width: 150px; }
 .footer-status { color: var(--muted); font-size: 13px; }
 
@@ -124,7 +127,7 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
   .wrap { width: min(calc(100% - 32px), var(--content)); }
   .site-header { min-height: 66px; gap: 8px; }
   .brand { gap: 7px; }
-  .brand-symbol-frame { width: 32px; height: 32px; flex-basis: 32px; }
+  .brand-symbol-frame { width: 32px; height: 32px; flex-basis: 32px; border-radius: 8px; }
   .brand-logo { width: clamp(116px, 35vw, 148px); }
   .header-actions { gap: 7px; }
   .header-download { display: none; }
@@ -147,14 +150,14 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
   .support-card { padding: 18px; }
   .update-help { margin: 0 auto 24px; text-align: left; }
   .site-footer { min-height: 64px; }
-  .footer-brand .brand-symbol-frame { width: 27px; height: 27px; flex-basis: 27px; }
+  .footer-brand .brand-symbol-frame { width: 27px; height: 27px; flex-basis: 27px; border-radius: 7px; }
   .footer-brand .brand-logo { width: 130px; }
   .footer-status { font-size: 12px; }
 }
 
 @media (max-width: 350px) {
   .wrap { width: min(calc(100% - 24px), var(--content)); }
-  .brand-symbol-frame { width: 28px; height: 28px; flex-basis: 28px; }
+  .brand-symbol-frame { width: 28px; height: 28px; flex-basis: 28px; border-radius: 7px; }
   .brand-logo { width: 108px; }
   .header-download { padding-inline: 9px; }
 }
