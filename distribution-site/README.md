@@ -8,14 +8,14 @@ Open `index.html` directly or serve this folder with a static HTTP server. The p
 
 ## Current release package
 
-`release.json` identifies the signed `0.3.1` ARM64 package. Its SHA-256, package identity, version, signing certificate, manifest restrictions, install, and Galaxy in-place update were checked before publishing this page update. The file is in the existing StudyShift Releases Drive folder. Do not display internal build codes on the public page.
+`release.json` identifies the signed StudyShift `0.4.0` ARM64 Stable release in a new immutable Drive file. The anonymous Drive download was streamed and verified at 48,049,391 bytes with SHA-256 `E2781350E276CA9451ED5B3FA41AF551DF9FFF3F1AB5264E3A407D94A3289161`. Drive access is set to anyone with the link, viewer. The live page displays the user-facing version only, not the internal version code.
 
-Drive access is separate from website publishing. The current APK is shared as anyone-with-the-link, read-only. The page itself is publicly accessible. StudyShift does not require an account; Google Drive may still show its standard download confirmation for APK files.
+Drive access is separate from website publishing. The APK is shared as anyone-with-the-link, read-only. The manifest uses Drive's direct file-download endpoint so the website and in-app updater receive the APK bytes; that endpoint was verified anonymously against the published size and SHA-256.
 
 The release signing identity must be preserved for in-place Android updates. If Android rejects an update because the signing identity differs, users should keep the existing app and data until a StudyShift backup is verified.
 
 ## Publishing
 
-The site is published from the `gh-pages` branch. Once the site text and a verified release entry are committed on `main`, run `tool/publish-download-site.ps1`. This publishes the site files only; it does not upload an APK, modify Drive access, or approve a release.
+The site is published from the `gh-pages` branch. After the site text and verified release entry are committed on `main`, run `tool/publish-download-site.ps1`. This publishes the site files only; it does not upload an APK or modify Drive access.
 
 Do not commit APKs, signing material, personal schedules, imports, or runtime screenshots to Git.

@@ -1,14 +1,27 @@
 {
+  "schemaVersion": 2,
   "available": true,
-  "status": "Private release",
-  "version": "0.3.1",
-  "releaseDate": "2026-12-03",
-  "architecture": "arm64-v8a",
-  "apk": "https://drive.google.com/file/d/11bxyrRdu8Z-vAuasVHfsHFJaEEq9IrGa/view?usp=drivesdk",
-  "sha256": "72A5710B67BFB3072608F2FE20ED5C151B09026231FAB9B46AB8CC4F3B23D2E2",
-  "notes": [
-    "Added a Month Calendar widget and a Work Summary widget for your weekly hours.",
-    "Widget summaries use saved schedule and overtime records, with training excluded from work totals.",
-    "Encrypted backup saving now opens in Downloads and confirms where the file was saved."
+  "status": "Stable release",
+  "version": "0.4.0",
+  "releaseDate": "2026-12-05",
+  "applicationId": "app.shiftstudy.mobile",
+  "versionCode": 62032,
+  "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
+  "minimumSdk": 26,
+  "architectures": [
+    "arm64-v8a"
+  ],
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1BZtp-At0VrojTOjJZcr5-vKmFhDFvhbH&export=download&confirm=t",
+  "apkSha256": "E2781350E276CA9451ED5B3FA41AF551DF9FFF3F1AB5264E3A407D94A3289161",
+  "apkSizeBytes": 48049391,
+  "compatibilityNotice": "Android 8.0 or newer on ARM64 devices.",
+  "releaseNotes": [
+    "Keep Work, Study and Personal schedules together in one planner.",
+    "Import work rosters on your device and review detected shifts before saving.",
+    "Record completed shifts and overtime, and keep coworker and supervisor details with your work schedule.",
+    "Organize classes, assignments, exams and reminders.",
+    "Add schedule widgets and create encrypted backups.",
+    "Check for verified app updates from About.",
+    "Fixed an issue that could leave all-day Personal events blank on Today."
   ]
 }

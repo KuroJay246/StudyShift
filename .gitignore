@@ -39,10 +39,16 @@ ss-galaxy-more-final.xml
 *.jpg
 *.jpeg
 *.png
+!/distribution-site/assets/studyshift-approved-favicon-32.png
+!/distribution-site/assets/studyshift-approved-favicon-48.png
+!/distribution-site/assets/studyshift-approved-favicon-512.png
+!/distribution-site/assets/studyshift-approved-touch-icon-180.png
+!/distribution-site/assets/studyshift-symbol-approved.png
 *.heic
 *.db
 *.sqlite
 *.sqlite3
+/distribution-site/downloads/*.apk
 
 # Keep generated product concept boards reviewable; runtime/private images stay ignored above.
 !/.impeccable/
