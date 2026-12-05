@@ -20,6 +20,27 @@ try {
     throw 'Could not create the isolated download page revision.'
   }
 
+  git fetch --no-tags origin refs/heads/gh-pages
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Could not inspect the published download page history.'
+  }
+  $publishedCommit = git rev-parse FETCH_HEAD
+  if ($LASTEXITCODE -ne 0 -or -not $publishedCommit) {
+    throw 'Could not identify the published download page revision.'
+  }
+
+  git merge-base --is-ancestor $publishedCommit $siteCommit
+  if ($LASTEXITCODE -ne 0) {
+    $siteTree = git rev-parse "$siteCommit^{tree}"
+    if ($LASTEXITCODE -ne 0 -or -not $siteTree) {
+      throw 'Could not inspect the download page contents.'
+    }
+    $siteCommit = git commit-tree $siteTree -p $publishedCommit -m 'Publish StudyShift download page'
+    if ($LASTEXITCODE -ne 0 -or -not $siteCommit) {
+      throw 'Could not preserve the published page history.'
+    }
+  }
+
   git push origin "${siteCommit}:refs/heads/gh-pages"
   if ($LASTEXITCODE -ne 0) { throw 'Could not publish the download page branch.' }
   Write-Output "Published the committed distribution-site folder as $siteCommit."
