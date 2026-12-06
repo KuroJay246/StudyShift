@@ -8,9 +8,9 @@ Open `index.html` directly or serve this folder with a static HTTP server. The p
 
 ## Current release package
 
-`release.json` is prepared for signed StudyShift `0.4.1` (version code 62061) in a new immutable Drive file. The artifact is 66,594,880 bytes with SHA-256 `1094FEC42D82D158B0E82F7FFDDE5133243C2CEF3DEDF76B7E7E38117A2EC821`. Anonymous download and link-sharing verification are pending. The live page displays the user-facing version only, not the internal version code.
+`release.json` identifies the signed StudyShift `0.4.1` (version code 62061) universal Android Stable release in a new immutable Drive file. The anonymous Drive download was verified at 66,594,880 bytes with SHA-256 `1094FEC42D82D158B0E82F7FFDDE5133243C2CEF3DEDF76B7E7E38117A2EC821`. Drive access is anyone-with-the-link, viewer. The live page displays the user-facing version only, not the internal version code.
 
-Drive access is separate from website publishing. The APK must be shared as anyone-with-the-link, read-only, before publishing the manifest. The manifest uses Drive's direct file-download endpoint so the website and in-app updater receive the APK bytes; that endpoint was verified anonymously against the published size and SHA-256.
+Drive access is separate from website publishing. The APK is shared as anyone-with-the-link, read-only. The manifest uses Drive's direct file-download endpoint so the website and in-app updater receive the APK bytes; that endpoint was verified anonymously against the published size and SHA-256.
 
 The release signing identity must be preserved for in-place Android updates. If Android rejects an update because the signing identity differs, users should keep the existing app and data until a StudyShift backup is verified.
 
