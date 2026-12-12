@@ -269,7 +269,8 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.match(css, /html\[data-theme="dark"\]/);
   assert.match(css, /\.brand-logo[^}]*max-width: 100%;[^}]*height: auto;[^}]*aspect-ratio: 290 \/ 90;[^}]*object-fit: contain;/);
   assert.match(css, /\.brand-symbol-frame[^}]*width: 42px;[^}]*height: 42px;[^}]*overflow: hidden;[^}]*border-radius: 10px;[^}]*background: #0B1F5B;/);
-  assert.match(css, /\.brand-symbol[^}]*width: 100%;[^}]*height: 100%;[^}]*object-fit: contain;[^}]*transform: scale\(1\.65\);/);
+  assert.match(css, /\.brand-symbol[^}]*width: 100%;[^}]*height: 100%;[^}]*object-fit: contain;/);
+  assert.doesNotMatch(css, /\.brand-symbol[^}]*transform:\s*scale\(/);
 });
 
 test('site logo uses the owner-approved mark and favicon files have the declared sizes', () => {
