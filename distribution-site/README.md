@@ -16,6 +16,6 @@ The release signing identity must be preserved for in-place Android updates. If 
 
 ## Publishing
 
-The site is published from the `gh-pages` branch. After the site text and verified release entry are committed on `main`, run `tool/publish-download-site.ps1`. This publishes the site files only; it does not upload an APK or modify Drive access.
+The site is published from the `gh-pages` branch. Before committing a new release entry, run `tool/verify-release-download.ps1 -ManifestPath distribution-site/release.json` from the repository root. It anonymously streams the APK and checks its ZIP signature, byte count and SHA-256 against the manifest. After the site text and verified release entry are committed on `main`, run `tool/publish-download-site.ps1`. This publishes the site files only; it does not upload an APK or modify Drive access.
 
 Do not commit APKs, signing material, personal schedules, imports, or runtime screenshots to Git.

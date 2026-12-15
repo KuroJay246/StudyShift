@@ -15,6 +15,8 @@ try {
     throw 'Commit the verified download page changes before publishing.'
   }
 
+  & (Join-Path $PSScriptRoot 'verify-release-download.ps1') -ManifestPath (Join-Path $repoRoot 'distribution-site\release.json')
+
   $siteCommit = git subtree split --prefix=distribution-site HEAD
   if ($LASTEXITCODE -ne 0 -or -not $siteCommit) {
     throw 'Could not create the isolated download page revision.'
