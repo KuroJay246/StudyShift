@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.4",
-  "releaseDate": "2026-12-15",
+  "version": "0.4.6",
+  "releaseDate": "2026-12-16",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62167,
+  "versionCode": 62205,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1773YQlFZsaIdU4BvRn0L_aP6dQe41udl&export=download&confirm=t",
-  "apkSha256": "2B535A01AF6674385A0C7384FB7AB15EEED8389DAB5E6E5F42B93FC601DDA65A",
-  "apkSizeBytes": 60382711,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1QH5S9vTlfoL7vajHcNExFo3DIBne655t&export=download&confirm=t",
+  "apkSha256": "82F26BDC1B1A990C3531A2440847B33C264AA61F1FAD7753020A232265A07171",
+  "apkSizeBytes": 60430115,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Improves Smart Import review and preserves source-backed coworker links for imported shifts.",
-    "Fixes encrypted restore of backups containing a completed call-out.",
-    "Clarifies Work Directory patterns, Shift Details actions and schedule widget empty states.",
-    "Keeps call-out overtime separate from tracked actual work time.",
-    "Improves Calendar overlap layout at enlarged text sizes."
+    "Fixes completed-shift finish-time corrections while preserving rostered hours and separate overtime.",
+    "Protects paused work intervals and encrypted backup recovery from ambiguous finish times.",
+    "Improves Smart Import review for saved shift codes and coworker changes.",
+    "Clarifies selected-shift overtime labels and actual-work totals.",
+    "Improves Today and schedule widget state after shift changes."
   ]
 }
