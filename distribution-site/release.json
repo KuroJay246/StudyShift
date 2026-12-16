@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.2",
-  "releaseDate": "2026-12-14",
+  "version": "0.4.4",
+  "releaseDate": "2026-12-15",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62120,
+  "versionCode": 62167,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,14 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1-4AXzb2gBseXYijCi97erkteNkot727-&export=download&confirm=t",
-  "apkSha256": "AEB2DB73CC32287139A59F5013B2344813CC8AC01519163CD242D32517FA7B5E",
-  "apkSizeBytes": 60323619,
-  "compatibilityNotice": "Android 8.0 or newer. ARM64, ARMv7 and x86_64 Android devices.",
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1773YQlFZsaIdU4BvRn0L_aP6dQe41udl&export=download&confirm=t",
+  "apkSha256": "2B535A01AF6674385A0C7384FB7AB15EEED8389DAB5E6E5F42B93FC601DDA65A",
+  "apkSizeBytes": 60382711,
+  "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Fixes the gray editor screen when changing an all-day work entry to Shift, Training or Call-out.",
-    "Timed work entries now receive default times when created from an all-day entry.",
-    "Call-out entries remain ordinary timed work and follow the configured 1.5× credit rule.",
-    "Includes the previously verified planner, import, backup and widget refinements."
+    "Improves Smart Import review and preserves source-backed coworker links for imported shifts.",
+    "Fixes encrypted restore of backups containing a completed call-out.",
+    "Clarifies Work Directory patterns, Shift Details actions and schedule widget empty states.",
+    "Keeps call-out overtime separate from tracked actual work time.",
+    "Improves Calendar overlap layout at enlarged text sizes."
   ]
 }
