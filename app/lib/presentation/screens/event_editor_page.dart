@@ -181,6 +181,13 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     super.dispose();
   }
 
+  List<WorkCodeLegend> _eligibleLegends(List<WorkCodeLegend> legends) {
+    if (_workCategory != WorkCategory.callOut) return legends;
+    return legends
+        .where((entry) => nonTimedRosterCategory(entry) == null)
+        .toList(growable: false);
+  }
+
   void _applyLegendSuggestion(List<WorkCodeLegend> legends) {
     final employer = _employer.text.trim().toLowerCase();
     final code = _code.text.trim().toLowerCase();
@@ -371,7 +378,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         _selectedLegendId = null;
       });
       _applyLegendSuggestion(
-        ref.read(workCodeLegendsProvider).asData?.value ?? const [],
+        _eligibleLegends(ref.read(workCodeLegendsProvider).asData?.value ?? const []),
       );
     }
   }
@@ -756,7 +763,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     final courseTermLabel = studyCourseTermLabel(studyProfile.courseTerm);
     final classTermLabel = studyClassTermLabel(studyProfile.classTerm);
     final legendsAsync = ref.watch(workCodeLegendsProvider);
-    final legends = legendsAsync.asData?.value ?? const [];
+    final legends = _eligibleLegends(legendsAsync.asData?.value ?? const []);
     final termsAsync =
         widget.kind == ScheduleKind.classSession ||
             widget.kind == ScheduleKind.deadline
@@ -1477,6 +1484,13 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                             if (_employer.text.trim().isEmpty &&
                                 selected!.employer.isNotEmpty) {
                               _employer.text = selected.employer;
+                            }
+                            // A time-only code must not inherit duties or
+                            // references from a different assignment.
+                            if (_code.text.trim().isNotEmpty &&
+                                _code.text.trim().toUpperCase() !=
+                                    selected!.code.trim().toUpperCase()) {
+                              _codeMeaning.clear();
                             }
                             _code.text = selected!.code;
                             _meaningManuallyEdited = false;

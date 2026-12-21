@@ -18,7 +18,7 @@ void main() {
           AndroidFlutterLocalNotificationsPlugin
         >();
     expect(android, isNotNull);
-    final service = LocalReminderService(plugin: plugin);
+    final service = LocalReminderService(plugin: plugin, use24HourTime: true);
     await service.initialize();
     expect(
       await android!.requestNotificationsPermission(),
@@ -87,13 +87,18 @@ void main() {
       return false;
     });
     expect(delivered, isTrue, reason: 'Android did not deliver the reminder.');
+    String clock(DateTime time) =>
+        "${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}";
+    final expectedBody =
+        'Shift · ${clock(eventStart)}–${clock(eventEnd)}'
+        "${eventStart.day == eventEnd.day ? '' : ' (+1 day)'} · Starts now";
     final deliveredNotifications = await plugin.getActiveNotifications();
     expect(
       deliveredNotifications.any(
         (notification) =>
             notification.tag == plannedPayload &&
             notification.title == 'DEMO DA' &&
-            (notification.body?.startsWith('Starts now · ') ?? false),
+            notification.body == expectedBody,
       ),
       isTrue,
       reason: 'The delivered notification must show the workplace, code and local start time.',

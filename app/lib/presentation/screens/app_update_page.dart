@@ -56,6 +56,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   int? _downloadTotal;
   bool _needsFreshDownload = false;
   bool _checking = false;
+  bool _restoring = false;
   bool _downloading = false;
   bool _installing = false;
   // Deliberately route-local. A restored download never initiates an install.
@@ -73,6 +74,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     _result = widget.initialResult;
     _release = widget.initialResult?.release;
     _downloadedFile = widget.initialDownloadedFile;
+    _restoring = _release != null && _downloadedFile == null;
     _skippedAnnouncement = widget.initialSkippedAnnouncement;
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -137,6 +139,8 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       }
     } on Object catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _restoring = false);
     }
   }
 
@@ -542,6 +546,10 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                 totalBytes: _downloadTotal,
                 onCancel: _cancelDownload,
               ),
+            ] else if (_restoring || _cancellation != null) ...[
+              // The worker may already have finished while the route was
+              // closed. Do not offer a second transfer during verification.
+              const Text('Checking saved download...'),
             ] else if (_downloadedFile != null) ...[
               if (_installerReturnMessage != null)
                 Padding(

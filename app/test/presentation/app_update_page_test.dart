@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -335,6 +336,53 @@ void main() {
     },
   );
 
+  testWidgets('reopening waits for saved APK verification before offering actions', (
+    tester,
+  ) async {
+    final release = _testRelease(utf8.encode('synthetic package'));
+    final file = File('${updates.path}/studyshift-update-${release.versionCode}.apk');
+    await database.setPreference(
+      'app_update_pending_apk',
+      jsonEncode({
+        'path': file.absolute.path,
+        'versionCode': release.versionCode,
+        'sha256': release.apkSha256,
+        'sizeBytes': release.apkSizeBytes,
+      }),
+    );
+    final verification = Completer<void>();
+    final service = _UpdateServiceWithoutFileIo(updates)
+      ..verification = verification.future;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: MaterialApp(
+          home: AppUpdatePage(
+            updateService: service,
+            initialDevice: _testDevice(),
+            automaticAnnouncement: true,
+            initialResult: AndroidUpdateCheckResult(
+              AndroidUpdateStatus.updateAvailable,
+              release: release,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(() async {
+      await database.getPreferences();
+    });
+    await tester.pump();
+    expect(find.text('Checking saved download...'), findsOneWidget);
+    expect(find.text('Update'), findsNothing);
+    expect(find.text('Install update'), findsNothing);
+    verification.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Install update'), findsOneWidget);
+    expect(find.text('Update'), findsNothing);
+  });
+
   for (final mode in ['foreground', 'background', 'restored']) {
     final restored = mode == 'restored';
     testWidgets(
@@ -511,6 +559,8 @@ class _UpdateServiceWithoutFileIo extends AndroidUpdateService {
   _UpdateServiceWithoutFileIo(Directory directory)
     : super(updateDirectory: directory);
 
+  Future<void>? verification;
+
   @override
   Future<File> download(
     AndroidReleaseManifest release, {
@@ -522,7 +572,9 @@ class _UpdateServiceWithoutFileIo extends AndroidUpdateService {
   Future<void> verifyDownloadedApk(
     File file,
     AndroidReleaseManifest release,
-  ) async {}
+  ) async {
+    await verification;
+  }
 }
 
 AndroidReleaseManifest _testRelease(List<int> bytes) =>

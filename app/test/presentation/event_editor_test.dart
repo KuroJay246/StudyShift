@@ -1267,6 +1267,114 @@ void main() {
     },
   );
 
+  testWidgets('call-out excludes day off and drops stale duties on code change', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container
+        .read(workCodeLegendRepositoryProvider)
+        .save(
+          const WorkCodeLegend(
+            id: 'synthetic-direct-select',
+            employer: 'Synthetic Air',
+            code: 'R2',
+            assignmentDetails: '',
+            timeWindows: [
+              WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
+              WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+            ],
+          ),
+        );
+
+
+    await container.read(workCodeLegendRepositoryProvider).save(
+      const WorkCodeLegend(
+        id: 'synthetic-off',
+        employer: 'Synthetic Air',
+        code: 'OFF',
+        assignmentDetails: 'Day off',
+      ),
+    );
+    final item = ScheduleItem(
+      id: 'synthetic-conversion',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.dayOff,
+      title: 'Synthetic work',
+      code: 'OFF',
+      codeMeaning: 'Day off',
+      employerName: 'Synthetic Air',
+      startDate: CivilDate.fromDateTime(DateTime.now()),
+      timeZoneId: 'America/Barbados',
+      intervals: const [],
+    );
+    await container.read(scheduleRepositoryProvider).save(item);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work, existing: item),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final category = find.byType(DropdownButtonFormField<WorkCategory>);
+    await tester.ensureVisible(category);
+    await tester.tap(category);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Call-out').last);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Work details'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Work details'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('work-code-legend-selector')),
+      findsOneWidget,
+    );
+    final selector = find.byKey(const ValueKey('work-code-legend-selector'));
+    await tester.scrollUntilVisible(
+      selector,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(selector);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -180));
+    await tester.pumpAndSettle();
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Synthetic Air \u00b7 OFF'), findsNothing);
+    await tester.tap(find.textContaining('Synthetic Air · R2'));
+    await tester.pumpAndSettle();
+    await _saveEvent(tester);
+    final saved = (await container.read(scheduleRepositoryProvider).getItems()).single;
+    expect(saved.id, item.id);
+    expect(saved.workCategory, WorkCategory.callOut);
+    expect(saved.code, 'R2');
+    expect(saved.codeMeaning, isNull);
+    expect(saved.intervals, [
+      EventInterval.sameDay(startMinute: 360, endMinute: 540),
+      EventInterval.sameDay(startMinute: 720, endMinute: 960),
+    ]);
+  });
+
   testWidgets('work form offers saved roster codes for direct selection', (
     tester,
   ) async {
