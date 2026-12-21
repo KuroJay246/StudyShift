@@ -2145,7 +2145,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         '${row.shiftItemId}|${row.occurrenceDate}': row,
     };
     final byId = {for (final item in savedItems) item.id: item};
-    final candidates = savedItems.where(_canMatchOcrProposal).toList();
+    // Call-outs are eligible only for coworker links. A normal event import
+    // must never replace a call-out with a rostered shift.
+    final candidates = savedItems.where(
+      (item) => _canMatchOcrProposal(item) ||
+          item.workCategory == WorkCategory.callOut,
+    ).toList();
     final matchedIds = <String>{};
     final incoming = <_ImportRow>[];
     final notices = [
@@ -2155,12 +2160,27 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final sourceText =
           'Coworker roster · ${assignment.date} · ${assignment.code}';
       final matches = candidates
-          .where((item) => _matchesRosterIdentity(item, assignment))
+          .where((item) => _matchesRosterIdentity(
+                item,
+                assignment,
+                allowCallOut: true,
+              ))
           .toList(growable: false);
       if (matches.isEmpty) {
         notices.add(
           ScheduleImportNotice(
             'No saved shift matches ${assignment.code} on ${assignment.date}; coworkers were not added.',
+          ),
+        );
+        continue;
+      }
+      if (matches.length > 1 &&
+          matches.any((item) => item.workCategory == WorkCategory.callOut)) {
+        // A call-out and a scheduled shift with the same code are not
+        // evidence of a split. Never distribute the group across both.
+        notices.add(
+          ScheduleImportNotice(
+            'More than one shift matches ${assignment.code} on ${assignment.date}. No coworkers were added for this date.',
           ),
         );
         continue;
@@ -2174,6 +2194,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           proposal,
           byId: byId,
           unusedExistingOcrItems: candidates,
+          coworkerDate: assignment.date,
           matchedOcrIds: matchedIds,
           rosterProposal: true,
           occurrenceCoworkersByKey: occurrenceCoworkersByKey,
@@ -2181,7 +2202,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
         if (row.existing != null && row.coworkerOnly) {
           incoming.add(
-            assignment.sameRosterCodeVerified
+            assignment.sameRosterCodeVerified &&
+                    (savedShift.workCategory != WorkCategory.callOut ||
+                        (assignment.employer?.trim().isNotEmpty == true &&
+                            savedShift.employerName?.trim().isNotEmpty == true))
                 ? row
                 : row.copyWith(included: false),
           );
@@ -4130,6 +4154,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     required List<ScheduleItem> unusedExistingOcrItems,
     required Set<String> matchedOcrIds,
     bool rosterProposal = false,
+    CivilDate? coworkerDate,
     Map<String, WorkOccurrenceCoworkers> occurrenceCoworkersByKey = const {},
     String? sourceName,
   }) {
@@ -4154,14 +4179,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     CivilDate? rosterOccurrenceDate;
     if (existing != null && rosterProposal && !match.ambiguous) {
       final isRecurring = existing.recurrence != null;
-      final occurrenceDate = proposal.item.startDate;
+      final occurrenceDate = coworkerDate ?? proposal.item.startDate;
       final savedOccurrence =
           occurrenceCoworkersByKey['${existing.id}|$occurrenceDate'];
       final priorCoworkers = isRecurring
           ? savedOccurrence?.coworkers ?? const <String>[]
           : existing.coworkers;
       final mergedCoworkers = [...priorCoworkers];
-      for (final name in proposal.item.coworkers) {
+      final datedCallOut = coworkerDate != null &&
+          existing.workCategory == WorkCategory.callOut;
+      for (final name in [
+        if (datedCallOut && !isRecurring && savedOccurrence != null)
+          ...savedOccurrence.coworkers,
+        ...proposal.item.coworkers,
+      ]) {
         if (!mergedCoworkers.any(
           (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
         )) {
@@ -4171,6 +4202,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       coworkerOnly = mergedCoworkers.length != existing.coworkers.length;
       if (isRecurring) {
         coworkerOnly = mergedCoworkers.length != priorCoworkers.length;
+        rosterOccurrenceDate = occurrenceDate;
+      } else if (datedCallOut) {
         rosterOccurrenceDate = occurrenceDate;
       } else if (proposal.item.importProvenance?.uid.startsWith(
                 'roster-correction-',
@@ -4311,8 +4344,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   bool _matchesRosterIdentity(
     ScheduleItem saved,
-    CoworkerRosterAssignment assignment,
-  ) {
+    CoworkerRosterAssignment assignment, {
+    bool allowCallOut = false,
+  }) {
     String normalizeEmployer(String? value) =>
         value?.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() ?? '';
     String normalizeCode(String? value) =>
@@ -4321,7 +4355,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final savedEmployer = normalizeEmployer(saved.employerName);
     final proposedEmployer = normalizeEmployer(assignment.employer);
     return saved.kind == ScheduleKind.work &&
-        saved.workCategory == WorkCategory.shift &&
+        (saved.workCategory == WorkCategory.shift ||
+            (allowCallOut && saved.workCategory == WorkCategory.callOut)) &&
         !saved.hasNoTime &&
         _occursOn(saved, assignment.date) &&
         normalizeCode(saved.code).isNotEmpty &&

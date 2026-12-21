@@ -1971,98 +1971,159 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
     );
   });
 
-  testWidgets(
-    'Smart Import routes coworker-only CSV rows to saved shifts without creating events',
-    (tester) async {
-      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(database.close);
-      final today = DateTime.now();
-      final rosterMonth = today.month.toString().padLeft(2, '0');
-      final rosterDay = today.day.toString().padLeft(2, '0');
-      final rosterDate = '${today.year}-$rosterMonth-$rosterDay';
-      final csv =
-          'date,code,coworkers,coworker_codes\n'
-          '$rosterDate,A1,Synthetic Coworker;Synthetic Bailey;Synthetic Casey,A1;A1;A1';
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(fileChannel, (call) async {
-            expect(call.method, 'openImport');
-            return {
-              'name': 'synthetic-coworkers.csv',
-              'bytes': Uint8List.fromList(utf8.encode(csv)),
-            };
-          });
-      addTearDown(() {
+  for (final (category, ambiguous, description) in [
+    (
+      WorkCategory.shift,
+      false,
+      'Smart Import routes coworker-only CSV rows to saved shifts without creating events',
+    ),
+    (
+      WorkCategory.callOut,
+      false,
+      'Smart Import links verified coworker CSV to a saved call-out',
+    ),
+    (
+      WorkCategory.callOut,
+      true,
+      'Smart Import leaves ambiguous call-out coworker CSV untouched',
+    ),
+  ]) {
+    testWidgets(
+      description,
+      (tester) async {
+        final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(database.close);
+        final today = DateTime.now();
+        final rosterMonth = today.month.toString().padLeft(2, '0');
+        final rosterDay = today.day.toString().padLeft(2, '0');
+        final rosterDate = '${today.year}-$rosterMonth-$rosterDay';
+        final csv = category == WorkCategory.callOut
+            ? 'date,code,employer,coworkers,coworker_codes\n'
+                '$rosterDate,A1,Synthetic employer,Synthetic Coworker;Synthetic Bailey;Synthetic Casey,A1;A1;A1'
+            : 'date,code,coworkers,coworker_codes\n'
+            '$rosterDate,A1,Synthetic Coworker;Synthetic Bailey;Synthetic Casey,A1;A1;A1';
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(fileChannel, null);
-      });
+            .setMockMethodCallHandler(fileChannel, (call) async {
+              expect(call.method, 'openImport');
+              return {
+                'name': 'synthetic-coworkers.csv',
+                'bytes': Uint8List.fromList(utf8.encode(csv)),
+              };
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(fileChannel, null);
+        });
 
-      final savedShift = ScheduleItem(
-        id: 'synthetic-saved-a1-shift',
-        kind: ScheduleKind.work,
-        workCategory: WorkCategory.shift,
-        title: 'Owner shift title',
-        startDate: CivilDate(today.year, today.month, today.day),
-        timeZoneId: 'America/Barbados',
-        code: 'A1',
-        employerName: 'Synthetic employer',
-        intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 540)],
-      );
-      await ScheduleRepository(database).save(savedShift);
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            scheduleDatabaseProvider.overrideWithValue(database),
-            deviceTimeZoneIdProvider.overrideWith(
-              (ref) async => 'America/Barbados',
+        final savedShift = ScheduleItem(
+          id: 'synthetic-saved-a1-shift',
+          kind: ScheduleKind.work,
+          workCategory: category,
+          supervisorName: 'Synthetic Supervisor',
+          title: 'Owner shift title',
+          startDate: CivilDate(today.year, today.month, today.day),
+          timeZoneId: 'America/Barbados',
+          code: 'A1',
+          employerName: 'Synthetic employer',
+          intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 540)],
+        );
+        await ScheduleRepository(database).save(savedShift);
+        if (ambiguous) {
+          await ScheduleRepository(database).save(
+            ScheduleItem(
+              id: 'synthetic-second-shift',
+              kind: ScheduleKind.work,
+              workCategory: WorkCategory.shift,
+              title: 'Another shift',
+              startDate: savedShift.startDate,
+              timeZoneId: savedShift.timeZoneId,
+              code: savedShift.code,
+              employerName: savedShift.employerName,
+              intervals: [
+                EventInterval.sameDay(startMinute: 720, endMinute: 960),
+              ],
             ),
-          ],
-          child: const MaterialApp(
-            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          );
+        }
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(database),
+              deviceTimeZoneIdProvider.overrideWith(
+                (ref) async => 'America/Barbados',
+              ),
+            ],
+            child: const MaterialApp(
+              home: SettingsPage(mode: ScheduleMode.workAndSchool),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
-      await tester.tap(find.text('Choose a file'));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
+        await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+        await tester.tap(find.text('Choose a file'));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
 
-      expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
-      expect(find.text('Employee roster'), findsOneWidget);
-      expect(find.text('Coworkers'), findsOneWidget);
-      expect(find.text('Coworkers'), findsOneWidget);
-      expect(find.text('Review matches before saving'), findsNothing);
-      expect(find.textContaining('Found 2 saved sections'), findsNothing);
-      await tester.drag(find.byType(ListView), const Offset(0, -1000));
-      await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView), const Offset(0, -2000));
-      await tester.pumpAndSettle();
-      expect(find.text('Review matches before saving'), findsNothing);
-      await tester.ensureVisible(find.text('Owner shift title'));
-      expect(find.text('3 coworkers to add'), findsOneWidget);
-      expect(find.text('Synthetic Coworker'), findsNothing);
-      await tester.tap(importCoworkerDetails());
-      await tester.pumpAndSettle();
-      expect(find.text('Synthetic Coworker'), findsOneWidget);
-      expect(find.text('Synthetic Bailey'), findsOneWidget);
-      expect(find.text('Synthetic Casey'), findsOneWidget);
+        expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
+        if (ambiguous) {
+          expect(find.text('Save changes'), findsNothing);
+          await openImportSection(tester, 'smart-import-group-issues');
+          expect(find.textContaining('More than one shift matches A1'), findsOneWidget);
+          final saved = await ScheduleRepository(database).getItems();
+          expect(saved, hasLength(2));
+          expect(saved.every((item) => item.coworkers.isEmpty), isTrue);
+          return;
+        }
+        expect(find.text('Employee roster'), findsOneWidget);
+        expect(find.text('Coworkers'), findsOneWidget);
+        expect(find.text('Coworkers'), findsOneWidget);
+        expect(find.text('Review matches before saving'), findsNothing);
+        expect(find.textContaining('Found 2 saved sections'), findsNothing);
+        await tester.drag(find.byType(ListView), const Offset(0, -1000));
+        await tester.pumpAndSettle();
+        await tester.drag(find.byType(ListView), const Offset(0, -2000));
+        await tester.pumpAndSettle();
+        expect(find.text('Review matches before saving'), findsNothing);
+        await tester.ensureVisible(find.text('Owner shift title'));
+        expect(
+          find.text(
+            category == WorkCategory.callOut
+                ? '3 coworkers in reviewed roster'
+                : '3 coworkers to add',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Synthetic Coworker'), findsNothing);
+        await tester.tap(importCoworkerDetails());
+        await tester.pumpAndSettle();
+        expect(find.text('Synthetic Coworker'), findsOneWidget);
+        expect(find.text('Synthetic Bailey'), findsOneWidget);
+        expect(find.text('Synthetic Casey'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Save changes'));
-      await tester.tap(find.text('Save changes'));
-      await tester.pumpAndSettle();
-      final items = await ScheduleRepository(database).getItems();
-      expect(items, hasLength(1));
-      expect(items.single.id, savedShift.id);
-      expect(items.single.title, savedShift.title);
-      expect(items.single.intervals, savedShift.intervals);
-      expect(items.single.coworkers, [
-        'Synthetic Coworker',
-        'Synthetic Bailey',
-        'Synthetic Casey',
-      ]);
-    },
-  );
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
+        await tester.pumpAndSettle();
+        final items = await ScheduleRepository(database).getItems();
+        expect(items, hasLength(1));
+        expect(items.single.id, savedShift.id);
+        expect(items.single.workCategory, category);
+        expect(items.single.supervisorName, savedShift.supervisorName);
+        if (category == WorkCategory.callOut) {
+          final dated = await WorkOccurrenceCoworkerRepository(database)
+              .getForOccurrence(savedShift.id, savedShift.startDate);
+          expect(dated?.coworkers, items.single.coworkers);
+        }
+        expect(items.single.title, savedShift.title);
+        expect(items.single.intervals, savedShift.intervals);
+        expect(items.single.coworkers, [
+          'Synthetic Coworker',
+          'Synthetic Bailey',
+          'Synthetic Casey',
+        ]);
+      },
+    );
+  }
 
   testWidgets('coworker-only CSV without individual codes starts unchecked', (
     tester,
