@@ -8,7 +8,7 @@ Open `index.html` directly or serve this folder with a static HTTP server. The p
 
 ## Current release package
 
-`release.json` identifies the signed StudyShift `0.4.7` (version code 62214) universal Android Stable release in an immutable Drive file. The anonymous Drive download was verified at 60,445,723 bytes with SHA-256 `F5A24F3EAA78D48F7042D8217F2949F7F42AB309FE5CC65FF0D9941E120EDBFA`. Drive access is anyone-with-the-link, viewer. The live page displays the user-facing version only, not the internal version code.
+`release.json` identifies the signed StudyShift `0.4.8` (version code 62219) universal Android Stable release in an immutable Drive file. The anonymous Drive download was verified at 60,438,863 bytes with SHA-256 `AF512E8F60F293C385CA5414FABF73B37492A609D2886F894B745FBEFE422898`. Drive access is anyone-with-the-link, viewer. The live page displays the user-facing version only, not the internal version code.
 
 Drive access is separate from website publishing. The APK is shared as anyone-with-the-link, read-only. The manifest uses Drive's direct file-download endpoint so the website and in-app updater receive the APK bytes; that endpoint was verified anonymously against the published size and SHA-256.
 
