@@ -2208,9 +2208,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         continue;
       }
       if (matches.length > 1 &&
-          matches.any((item) => item.workCategory == WorkCategory.callOut)) {
-        // A call-out and a scheduled shift with the same code are not
-        // evidence of a split. Never distribute the group across both.
+          (matches.any((item) => item.workCategory == WorkCategory.callOut) ||
+              !_shareRosterEmployer(matches))) {
+        // A shared date and code cannot establish a split across employers
+        // or between a scheduled shift and a call-out.
         notices.add(
           ScheduleImportNotice(
             'More than one shift matches ${assignment.code} on ${assignment.date}. No coworkers were added for this date.',
@@ -4392,7 +4393,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _sameRosterShift(saved, proposed),
         )
         .toList(growable: false);
-    if (matches.length < 2) return null;
+    if (matches.length < 2 || !_shareRosterEmployer(matches)) return null;
 
     final expected = [...proposed.intervals]
       ..sort((a, b) => a.startEpochMinute.compareTo(b.startEpochMinute));
@@ -4405,18 +4406,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return matches;
   }
 
+  String _rosterEmployerKey(String? value) =>
+      value?.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() ?? '';
+
+  bool _shareRosterEmployer(List<ScheduleItem> matches) {
+    final employer = _rosterEmployerKey(matches.first.employerName);
+    return employer.isNotEmpty &&
+        matches.every((item) => _rosterEmployerKey(item.employerName) == employer);
+  }
+
   bool _matchesRosterIdentity(
     ScheduleItem saved,
     CoworkerRosterAssignment assignment, {
     bool allowCallOut = false,
   }) {
-    String normalizeEmployer(String? value) =>
-        value?.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() ?? '';
     String normalizeCode(String? value) =>
         value?.replaceAll(RegExp(r'\s+'), '').toUpperCase() ?? '';
 
-    final savedEmployer = normalizeEmployer(saved.employerName);
-    final proposedEmployer = normalizeEmployer(assignment.employer);
+    final savedEmployer = _rosterEmployerKey(saved.employerName);
+    final proposedEmployer = _rosterEmployerKey(assignment.employer);
     return saved.kind == ScheduleKind.work &&
         (saved.workCategory == WorkCategory.shift ||
             (allowCallOut && saved.workCategory == WorkCategory.callOut)) &&

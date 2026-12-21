@@ -1979,6 +1979,11 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       'Smart Import routes coworker-only CSV rows to saved shifts without creating events',
     ),
     (
+      WorkCategory.shift,
+      true,
+      'Smart Import leaves employerless coworker CSV across employers untouched',
+    ),
+    (
       WorkCategory.callOut,
       false,
       'Smart Import links verified coworker CSV to a saved call-out',
@@ -2039,7 +2044,9 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
               startDate: savedShift.startDate,
               timeZoneId: savedShift.timeZoneId,
               code: savedShift.code,
-              employerName: savedShift.employerName,
+              employerName: category == WorkCategory.shift
+                  ? 'Other synthetic employer'
+                  : savedShift.employerName,
               intervals: [
                 EventInterval.sameDay(startMinute: 720, endMinute: 960),
               ],
@@ -2074,6 +2081,10 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
           final saved = await ScheduleRepository(database).getItems();
           expect(saved, hasLength(2));
           expect(saved.every((item) => item.coworkers.isEmpty), isTrue);
+          expect(
+            await WorkOccurrenceCoworkerRepository(database).getAll(),
+            isEmpty,
+          );
           return;
         }
         expect(find.text('Employee roster'), findsOneWidget);
