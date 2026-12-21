@@ -139,6 +139,17 @@ class _PlannerPersonalizationPageState
         program == null) {
       return;
     }
+    // Save also accepts the last course when the user skips the add button.
+    if (_showStudy) {
+      final pending = _courseEntry?.text.trim() ?? '';
+      if (pending.isNotEmpty && !_courses.contains(pending) && _courses.length >= 40) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Remove a course before adding another.')),
+        );
+        return;
+      }
+      _addCourse();
+    }
     setState(() => _saving = true);
     try {
       final updated = PlannerPersonalizationPreferences(

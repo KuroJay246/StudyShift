@@ -134,9 +134,16 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
   }
 
   Future<void> _edit([WorkCodeLegend? current]) async {
+    // Seed only a new manual entry. An existing blank employer is intentional.
+    final workplace = current == null
+        ? ref.read(appPreferencesProvider).value?.personalization.work.workplace
+        : null;
     await showDialog<void>(
       context: context,
-      builder: (_) => WorkCodeLegendEditorDialog(current: current),
+      builder: (_) => WorkCodeLegendEditorDialog(
+        current: current,
+        defaultEmployer: workplace,
+      ),
     );
   }
 
@@ -2271,12 +2278,14 @@ class WorkCodeLegendEditorDialog extends ConsumerStatefulWidget {
     super.key,
     this.current,
     this.suggestion,
+    this.defaultEmployer,
     this.persistOnSave = true,
     this.rosterDateLabel,
   });
 
   final WorkCodeLegend? current;
   final WorkCodeLegend? suggestion;
+  final String? defaultEmployer;
   final bool persistOnSave;
   final String? rosterDateLabel;
 
@@ -2290,7 +2299,9 @@ class _WorkCodeLegendEditorDialogState
   final _formKey = GlobalKey<FormState>();
   WorkCodeLegend? get _initial => widget.current ?? widget.suggestion;
   late final _code = TextEditingController(text: _initial?.code ?? '');
-  late final _employer = TextEditingController(text: _initial?.employer ?? '');
+  late final _employer = TextEditingController(
+    text: _initial?.employer ?? widget.defaultEmployer ?? '',
+  );
   late final _meaning = TextEditingController(
     text: generalizeWorkDetails(_initial?.assignmentDetails ?? ''),
   );

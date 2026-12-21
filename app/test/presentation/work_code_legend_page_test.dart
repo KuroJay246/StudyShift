@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
+import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/domain/planner_personalization.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
@@ -2493,6 +2495,13 @@ void main() {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
       overrides: [
+        appPreferencesProvider.overrideWith(
+          (_) async => AppPreferences(
+            personalizationJson: PlannerPersonalizationPreferences(
+              work: WorkProfilePreferences(workplace: 'Profile workplace'),
+            ).encode(),
+          ),
+        ),
         scheduleDatabaseProvider.overrideWith((ref) {
           ref.onDispose(database.close);
           return database;
@@ -2516,6 +2525,7 @@ void main() {
         matching: find.byType(TextField),
       ),
     );
+    expect(employerField.controller?.text, 'Profile workplace');
     expect(employerField.decoration?.helperMaxLines, 2);
     final workDetailsField = tester.widget<TextField>(
       find.descendant(

@@ -166,6 +166,9 @@ void main() {
         .personalization;
     expect(draft.work.industry, isNull);
     expect(draft.study.courses, isEmpty);
+    await enter('course-entry', '  Mathematics  ');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
@@ -180,7 +183,8 @@ void main() {
     expect(saved.work.jobTitle, 'Developer');
     expect(saved.study.institution, 'Synthetic college');
     expect(saved.study.program, 'Computing');
-    expect(saved.study.courses, ['Systems design']);
+    expect(saved.study.courses, ['Systems design', 'Mathematics']);
+    expect(find.text('Mathematics'), findsOneWidget);
     expect(
       await container.read(scheduleRepositoryProvider).getItems(),
       isEmpty,
