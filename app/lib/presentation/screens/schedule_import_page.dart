@@ -536,6 +536,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   String _rosterStaffSearch = '';
   final GlobalKey _rosterDateCoverageKey = GlobalKey();
   final GlobalKey _unresolvedReviewKey = GlobalKey();
+  final GlobalKey _correctedCellKey = GlobalKey();
+  int? _correctedCellIndex;
   final ScrollController _reviewScrollController = ScrollController();
   final ExpansibleController _issuesReviewController = ExpansibleController();
   final ExpansibleController _rosterDateReviewController =
@@ -3943,6 +3945,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           else
             _unresolvedRosterCells[cellIndex],
       ];
+      _correctedCellIndex = index;
       final selectedDefinition = definition;
       final sourceKey = _sourceName ?? '';
       final priorSourceDefinitions =
@@ -3982,6 +3985,35 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
       _error = null;
     });
+    if (createdDefinitionForCell) {
+      // The new Shift codes group inserts content above the current date.
+      // Keep the corrected row visible, including any pending colour decision.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _revealCorrectedCell(index);
+      });
+    }
+  }
+
+  void _revealCorrectedCell(int index, {bool locate = true}) {
+    if (!mounted ||
+        _step != _SmartImportStep.review ||
+        _correctedCellIndex != index ||
+        !_reviewScrollController.hasClients) {
+      return;
+    }
+    final target = _correctedCellKey.currentContext;
+    if (target != null) {
+      unawaited(Scrollable.ensureVisible(target, alignment: .25));
+    } else if (locate) {
+      // The lazy list may have evicted the final review group after insertion.
+      _issuesReviewController.expand();
+      _reviewScrollController.jumpTo(
+        _reviewScrollController.position.maxScrollExtent,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _revealCorrectedCell(index, locate: false);
+      });
+    }
   }
 
   Future<void> _confirmRosterCellVisualMeaning(int index) async {
@@ -6445,6 +6477,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       key: ValueKey('roster-cell-review-$index'),
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
+        key: _correctedCellIndex == index ? _correctedCellKey : null,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
