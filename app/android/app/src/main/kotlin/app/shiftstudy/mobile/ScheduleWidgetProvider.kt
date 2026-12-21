@@ -484,7 +484,8 @@ internal object ScheduleWidgetViews {
             dayEndMillis = dayEnd,
             contentFilter = contentFilter,
             limit = if (isTodayScheduleWidgetType(widgetType)) {
-                scheduleWidgetTodayEventLimit(layout)
+                // Limit rows only after counting the actual remaining agenda.
+                Int.MAX_VALUE
             } else {
                 1
             },
@@ -654,19 +655,20 @@ internal object ScheduleWidgetViews {
                 )
             }
             isTodayScheduleWidgetType(widgetType) && todayEvents.isNotEmpty() -> {
+                val agenda = todayWidgetAgenda(todayEvents, layout)
                 views.setTextViewText(
                     R.id.widget_date,
-                    todayWidgetEventCountLabel(todayCount),
+                    agenda.heading,
                 )
                 views.setTextViewTextSize(
                     R.id.widget_date,
                     android.util.TypedValue.COMPLEX_UNIT_SP,
                     minOf(textScale.dateSp, 12f),
                 )
-                todayEvents.forEachIndexed { index, event ->
+                agenda.rows.forEachIndexed { index, event ->
                     writeTodayEventLine(context, views, event, position = index, onLightSurface = onLightSurface, categoryOverrideColor = categoryOverrideColor)
                 }
-                val moreCount = todayWidgetOverflowCount(todayCount, todayEvents.size)
+                val moreCount = agenda.overflow
                 if (moreCount > 0) {
                     views.setTextViewText(
                         R.id.widget_today_more,

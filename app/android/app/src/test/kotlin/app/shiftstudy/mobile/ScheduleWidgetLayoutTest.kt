@@ -299,6 +299,48 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun todayHeaderAndOverflowFollowRemainingRowsAcrossRefreshAndResize() {
+        val day = LocalDate.parse("2026-12-14")
+        val early = ScheduleWidgetEvent(
+            "early", "work", "Early", day, false, listOf(ScheduleWidgetInterval(10, 30)),
+        )
+        val later = early.copy(id = "later", intervals = listOf(ScheduleWidgetInterval(50, 80)))
+        fun refresh(now: Long, layout: ScheduleWidgetLayout) = todayWidgetAgenda(
+            todayWidgetEvents(
+                listOf(early, later, later), day, now, 0, 100,
+                ScheduleWidgetConfigureActivity.CONTENT_WORK, limit = Int.MAX_VALUE,
+            ),
+            layout,
+        )
+        val compact = refresh(15, ScheduleWidgetLayout.COMPACT)
+        assertEquals(1, compact.overflow)
+        assertEquals(2, refresh(15, ScheduleWidgetLayout.EXPANDED).rows.size)
+        val afterEnd = refresh(30, ScheduleWidgetLayout.COMPACT)
+        assertEquals("later", afterEnd.rows.single().event.id)
+        assertEquals(todayWidgetEventCountLabel(1), afterEnd.heading)
+        assertEquals(0, afterEnd.overflow)
+    }
+
+    @Test
+    fun todayCountIncludesOvernightAndUnscheduledWorkOutsideTheDaySnapshot() {
+        val day = LocalDate.parse("2026-12-14")
+        val night = ScheduleWidgetEvent(
+            "night", "work", "Night", day.minusDays(1), false, listOf(ScheduleWidgetInterval(5, 30)),
+        )
+        val actual = night.copy(
+            id = "extra", localDate = day, intervals = emptyList(),
+            actualWork = WidgetActualWork(6, "active", true),
+        )
+        val remaining = todayWidgetEvents(
+            listOf(night, actual), day, 15, 10, 100,
+            ScheduleWidgetConfigureActivity.CONTENT_WORK, limit = Int.MAX_VALUE,
+        )
+        val agenda = todayWidgetAgenda(remaining, ScheduleWidgetLayout.COMPACT)
+        assertEquals(todayWidgetEventCountLabel(2), agenda.heading)
+        assertEquals(1, agenda.overflow)
+    }
+
+    @Test
     fun completedTrackedShiftIsNotIncludedInTodayWidgetCount() {
         val today = LocalDate.parse("2026-12-14")
         val events = listOf(

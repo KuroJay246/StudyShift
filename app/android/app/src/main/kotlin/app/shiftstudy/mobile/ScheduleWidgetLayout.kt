@@ -371,6 +371,26 @@ internal fun scheduleWidgetTodayEventLimit(layout: ScheduleWidgetLayout): Int = 
     ScheduleWidgetLayout.TALL_EXPANDED -> 3
 }
 
+internal data class TodayWidgetAgenda(
+    val heading: String,
+    val rows: List<ScheduleWidgetEventLine>,
+    val overflow: Int,
+)
+
+// A day snapshot can include elapsed events and omit overnight or unscheduled
+// work. Count the filtered, deduplicated rows before applying the size limit.
+internal fun todayWidgetAgenda(
+    remaining: List<ScheduleWidgetEventLine>,
+    layout: ScheduleWidgetLayout,
+): TodayWidgetAgenda {
+    val rows = remaining.take(scheduleWidgetTodayEventLimit(layout))
+    return TodayWidgetAgenda(
+        todayWidgetEventCountLabel(remaining.size),
+        rows,
+        todayWidgetOverflowCount(remaining.size, rows.size),
+    )
+}
+
 internal fun todayWidgetOverflowCount(totalCount: Int, visibleCount: Int): Int =
     (totalCount - visibleCount).coerceAtLeast(0)
 
