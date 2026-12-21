@@ -333,12 +333,16 @@ class AndroidUpdateService {
         throw const FormatException('The downloaded APK is incomplete.');
       }
       final digest = await sha256.bind(partFile.openRead()).first;
+      if (cancellation?.isCancelled ?? false) {
+        throw const UpdateDownloadCancelled();
+      }
       if (digest.toString().toUpperCase() != release.apkSha256) {
         throw const FormatException(
           'The downloaded APK failed its checksum check.',
         );
       }
-      if (await verifiedFile.exists()) await verifiedFile.delete();
+      // Replace in one same-directory rename. Never remove the previous APK
+      // while cancellation or a failed write could still leave a gap.
       return await partFile.rename(verifiedFile.path);
     } on http.RequestAbortedException {
       throw const UpdateDownloadCancelled();

@@ -20,6 +20,7 @@ class UpdateDownloadService : Service() {
         private const val CHANNEL = "studyshift_updates"
         private const val NOTICE = 78412
         private var active: String? = null
+        private var failedKey: String? = null
         private var received = 0L
         private var current: UpdateDownloadService? = null
 
@@ -31,11 +32,17 @@ class UpdateDownloadService : Service() {
             context.startForegroundService(
                 Intent(context, UpdateDownloadService::class.java).putExtra("manifest", manifest),
             )
+            failedKey = null
             active = key
             received = 0L
         }
 
-        fun progress(key: String): Long? = if (active == key) received else null
+        // Null means idle (a verified APK may exist), -1 means this attempt failed.
+        fun progress(key: String): Long? = when (key) {
+            active -> received
+            failedKey -> -1L
+            else -> null
+        }
 
         fun cancel(key: String) {
             if (active != key) return
@@ -81,9 +88,11 @@ class UpdateDownloadService : Service() {
                             }
                             result.success(null)
                         }
-                        "done" -> {
+                        "done", "failed" -> {
                             result.success(null)
-                            handler.post { if (engine === worker) finish() }
+                            handler.post {
+                                if (engine === worker) finish(failed = call.method == "failed")
+                            }
                         }
                         else -> result.notImplemented()
                     }
@@ -95,9 +104,9 @@ class UpdateDownloadService : Service() {
                 ),
                 listOf(manifest, directory.absolutePath),
             )
-            handler.postDelayed({ finish() }, 30 * 60 * 1000L)
+            handler.postDelayed({ finish(failed = true) }, 30 * 60 * 1000L)
         } catch (_: Exception) {
-            finish()
+            finish(failed = true)
         }
         return START_NOT_STICKY
     }
@@ -111,7 +120,8 @@ class UpdateDownloadService : Service() {
         .setOngoing(true)
         .build()
 
-    private fun finish() {
+    private fun finish(failed: Boolean = false) {
+        if (failed && current === this) failedKey = active
         releaseWorker()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -127,7 +137,7 @@ class UpdateDownloadService : Service() {
         engine = null
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) = finish()
+    override fun onTimeout(startId: Int, fgsType: Int) = finish(failed = true)
 
     override fun onDestroy() {
         releaseWorker()

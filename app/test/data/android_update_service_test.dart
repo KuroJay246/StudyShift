@@ -500,6 +500,45 @@ void main() {
       },
     );
 
+    test('late cancellation preserves the saved APK until a verified retry', () async {
+      final directory = await Directory.systemTemp.createTemp('studyshift-retry-');
+      addTearDown(() => directory.delete(recursive: true));
+      final uri = Uri.https('drive.google.com', '/uc', {
+        'export': 'download',
+        'id': 'fake',
+      });
+      final bytes = utf8.encode('synthetic APK bytes');
+      final release = _release(apkUrl: uri, bytes: bytes);
+      final service = AndroidUpdateService(
+        client: MockClient((request) async => http.Response.bytes(
+          bytes,
+          200,
+          headers: const {'content-type': 'application/octet-stream'},
+          request: request,
+        )),
+        updateDirectory: directory,
+      );
+      final saved = await service.download(release);
+      final cancellation = UpdateDownloadCancellation();
+      await expectLater(
+        service.download(
+          release,
+          cancellation: cancellation,
+          onProgress: (received, total) {
+            if (received == bytes.length) cancellation.cancel();
+          },
+        ),
+        throwsA(isA<UpdateDownloadCancelled>()),
+      );
+      expect(await saved.readAsBytes(), bytes);
+      expect(directory.listSync(), hasLength(1));
+      await saved.writeAsString('stale');
+      final replacement = await service.download(release);
+      expect(replacement.path, saved.path);
+      expect(await replacement.readAsBytes(), bytes);
+      expect(directory.listSync(), hasLength(1));
+    });
+
     test('cancellation removes partial download data', () async {
       final directory = await Directory.systemTemp.createTemp(
         'studyshift-update-',

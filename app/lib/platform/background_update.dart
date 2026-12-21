@@ -23,9 +23,12 @@ Future<void> runUpdateWorker(List<String> args) async {
         unawaited(channel.invokeMethod<void>('progress', received));
       },
     );
-  } finally {
-    await channel.invokeMethod<void>('done');
+  } on Exception {
+    // Do not pass network details or signed URLs across the platform channel.
+    await channel.invokeMethod<void>('failed');
+    return;
   }
+  await channel.invokeMethod<void>('done');
 }
 
 /// Android owns the transfer. Leaving a route only detaches its progress view.
@@ -43,8 +46,16 @@ class BackgroundUpdate {
     '${service.updateDirectory.path}/studyshift-update-${release.versionCode}.apk',
   );
 
-  Future<int?> progress() =>
-      channel.invokeMethod<int>('updateProgress', release.apkSha256);
+  Future<int?> progress() async {
+    final bytes = await channel.invokeMethod<int>(
+      'updateProgress',
+      release.apkSha256,
+    );
+    if (bytes != null && bytes < 0) {
+      throw const FormatException('Download interrupted. Try again.');
+    }
+    return bytes;
+  }
 
   Future<void> cancel() =>
       channel.invokeMethod<void>('cancelUpdate', release.apkSha256);
@@ -76,13 +87,22 @@ class BackgroundUpdate {
     while (attached()) {
       if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
       final bytes = await progress();
+      if (!attached() || cancellation.isCancelled) {
+        throw const UpdateDownloadCancelled();
+      }
       if (bytes == null) {
-        if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
         if (!await file.exists()) {
           throw const FormatException('Download interrupted. Try again.');
         }
-        await service.verifyDownloadedApk(file, release);
-        if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
+        try {
+          await service.verifyDownloadedApk(file, release);
+        } on Exception {
+          if (attached() && !cancellation.isCancelled) rethrow;
+          throw const UpdateDownloadCancelled();
+        }
+        if (!attached() || cancellation.isCancelled) {
+          throw const UpdateDownloadCancelled();
+        }
         return file;
       }
       onProgress(bytes, release.apkSizeBytes);
