@@ -165,3 +165,23 @@ html[data-theme="dark"] .button-download:hover { background: #ACD0FF; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+.recovery:not([hidden]), .share-actions button:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.recovery:hover, .share-actions button:hover { text-decoration: underline; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 0 20px; border-top: 1px solid var(--line); }
+#shareStatus:empty { display: none; }
+#pageAddress { width: 100%; font: inherit; color: var(--ink); background: var(--soft); padding: 8px; border: 1px solid var(--line); }
+.share-actions ~ .platform-row { margin-top: 4px; }

@@ -43,7 +43,49 @@
     if (element && value != null) element.textContent = String(value);
   };
 
+  const fallback = document.getElementById('driveFallback');
+  const retry = document.getElementById('retryRelease');
+  const pageUrl = 'https://kurojay246.github.io/StudyShift/';
+  const share = document.getElementById('sharePage');
+  const address = document.getElementById('pageAddress');
+
+  function manualCopy() {
+    address.value = pageUrl;
+    address.hidden = false;
+    address.focus();
+    address.select();
+    text('shareStatus', 'Select and copy this link to share StudyShift.');
+  }
+
+  if (typeof window.navigator?.share === 'function') {
+    share.hidden = false;
+    share.addEventListener('click', async () => {
+      try {
+        await window.navigator.share({ title: 'StudyShift', url: pageUrl });
+      } catch (error) {
+        if (error.name !== 'AbortError') manualCopy();
+      }
+    });
+  }
+  document.getElementById('copyPage')?.addEventListener?.('click', async () => {
+    try {
+      await window.navigator.clipboard.writeText(pageUrl);
+      address.hidden = true;
+      text('shareStatus', 'Page link copied.');
+    } catch (_) {
+      manualCopy();
+    }
+  });
+  retry?.addEventListener?.('click', () => {
+    retry.hidden = true;
+    text('downloadStatus', 'Checking the Android download…');
+    void loadRelease();
+  });
+
   function showUnavailable(message) {
+    fallback?.setAttribute('hidden', '');
+    fallback?.removeAttribute('href');
+    retry?.removeAttribute('hidden');
     text('releaseState', 'Unavailable');
     text('releaseVersion', 'No verified release');
     text('releaseDate', 'Release details are unavailable.');
@@ -230,10 +272,15 @@
         link.href = release.apk;
         link.removeAttribute('aria-disabled');
       }
+      const fileId = new URL(release.apk).searchParams.get('id');
+      if (fallback && fileId && isAllowedArtifactUrl(release.apk)) {
+        fallback.href = 'https://drive.google.com/file/d/' + fileId + '/view';
+        fallback.removeAttribute('hidden');
+      }
       text('downloadLabel', 'Download Android APK');
       text(
         'downloadStatus',
-        'Private Android release. Drive may show a safety warning before download.',
+        'No account needed. Google Drive may ask you to confirm the download.',
       );
 
       text('checksum', release.sha256.toUpperCase());

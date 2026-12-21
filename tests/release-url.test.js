@@ -80,8 +80,8 @@ test('accepts this project’s canonical Google Drive file link', async () => {
   assert.equal(elements.get('releaseVersion').textContent, 'Version 0.2.9');
   assert.equal(elements.get('detailsVersion').textContent, '0.2.9');
   assert.equal(elements.get('architecture').textContent, 'ARM64 only');
-  assert.match(elements.get('downloadStatus').textContent, /Private Android release/);
-  assert.match(elements.get('downloadStatus').textContent, /Drive may show a safety warning before download/);
+  assert.match(elements.get('downloadStatus').textContent, /No account needed/);
+  assert.match(elements.get('downloadStatus').textContent, /Google Drive may ask you to confirm/);
   assert.equal(elements.get('releaseNotes').children.length, 1);
   assert.equal(elements.get('releaseState').attributes['data-state'], undefined);
 });
@@ -128,6 +128,8 @@ test('serves the current 0.4.7 manifest through its direct Drive URL', async () 
     manifest,
   );
 
+  assert.equal(elements.get('driveFallback').href,
+    'https://drive.google.com/file/d/1DjxU-ULy0TrnN5RHJ4CMsZp0usXCuFb5/view');
   assert.equal(manifest.version, '0.4.7');
   assert.equal(manifest.versionCode, 62214);
   assert.equal(
@@ -254,7 +256,7 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.doesNotMatch(html, /studyshift-approved-mark\.png/);
   assert.doesNotMatch(html, /studyshift-symbol\.svg/);
   assert.match(html, /studyshift-wordmark\.svg\?v=20261205-mark2/);
-  assert.match(html, /release\.js\?v=20261205-mark2/);
+  assert.match(html, /release\.js\?v=20261221-visitor/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
   assert.match(html, /id="fileSize"/);
