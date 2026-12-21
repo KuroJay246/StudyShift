@@ -128,7 +128,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   bool _saving = false;
   bool _didSuggestDeviceZone = false;
   bool _didApplyWorkProfileDefaults = false;
-  bool _didApplyStudyProfileDefaults = false;
+  bool _didApplyCourseDefault = false;
+  bool _didApplyTermDefault = false;
   bool _meaningManuallyEdited = false;
   bool _timeManuallyEdited = false;
   bool _manualCodeEntry = false;
@@ -595,6 +596,11 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                   widget.existing?.recurrence?.exceptionDates ?? const {},
             )
           : null;
+      // Display terminology can change without rewriting an imported assignment.
+      final originalMeaning = widget.existing?.codeMeaning;
+      final keepOriginalMeaning = originalMeaning != null &&
+          widget.existing?.code == _code.text.trim() &&
+          _codeMeaning.text == generalizeWorkDetails(originalMeaning);
       final item = ScheduleItem(
         id:
             widget.existing?.id ??
@@ -623,7 +629,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         codeMeaning:
             widget.kind == ScheduleKind.work &&
                 _codeMeaning.text.trim().isNotEmpty
-            ? _codeMeaning.text.trim()
+            ? (keepOriginalMeaning ? originalMeaning : _codeMeaning.text.trim())
             : null,
         coworkers: widget.kind == ScheduleKind.work
             ? _coworkers.text
@@ -760,12 +766,24 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     final isStudyEntry =
         widget.kind == ScheduleKind.classSession ||
         widget.kind == ScheduleKind.deadline;
-    if (preferences != null &&
-        isStudyEntry &&
-        widget.existing == null &&
+    final newStudyEntry =
+        preferences != null && isStudyEntry && widget.existing == null;
+    // Course suggestions do not depend on the academic term stream.
+    if (newStudyEntry &&
+        widget.kind == ScheduleKind.classSession &&
+        !_didApplyCourseDefault) {
+      _didApplyCourseDefault = true;
+      if (studyProfile.courses.length == 1) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _title.text.trim().isNotEmpty) return;
+          _title.text = studyProfile.courses.single;
+        });
+      }
+    }
+    if (newStudyEntry &&
         termsAsync?.hasValue == true &&
-        !_didApplyStudyProfileDefaults) {
-      _didApplyStudyProfileDefaults = true;
+        !_didApplyTermDefault) {
+      _didApplyTermDefault = true;
       final institution = studyProfile.institution?.trim().toLowerCase();
       final matchingTerms = institution == null
           ? const <AcademicTerm>[]
@@ -778,18 +796,11 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 .toList(growable: false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        var changed = false;
-        if (widget.kind == ScheduleKind.classSession &&
-            _title.text.trim().isEmpty &&
-            studyProfile.courses.length == 1) {
-          _title.text = studyProfile.courses.single;
-          changed = true;
+        if (_academicTermId == null &&
+            matchingTerms.length == 1 &&
+            matchingTerms.single.contains(_date)) {
+          setState(() => _academicTermId = matchingTerms.single.id);
         }
-        if (_academicTermId == null && matchingTerms.length == 1) {
-          _academicTermId = matchingTerms.single.id;
-          changed = true;
-        }
-        if (changed) setState(() {});
       });
     }
     final selectedTerm = _selectedAcademicTerm(terms);
@@ -972,7 +983,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 ),
               if (widget.existing == null &&
                   isStudyEntry &&
-                  studyProfile.courses.length > 1)
+                  (studyProfile.courses.length > 1 ||
+                      (widget.kind == ScheduleKind.deadline &&
+                          studyProfile.courses.isNotEmpty)))
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Wrap(

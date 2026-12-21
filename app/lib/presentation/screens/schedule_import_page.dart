@@ -1910,29 +1910,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ? 'new supervisor selected'
         : 'new supervisors selected';
     if (savedMatches == 0) return '$newSelections $newLabel';
+    if (newSelections == 0) return '$savedMatches $savedLabel';
     return '$savedMatches $savedLabel · $newSelections $newLabel';
-  }
-
-  String _supervisorRosterMatchSubtitle(
-    int availableNames,
-    int savedMatches,
-    int newlySelected,
-  ) {
-    final parts = <String>[
-      '$availableNames unassigned roster '
-          '${availableNames == 1 ? 'name' : 'names'}',
-    ];
-    if (savedMatches > 0) {
-      parts.add(
-        '$savedMatches already matched to saved supervisor '
-        '${savedMatches == 1 ? 'profile' : 'profiles'}',
-      );
-    }
-    final newLabel = newlySelected == 1
-        ? 'new supervisor selected'
-        : 'new supervisors selected';
-    parts.add('$newlySelected $newLabel');
-    return parts.join(' · ');
   }
 
   List<_RosterSupervisorCandidate> _availableRosterSupervisorCandidates() {
@@ -6044,7 +6023,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                       child: Text(
-                        'Some detected codes have unclear or incomplete time patterns. Review those definitions before including them.',
+                        'Check the start and end times before selecting unclear codes.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
@@ -6113,11 +6092,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     manualSupervisorProfiles.length <= 4 &&
                     availableRosterSupervisorCandidates.length <= 4,
                 children: [
-                  if (_rosterDetection != null)
-                    _buildSupervisorRoleReview(
-                      availableRosterSupervisorCandidates,
-                      manualSupervisorProfiles,
-                    ),
+                  if (availableRosterSupervisorCandidates.isNotEmpty)
+                    _buildSupervisorRoleReview(availableRosterSupervisorCandidates),
+                  if (availableRosterSupervisorCandidates.isEmpty &&
+                      _supervisorProposals.isEmpty)
+                    const Text('No new supervisors to review.'),
                   for (final type in SupervisorType.values)
                     if (_supervisorProposals.any(
                       (profile) => profile.type == type,
@@ -6525,7 +6504,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   Widget _buildSupervisorRoleReview(
     List<_RosterSupervisorCandidate> availableRosterSupervisorCandidates,
-    List<SupervisorProfile> manualSupervisorProfiles,
   ) {
     final search = _normalizeStaffName(_rosterSupervisorSearch);
     final visibleCandidates = availableRosterSupervisorCandidates
@@ -6533,17 +6511,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           (candidate) => _normalizeStaffName(candidate.name).contains(search),
         )
         .toList(growable: false);
-    final selectedCount = _newlySelectedSupervisorCount();
+    final count = availableRosterSupervisorCandidates.length;
     return ExpansionTile(
       key: const ValueKey('roster-supervisor-role-review'),
       leading: const Icon(Icons.person_search_outlined),
       title: const Text('Identify supervisors'),
       subtitle: Text(
-        _supervisorRosterMatchSubtitle(
-          availableRosterSupervisorCandidates.length,
-          _matchedSavedSupervisorProfileCount(),
-          selectedCount,
-        ),
+        '$count roster ${count == 1 ? 'name' : 'names'}',
       ),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       children: [
@@ -6551,30 +6525,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           padding: EdgeInsets.only(bottom: 8),
           child: Align(
             alignment: Alignment.centerLeft,
-            child: Text(
-              'Saved supervisors that match this roster are recognized. Select only confirmed new supervisors; leave other staff unselected.',
-            ),
+            child: Text('Select only people you know are supervisors.'),
           ),
         ),
-        if (availableRosterSupervisorCandidates.isEmpty &&
-            manualSupervisorProfiles.isEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text('No unassigned roster names are available.'),
-            ),
-          ),
-        if (_matchedSavedSupervisorProfileCount() > 0)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                '${_matchedSavedSupervisorProfileCount()} saved ${_matchedSavedSupervisorProfileCount() == 1 ? 'supervisor is' : 'supervisors are'} matched to this roster',
-              ),
-            ),
-          ),
         if (availableRosterSupervisorCandidates.isNotEmpty) ...[
           if (availableRosterSupervisorCandidates.length > 6) ...[
             TextField(

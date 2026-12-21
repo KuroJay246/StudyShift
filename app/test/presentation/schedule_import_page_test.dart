@@ -6887,7 +6887,7 @@ Synthetic Ramp Agent
       await tester.pumpAndSettle();
       expect(
         find.text(
-          'Saved supervisors that match this roster are recognized. Select only confirmed new supervisors; leave other staff unselected.',
+          'Select only people you know are supervisors.',
         ),
         findsOneWidget,
       );
@@ -6992,13 +6992,17 @@ Sample Lead !,VA,OFF,VA
       await selectRosterStaffRow(tester, 'Synthetic Agent');
       await showBuildRosterReview(tester);
       await openImportSection(tester, 'smart-import-group-supervisors');
+      expect(find.text('1 saved supervisor matched'), findsOneWidget);
+      expect(find.textContaining('0 new supervisors selected'), findsNothing);
       final roleReview = find.byKey(
         const ValueKey('roster-supervisor-role-review'),
       );
       await ensureImportListVisible(tester, roleReview);
       await tester.tap(roleReview);
       await tester.pumpAndSettle();
-
+      expect(find.text('1 roster name'), findsOneWidget);
+      expect(find.textContaining('already matched to saved'), findsNothing);
+      expect(find.textContaining('is matched to this roster'), findsNothing);
       expect(
         find.byKey(const ValueKey('roster-supervisor-candidate-0-1')),
         findsNothing,
@@ -7006,11 +7010,6 @@ Sample Lead !,VA,OFF,VA
       expect(
         find.byKey(const ValueKey('roster-supervisor-candidate-0-2')),
         findsNothing,
-      );
-      expect(find.textContaining('1 saved supervisor matched'), findsWidgets);
-      expect(
-        find.textContaining('saved supervisor is matched to this roster'),
-        findsOneWidget,
       );
       final save = find.byKey(const ValueKey('smart-import-save-changes'));
       await tester.ensureVisible(save);

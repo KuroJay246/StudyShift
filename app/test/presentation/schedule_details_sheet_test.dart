@@ -1793,6 +1793,116 @@ void main() {
     },
   );
 
+  testWidgets('roster refresh keeps each shift source and team in shared details', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    const employer = 'Example employer';
+    const assignments = ['Gate duty', 'Ramp duty'];
+    const teams = ['Synthetic Jordan', 'Synthetic Sam'];
+    for (var i = 0; i < 2; i++) {
+      final date = CivilDate(2026, 11 + i, 10);
+      final start = 360 + i * 120;
+      final shift = ScheduleItem(
+        id: 'roster-ocr-test-$i',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'VA',
+        employerName: employer,
+        code: 'VA',
+        codeMeaning: assignments[i],
+        startDate: date,
+        intervals: [
+          EventInterval.sameDay(startMinute: start, endMinute: start + 240),
+        ],
+        coworkers: [teams[i]],
+        importProvenance: ScheduleImportProvenance(
+          format: 'pdf-ocr',
+          uid: 'roster-cell-test-$i',
+          sourceName: 'example-$i.pdf',
+          sourceText: 'Roster cell $i VA',
+          importedAt: DateTime.utc(2026, 11 + i, 1),
+        ),
+      );
+      await repository.applyRosterImport(
+        eventItems: [shift],
+        coworkerUpdates: const [],
+        replaceExisting: false,
+        codeDefinitions: [
+          WorkCodeLegend(
+            id: 'example-va-$i',
+            code: 'VA',
+            employer: employer,
+            assignmentDetails: assignments[i],
+            effectiveStartDate: CivilDate(2026, 11 + i, 1),
+            effectiveEndDate: CivilDate(2026, 11 + i, 15),
+            timeWindows: [
+              WorkCodeTimeWindow(startMinute: start, endMinute: start + 240),
+            ],
+          ),
+        ],
+      );
+    }
+
+    final shifts = await repository.getItems();
+    expect(shifts, hasLength(2));
+    final links = await database.select(database.workOccurrenceCoworkerRows).get();
+    expect(links, hasLength(2));
+    final container = ProviderContainer(
+      overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+    );
+    addTearDown(container.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          navigatorKey: navigator,
+          home: Consumer(
+            builder: (context, ref, _) => Scaffold(
+              body: Column(
+                children: [
+                  for (final shift in shifts)
+                    TextButton(
+                      onPressed: () => showScheduleDetails(context, ref, shift),
+                      child: Text(shift.id),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 2; i++) {
+      final shift = shifts.singleWhere((item) => item.id == 'roster-ocr-test-$i');
+      expect(shift.importProvenance?.sourceName, 'example-$i.pdf');
+      expect(shift.importProvenance?.sourceText, 'Roster cell $i VA');
+      expect(shift.intervals.single.startMinute, 360 + i * 120);
+      expect(shift.intervals.single.endMinute, 600 + i * 120);
+      final link = links.singleWhere((row) => row.shiftItemId == shift.id);
+      expect(link.occurrenceDate, shift.startDate.toString());
+      expect(link.coworkersJson, contains(teams[i]));
+      await tester.tap(find.text(shift.id));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(assignments[i]), findsWidgets);
+      expect(find.textContaining(assignments[1 - i]), findsNothing);
+      final team = find.text('1 coworker');
+      await tester.ensureVisible(team);
+      await tester.pumpAndSettle();
+      await tester.tap(team);
+      await tester.pumpAndSettle();
+      expect(find.text(teams[i]), findsOneWidget);
+      expect(find.text(teams[1 - i]), findsNothing);
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('shift details show coworkers for the selected occurrence', (
     tester,
   ) async {

@@ -261,6 +261,57 @@ void main() {
     },
   );
 
+  testWidgets('course defaults stay usable while terms are unavailable', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final profile = PlannerPersonalizationPreferences(
+      study: StudyProfilePreferences(courses: const ['Botany']),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        appPreferencesProvider.overrideWith(
+          (ref) async => AppPreferences(personalizationJson: profile.encode()),
+        ),
+        academicTermsProvider.overrideWith(
+          (ref) => const Stream<List<AcademicTerm>>.empty(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    Future<void> openForm(ScheduleKind kind) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: EventEditorPage(key: ValueKey(kind), kind: kind),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final field = find.byKey(const ValueKey('event-title-field'));
+    String title() => tester.widget<TextFormField>(field).controller!.text;
+    await openForm(ScheduleKind.classSession);
+    expect(title(), 'Botany');
+    await tester.enterText(field, 'Plant anatomy');
+    container.invalidate(academicTermsProvider);
+    await tester.pumpAndSettle();
+    expect(title(), 'Plant anatomy');
+
+    await openForm(ScheduleKind.deadline);
+    expect(title(), isEmpty);
+    await tester.tap(find.widgetWithText(ActionChip, 'Botany'));
+    await tester.pumpAndSettle();
+    expect(title(), 'Botany');
+  });
+
   testWidgets('new work uses optional profile defaults without roster codes', (
     tester,
   ) async {
@@ -321,6 +372,66 @@ void main() {
       findsNothing,
     );
     expect(find.byKey(const ValueKey('work-code-field')), findsNothing);
+  });
+
+  testWidgets('work profile leaves imported shift source intact on title edit', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final repository = ScheduleRepository(database);
+    final original = ScheduleItem(
+      id: 'synthetic-older-shift',
+      kind: ScheduleKind.work,
+      title: 'Early shift',
+      startDate: CivilDate(2026, 2, 2),
+      code: 'AM',
+      codeMeaning: 'Flight references: SYN101',
+      employerName: 'Original employer',
+      timeZoneId: 'America/Barbados',
+      intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 720)],
+    );
+    await repository.save(original);
+    final profile = PlannerPersonalizationPreferences(
+      work: WorkProfilePreferences(
+        workplace: 'New employer',
+        jobTitle: 'New role',
+        usesRosterCodes: RosterCodeUsage.no,
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        appPreferencesProvider.overrideWith(
+          (ref) async => AppPreferences(personalizationJson: profile.encode()),
+        ),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work, existing: original),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Updated title',
+    );
+    await _saveEvent(tester);
+    final saved = (await repository.getItems()).single;
+    expect(saved.title, 'Updated title');
+    expect(saved.employerName, original.employerName);
+    expect(saved.jobRole, isNull);
+    expect(saved.code, original.code);
+    expect(saved.codeMeaning, original.codeMeaning);
+    expect(saved.intervals, original.intervals);
   });
 
   testWidgets('new event form does not open the keyboard automatically', (
