@@ -33,6 +33,19 @@ class WidgetRefreshScheduleTest {
         assertEquals(end, nextWidgetProjectionRefreshAt(listOf((now - 1) to end), now, false, zone))
     }
 
+    @Test
+    fun overnightShiftRollsOverOnceThenRefreshesAtItsEndAndStopsCountingDown() {
+        val zone = ZoneId.of("America/Barbados")
+        val midnight = epoch("2026-12-22T04:00:00Z")
+        val end = epoch("2026-12-22T10:00:00Z")
+        val shift = listOf(epoch("2026-12-22T02:00:00Z") to end)
+        assertEquals(midnight, nextWidgetProjectionRefreshAt(shift, midnight - 1, false, zone))
+        assertEquals(end, nextWidgetProjectionRefreshAt(shift, midnight, false, zone))
+        assertEquals(
+            epoch("2026-12-23T04:00:00Z"),
+            nextWidgetProjectionRefreshAt(shift, end, true, zone),
+        )
+    }
 
     @Test
     fun countdownRefreshRequirementTracksWidgetLayoutChanges() {

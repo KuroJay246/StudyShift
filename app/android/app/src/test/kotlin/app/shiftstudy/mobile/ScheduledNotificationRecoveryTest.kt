@@ -55,6 +55,22 @@ class ScheduledNotificationRecoveryTest {
     }
 
     @Test
+    fun rejectedRecoveryReportsTheErrorAndFinishesOnceWithoutRunningWork() {
+        val calls = mutableListOf<String>()
+        val rejection = java.util.concurrent.RejectedExecutionException("synthetic rejection")
+        dispatchReminderReschedule(
+            executor = Executor { throw rejection },
+            reschedule = { calls += "reschedule" },
+            finish = { calls += "finish" },
+            onError = { error ->
+                assertEquals(rejection, error)
+                calls += "error"
+            },
+        )
+        assertEquals(listOf("error", "finish"), calls)
+    }
+
+    @Test
     fun finishesTheBroadcastWhenReschedulingFails() {
         val calls = mutableListOf<String>()
 
