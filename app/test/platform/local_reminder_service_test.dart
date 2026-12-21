@@ -16,7 +16,7 @@ void main() {
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
 
   test(
-    'removing or editing an event clears its already-shown reminder',
+    'editing or completing a shift clears only the affected visible reminders',
     () async {
       final now = DateTime.utc(2026, 11, 6, 14, 10);
       final unchanged = _item(
@@ -29,7 +29,17 @@ void main() {
         title: 'Edited reminder',
         startMinute: 10 * 60 + 9,
       );
+      final finished = _item(
+        id: 'finished',
+        title: 'Completed early',
+        startMinute: 10 * 60 + 4,
+      );
       final notifications = [
+        _active(
+          finished,
+          startEpoch: DateTime.utc(2026, 11, 6, 14, 4).millisecondsSinceEpoch,
+          id: 14,
+        ),
         _active(
           unchanged,
           startEpoch: DateTime.utc(2026, 11, 6, 14, 4).millisecondsSinceEpoch,
@@ -74,11 +84,16 @@ void main() {
             .setMockMethodCallHandler(channel, null);
       });
 
-      await LocalReminderService().reconcile([unchanged, edited], now: now);
+      await LocalReminderService().reconcile([
+        unchanged,
+        edited,
+        finished.copyWith(isCompleted: true),
+      ], now: now);
 
-      expect(cancelled, hasLength(1));
-      expect(cancelled.single['id'], 12);
-      expect(cancelled.single['tag'], startsWith('shift-study-reminder:'));
+      expect(cancelled.map((entry) => entry['id']), unorderedEquals([12, 14]));
+      for (final entry in cancelled) {
+        expect(entry['tag'], startsWith('shift-study-reminder:'));
+      }
     },
   );
 

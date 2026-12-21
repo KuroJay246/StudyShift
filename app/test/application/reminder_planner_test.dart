@@ -27,6 +27,26 @@ void main() {
     expect(reminders.single.eventStart.toUtc(), DateTime.utc(2026, 11, 10, 14));
   });
 
+  test('completion suppresses future reminders until explicitly undone', () {
+    final now = DateTime.utc(2026, 11, 10, 12);
+    for (final kind in [ScheduleKind.work, ScheduleKind.deadline]) {
+      final item = ScheduleItem(
+        id: 'early-${kind.name}',
+        kind: kind,
+        title: 'Finished in advance',
+        startDate: CivilDate(2026, 11, 10),
+        timeZoneId: 'America/Barbados',
+        intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 720)],
+        reminderMinutesBefore: 15,
+      );
+      final original = planner.plan([item], now).single;
+      final completed = item.copyWith(isCompleted: true);
+      expect(planner.plan([completed], now), isEmpty);
+      final restored = completed.copyWith(isCompleted: false);
+      expect(planner.plan([restored], now).single.key, original.key);
+    }
+  });
+
   test('changing a reminder time creates a new notification identity', () {
     final original = ScheduleItem(
       id: 'qa-shift',

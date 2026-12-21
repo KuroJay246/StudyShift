@@ -52,6 +52,7 @@ class ReminderPlanner {
     final planned = <PlannedReminder>[];
     for (final occurrence in occurrences) {
       final item = occurrence.item;
+      if (item.isCompleted) continue;
       final minutesBefore = item.reminderMinutesBefore;
       if (minutesBefore == null || item.hasNoTime || item.timeZoneId == null) {
         continue;
@@ -390,7 +391,8 @@ class LocalReminderService {
     final matches = items.where((item) => item.id == parts[0]);
     if (matches.isEmpty) return false;
     final item = matches.first;
-    if (item.reminderMinutesBefore == null ||
+    if (item.isCompleted ||
+        item.reminderMinutesBefore == null ||
         item.hasNoTime ||
         notification.title != _title(item)) {
       return false;
