@@ -5,7 +5,6 @@ import '../../application/dependencies.dart';
 import '../../data/preferences_repository.dart';
 import '../../platform/app_version_bridge.dart';
 import '../../platform/studyshift_website_bridge.dart';
-import 'app_update_page.dart';
 import '../widgets/privacy_information_dialog.dart';
 import '../widgets/shift_brand_mark.dart';
 import '../widgets/settings_list.dart';
@@ -15,12 +14,10 @@ class AboutPage extends ConsumerStatefulWidget {
     super.key,
     this.versionBridge = const AppVersionBridge(),
     this.websiteBridge,
-    this.appUpdatePageBuilder,
   });
 
   final AppVersionBridge versionBridge;
   final StudyShiftWebsiteBridge? websiteBridge;
-  final WidgetBuilder? appUpdatePageBuilder;
 
   @override
   ConsumerState<AboutPage> createState() => _AboutPageState();
@@ -51,9 +48,9 @@ class _AboutPageState extends ConsumerState<AboutPage> {
             future: _version,
             builder: (context, snapshot) {
               final label = switch (snapshot.connectionState) {
-                ConnectionState.waiting => 'Checking installed version…',
-                _ when snapshot.hasError => 'Version information unavailable',
-                _ => snapshot.requireData.label,
+                ConnectionState.waiting => 'Checking…',
+                _ when snapshot.hasError => 'Unavailable',
+                _ => snapshot.requireData.name,
               };
               final releaseChannel = snapshot.data?.releaseChannel;
               return Column(
@@ -62,7 +59,7 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                     minTileHeight: 64,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                     leading: const Icon(Icons.info_outline_rounded),
-                    title: const Text('Version'),
+                    title: const Text('Installed version'),
                     subtitle: Text(label),
                   ),
                   if (releaseChannel != null) ...[
@@ -78,12 +75,6 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                 ],
               );
             },
-          ),
-          const Divider(height: 1, indent: 56),
-          SettingsNavigationRow(
-            icon: Icons.system_update_alt_rounded,
-            title: 'Check for updates',
-            onTap: _openUpdates,
           ),
           const Divider(height: 1, indent: 56),
           SettingsNavigationRow(
@@ -135,14 +126,6 @@ class _AboutPageState extends ConsumerState<AboutPage> {
     if (!mounted || opened) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('The website could not be opened.')),
-    );
-  }
-
-  void _openUpdates() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: widget.appUpdatePageBuilder ?? (_) => const AppUpdatePage(),
-      ),
     );
   }
 }

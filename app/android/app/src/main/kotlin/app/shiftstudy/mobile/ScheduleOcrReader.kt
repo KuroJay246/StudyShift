@@ -76,10 +76,16 @@ internal object ScheduleOcrReader {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("The image could not be read.")
         val largestSide = maxOf(bounds.outWidth, bounds.outHeight)
         var sample = 1
-        while (largestSide / sample > MAX_DIMENSION) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        // Avoid halving a near-limit roster and losing its small date digits.
+        val limit = if (rosterTable) 2048 else MAX_DIMENSION
+        while (largestSide / sample > limit) sample *= 2
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inMutable = rosterTable
+        }
         val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw IOException("The selected image could not be opened.")
+        if (rosterTable && bitmap.isMutable) normalizeGrayPaper(bitmap)
         return bitmap.useOcr(
             recognizer,
             page = 0,
@@ -87,6 +93,35 @@ internal object ScheduleOcrReader {
             extractionRunId = extractionRunId,
             visualSource = "renderedImagePixels",
         )
+    }
+
+    // Only adjust a uniformly shaded gray sheet. Never recolor photos or
+    // colored cell markers. Work in-place on the disposable recognition bitmap.
+    private fun normalizeGrayPaper(bitmap: Bitmap) {
+        val paper = bitmap.getPixel(0, 0)
+        val level = Color.red(paper)
+        if (level !in 195..239 || Color.green(paper) != level ||
+            Color.blue(paper) != level || Color.alpha(paper) != 255) return
+        var matches = 0
+        var samples = 0
+        for (y in 0 until bitmap.height step 17) for (x in 0 until bitmap.width step 17) {
+            samples++
+            if (bitmap.getPixel(x, y) == paper) matches++
+        }
+        if (matches * 10 < samples * 9) return
+        val pixels = IntArray(bitmap.width)
+        for (y in 0 until bitmap.height) {
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, y, bitmap.width, 1)
+            for (i in pixels.indices) {
+                val c = pixels[i]
+                val value = Color.red(c)
+                if (value == Color.green(c) && value == Color.blue(c) && Color.alpha(c) == 255) {
+                    val v = minOf(255, (value * 255 + level / 2) / level)
+                    pixels[i] = Color.rgb(v, v, v)
+                }
+            }
+            bitmap.setPixels(pixels, 0, bitmap.width, 0, y, bitmap.width, 1)
+        }
     }
 
     private fun extractPdf(

@@ -1100,6 +1100,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       await _discardUnreadableDraft();
       if (!mounted || _draftRecoveryPending) return;
     }
+    final previousError = _error;
     final append = appendToBatch && _rows.isNotEmpty;
     setState(() {
       _loading = true;
@@ -1110,7 +1111,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       await _loadSavedWorkplace();
       var selected = await _fileBridge.openImport();
       if (selected == null) {
-        if (mounted) setState(() => _appendIncoming = false);
+        if (mounted) {
+          setState(() {
+            _appendIncoming = false;
+            _error = previousError;
+          });
+        }
         return;
       }
       _beginProcessing('Reading the selected file');
@@ -1292,7 +1298,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _selectedSupervisorIds = {
                 for (final profile in supervisorProposals) profile.id,
               };
-              _error = "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below.";
+              _error = _unreadableDates;
             });
           }
           return;
@@ -1354,8 +1360,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             };
             if (preview.proposals.isEmpty && supervisorProposals.isEmpty) {
               _error = rosterGridMissing
-                  ? "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below."
-                  : 'No clear schedule rows were found. Review the recognized text and correct uncertain entries manually.';
+                  ? _unreadableDates
+                  : _unreadableSchedule;
             }
           });
         }
@@ -4213,7 +4219,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       ambiguousMatch: match.ambiguous,
       coworkerOnly: coworkerOnly,
       rosterOccurrenceDate: rosterOccurrenceDate,
-      reviewedCoworkers: occurrenceCoworkersByKey['${existing?.id}|$rosterOccurrenceDate']?.coworkers,
+      reviewedCoworkers:
+          occurrenceCoworkersByKey['${existing?.id}|$rosterOccurrenceDate']
+              ?.coworkers,
       sourceName: sourceName ?? proposal.item.importProvenance?.sourceName,
     );
   }
@@ -5741,7 +5749,88 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
+  static const _unreadableDates = "We couldn't read the roster dates.";
+  static const _unreadableSchedule =
+      "We couldn't find a schedule in this file.";
+
+  void _showPendingShifts() {
+    _issuesReviewController.expand();
+    final target = _unresolvedReviewKey.currentContext;
+    if (target != null) {
+      Scrollable.ensureVisible(
+        target,
+        alignment: .1,
+        duration: const Duration(milliseconds: 180),
+      );
+    } else if (_reviewScrollController.hasClients) {
+      // The section is below the lazy list's viewport. Move
+      // it into the tree before scrolling to its exact top.
+      _reviewScrollController.jumpTo(
+        _reviewScrollController.position.maxScrollExtent,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final visible = _unresolvedReviewKey.currentContext;
+        if (visible != null) {
+          Scrollable.ensureVisible(
+            visible,
+            alignment: .1,
+            duration: const Duration(milliseconds: 180),
+          );
+        }
+      });
+    }
+  }
+
+  Widget _scanTextDetails() => ExpansionTile(
+    key: const ValueKey('smart-import-recognized-text'),
+    tilePadding: EdgeInsets.zero,
+    title: const Text('View scanned text'),
+    children: [
+      ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 280),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: SelectableText(_recognizedText!.trim()),
+        ),
+      ),
+    ],
+  );
+
   Widget _buildReviewPage() {
+    if (_rows.isEmpty &&
+        _rosterDetection == null &&
+        _unresolvedRosterCells.isEmpty &&
+        _rosterLegendProposals.isEmpty &&
+        _rosterLegendConflicts.isEmpty &&
+        _supervisorProposals.isEmpty &&
+        _pendingEmployees.isEmpty &&
+        (_error == _unreadableDates || _error == _unreadableSchedule)) {
+      return Scaffold(
+        appBar: _smartImportAppBar(onBack: _goBackOneStep),
+        body: SafeArea(
+          child: ListView(
+            key: const ValueKey('smart-import-list'),
+            padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+            children: [
+              Text(_error!, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              const Text(
+                'Nothing was saved. Try the original PDF or a clearer photo showing the dates and times.',
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: _loading || _saving ? null : () => _selectFile(),
+                icon: const Icon(Icons.folder_open_outlined),
+                label: const Text('Choose another file'),
+              ),
+              if (_recognizedText?.trim().isNotEmpty == true)
+                _scanTextDetails(),
+            ],
+          ),
+        ),
+      );
+    }
     final scheduleRows = _rows
         .where(
           (row) =>
@@ -5777,11 +5866,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           (profile) => _selectedSupervisorIds.contains(profile.id),
         ) ||
         manualSupervisorProfiles.isNotEmpty;
-    final hasPendingRows = !hasChanges && scheduleRows.any((row) {
-      final existing = row.existing;
-      return existing == null ||
-          _importedScheduleChanges(existing, row.proposal.item).isNotEmpty;
-    });
+    final hasPendingRows =
+        !hasChanges &&
+        scheduleRows.any((row) {
+          final existing = row.existing;
+          return existing == null ||
+              _importedScheduleChanges(existing, row.proposal.item).isNotEmpty;
+        });
     final pendingRosterReviewCount = _unresolvedRosterCells
         .where((cell) => !cell.isResolved)
         .length;
@@ -5826,9 +5917,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               ),
             ],
             const SizedBox(height: 20),
-            if (hasChanges ||
-                relationshipOnlyCount > 0 ||
-                pendingRosterReviewCount > 0)
+            if (pendingRosterReviewCount == 0 &&
+                (hasChanges || relationshipOnlyCount > 0))
               Card(
                 color: Theme.of(context).colorScheme.tertiaryContainer,
                 child: ListTile(
@@ -5849,56 +5939,23 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 child: ListTile(
                   leading: const Icon(Icons.warning_amber_rounded),
                   title: Text(
-                    '$pendingRosterReviewCount shift '
-                    '${pendingRosterReviewCount == 1 ? 'cell needs' : 'cells need'} review',
+                    '$pendingRosterReviewCount '
+                    '${pendingRosterReviewCount == 1 ? 'shift needs' : 'shifts need'} review',
                   ),
                   subtitle: const Text(
-                    'Resolve or exclude these before saving.',
-                  ),
-                  trailing: TextButton(
-                    onPressed: () {
-                      _issuesReviewController.expand();
-                      final target = _unresolvedReviewKey.currentContext;
-                      if (target != null) {
-                        Scrollable.ensureVisible(
-                          target,
-                          alignment: .1,
-                          duration: const Duration(milliseconds: 180),
-                        );
-                      } else if (_reviewScrollController.hasClients) {
-                        // The section is below the lazy list's viewport. Move
-                        // it into the tree before scrolling to its exact top.
-                        _reviewScrollController.jumpTo(
-                          _reviewScrollController.position.maxScrollExtent,
-                        );
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (!mounted) return;
-                          final visible = _unresolvedReviewKey.currentContext;
-                          if (visible != null) {
-                            Scrollable.ensureVisible(
-                              visible,
-                              alignment: .1,
-                              duration: const Duration(milliseconds: 180),
-                            );
-                          }
-                        });
-                      }
-                    },
-                    child: const Text('Review'),
+                    'Check the shift codes or skip those dates.',
                   ),
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            Text(
-              'Review before applying changes',
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Here’s what will be added or updated from this document.',
-            ),
+            if (_unresolvedRosterCells.isEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Review before applying changes',
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ],
             if (_sourceName != null) ...[
               const SizedBox(height: 12),
               ListTile(
@@ -6241,31 +6298,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             if (_rosterDetection == null &&
                 _recognizedText?.trim().isNotEmpty == true) ...[
               const SizedBox(height: 8),
-              Card(
-                clipBehavior: Clip.antiAlias,
-                child: ExpansionTile(
-                  key: const ValueKey('smart-import-recognized-text'),
-                  leading: const Icon(Icons.document_scanner_outlined),
-                  title: const Text('Recognized text'),
-                  subtitle: const Text(
-                    'Check what the scan found to correct this import manually.',
-                  ),
-                  children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 280),
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                        child: SelectableText(_recognizedText!.trim()),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              _scanTextDetails(),
             ],
           ],
         ),
       ),
-      bottomNavigationBar: !hasChanges
+      bottomNavigationBar: !hasChanges && pendingRosterReviewCount == 0
           ? null
           : SafeArea(
               top: false,
@@ -6277,21 +6315,29 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   StudyShiftSpacing.x3,
                 ),
                 child: FilledButton.icon(
-                  key: const ValueKey('smart-import-save-changes'),
-                  onPressed: _saving || _loading || pendingRosterReviewCount > 0
+                  key: !hasChanges
+                      ? const ValueKey('smart-import-review-shifts')
+                      : const ValueKey('smart-import-save-changes'),
+                  onPressed: _saving || _loading
                       ? null
+                      : pendingRosterReviewCount > 0
+                      ? _showPendingShifts
                       : _importSelected,
                   icon: _saving
                       ? const SizedBox.square(
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.check_rounded),
+                      : Icon(
+                          pendingRosterReviewCount > 0
+                              ? Icons.fact_check_outlined
+                              : Icons.check_rounded,
+                        ),
                   label: Text(
                     _saving
                         ? 'Saving changes…'
                         : pendingRosterReviewCount > 0
-                        ? 'Review roster cells to continue'
+                        ? 'Review'
                         : 'Save changes',
                   ),
                 ),

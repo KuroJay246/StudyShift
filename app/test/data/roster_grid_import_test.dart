@@ -39,6 +39,51 @@ List<OcrTextToken> _gridWithMissedHeaders(Set<int> missingIndexes) {
 }
 
 void main() {
+  test('a side legend cannot split one staff name across two rows', () {
+    final tokens = _gridWithMissedHeaders({})
+      ..removeWhere((word) => word.text.startsWith('Synthetic Staff'));
+    tokens.addAll([
+      OcrTextToken(
+        text: 'Jordan Sample',
+        left: .01,
+        right: .11,
+        top: .18,
+        bottom: .195,
+      ),
+      OcrTextToken(
+        text: 'SHIFT',
+        left: .65,
+        right: .71,
+        top: .08,
+        bottom: .095,
+      ),
+      OcrTextToken(
+        text: 'LEGEND',
+        left: .73,
+        right: .8,
+        top: .08,
+        bottom: .095,
+      ),
+      OcrTextToken(text: 'DA', left: .65, right: .69, top: .129, bottom: .144),
+      OcrTextToken(text: 'Alex', left: .01, right: .04, top: .14, bottom: .155),
+      OcrTextToken(
+        text: 'Example',
+        left: .05,
+        right: .11,
+        top: .14,
+        bottom: .159,
+      ),
+    ]);
+    final table = const RosterGridImportParser()
+        .detect(tokens)
+        .candidates
+        .single;
+    expect(table.rows.map((row) => row.label), [
+      'Alex Example',
+      'Jordan Sample',
+    ]);
+  });
+
   test('mapped visual fills resolve only through explicit legend evidence', () {
     const fill = OcrVisualRegion(
       id: 'synthetic-page-0-fill-1',

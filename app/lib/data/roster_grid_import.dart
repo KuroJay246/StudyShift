@@ -1946,8 +1946,23 @@ class RosterGridImportParser {
     });
     final result = <RosterGridRow>[];
     final detectedUnmatchedTextRows = <String>[];
+    // A side legend has an independent baseline. Its first time can pull
+    // one half of a name into the previous line. Only regroup the staff
+    // table when a separate legend heading is beyond the last date.
+    final sideHeading = rows[headerIndex]
+        .where((token) => token.centerX > cells.last.$2)
+        .map((token) => token.text.trim().toUpperCase())
+        .join(' ');
+    final body = rows.skip(headerIndex + 1);
+    final staffRows = sideHeading == 'SHIFT LEGEND'
+        ? _groupRows(
+            body
+                .expand((row) => row)
+                .where((token) => token.centerX <= cells.last.$2),
+          )
+        : body;
     final physicalRows = _associateUnlabelledCellRows(
-      _associateShiftedCellRows(rows.skip(headerIndex + 1), cells),
+      _associateShiftedCellRows(staffRows, cells),
       cells,
       firstDateBoundary,
     );

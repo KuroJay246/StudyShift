@@ -52,14 +52,14 @@ class AppSettingsPage extends StatelessWidget {
         SettingsNavigationRow(
           icon: Icons.shield_outlined,
           title: 'Security & privacy',
-          subtitle: 'Privacy and diagnostics',
+          subtitle: 'Screen protection and private notifications',
           onTap: () => _open(context, const SecurityPrivacyPage()),
         ),
         const Divider(height: 1, indent: 56),
         SettingsNavigationRow(
           icon: Icons.system_update_alt_rounded,
           title: 'App updates',
-          subtitle: 'Releases and release notes',
+          subtitle: 'Check for updates',
           onTap: () => _open(context, const AppUpdatePage()),
         ),
         const Divider(height: 1, indent: 56),

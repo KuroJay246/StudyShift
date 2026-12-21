@@ -832,7 +832,7 @@ END:VCALENDAR''';
     await tester.pumpAndSettle();
     await selectRosterStaffRow(tester, 'Synthetic Owner');
     await showBuildRosterReview(tester);
-    expect(find.textContaining('6 shift cells need review'), findsOneWidget);
+    expect(find.textContaining('6 shifts need review'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('smart-import-group-issues')),
       findsNothing,
@@ -968,7 +968,7 @@ END:VCALENDAR''';
           find.textContaining('Choose one shift code for each unclear cell'),
           findsOneWidget,
         );
-        expect(find.text('Review roster cells to continue'), findsOneWidget);
+        expect(find.text('Save changes'), findsNothing);
         expect(find.text('Scanned code: A1'), findsOneWidget);
         expect(
           find.textContaining('roster date need a decision'),
@@ -1497,10 +1497,9 @@ Synthetic Acting Lead
         platform.textScaleFactorTestValue = 1.75;
         await tester.pumpAndSettle();
         final list = find.byKey(const ValueKey('smart-import-list'));
-        final scrollable = find.descendant(
-          of: list,
-          matching: find.byType(Scrollable),
-        ).first;
+        final scrollable = find
+            .descendant(of: list, matching: find.byType(Scrollable))
+            .first;
         tester.state<ScrollableState>(scrollable).position.jumpTo(0);
         await tester.pumpAndSettle();
         for (final name in ['codes', 'supervisors', 'coworkers']) {
@@ -2490,12 +2489,7 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       );
       await tester.pumpAndSettle();
 
-      expect(
-        find.text(
-          "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below.",
-        ),
-        findsOneWidget,
-      );
+      expect(find.text("We couldn't read the roster dates."), findsOneWidget);
       expect(find.textContaining('line need manual review'), findsNothing);
       expect(find.text('Synthetic Supervisor One'), findsOneWidget);
       final recognizedTextSection = find.byKey(
@@ -2504,7 +2498,7 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       expect(recognizedTextSection, findsOneWidget);
       expect(find.text(recognizedText), findsNothing);
       await tester.ensureVisible(recognizedTextSection);
-      await tester.tap(find.text('Recognized text'));
+      await tester.tap(find.text('View scanned text'));
       await tester.pumpAndSettle();
 
       expect(find.text(recognizedText), findsOneWidget);
@@ -2701,12 +2695,16 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
     );
     await tester.pumpAndSettle();
 
-    expect(
-      find.text(
-        "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below.",
-      ),
-      findsOneWidget,
-    );
+    expect(find.text("We couldn't read the roster dates."), findsOneWidget);
+    expect(find.text('Choose another file'), findsOneWidget);
+    expect(find.text('Items that need attention'), findsNothing);
+    expect(find.text('Review before applying changes'), findsNothing);
+    expect(find.text('Save changes'), findsNothing);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async => null);
+    await tester.tap(find.text('Choose another file'));
+    await tester.pumpAndSettle();
+    expect(find.text("We couldn't read the roster dates."), findsOneWidget);
     expect(find.textContaining('2 date columns detected'), findsNothing);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
     expect(tester.takeException(), isNull);
@@ -3523,9 +3521,7 @@ Taylor Reed
       findsOneWidget,
     );
     expect(
-      find.textContaining(
-        'Text recognition works offline',
-      ),
+      find.textContaining('Text recognition works offline'),
       findsOneWidget,
     );
     expect(
@@ -5654,15 +5650,16 @@ WORK-SAVED,2026-11-10,Changed roster shift,shift,10:00,18:00,America/Barbados
 ''';
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
-    final saved = (await const CsvScheduleImportParser().parse(
-      originalCsv,
-      sourceName: 'roster.csv',
-    )).proposals.single.item.copyWith(
-      isCompleted: true,
-      actualIntervals: [
-        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
-      ],
-    );
+    final saved =
+        (await const CsvScheduleImportParser().parse(
+          originalCsv,
+          sourceName: 'roster.csv',
+        )).proposals.single.item.copyWith(
+          isCompleted: true,
+          actualIntervals: [
+            EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+          ],
+        );
     await ScheduleRepository(database).save(saved);
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

@@ -6,9 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
-import 'package:shift_study/data/android_update_service.dart';
-import 'package:shift_study/platform/app_version_bridge.dart';
-import 'package:shift_study/platform/android_update_bridge.dart';
 import 'package:shift_study/presentation/screens/app_update_page.dart';
 import 'package:shift_study/presentation/screens/about_page.dart';
 import 'package:shift_study/presentation/screens/settings_page.dart';
@@ -68,18 +65,19 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await _openMoreSection(tester, 'About');
+    await _openMoreSection(tester, 'About StudyShift');
     await tester.tap(find.text('About StudyShift'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Version 0.4.1-review'), findsOneWidget);
+    expect(find.text('Installed version'), findsOneWidget);
+    expect(find.text('0.4.1-review'), findsOneWidget);
     expect(find.text('Release channel'), findsOneWidget);
     expect(find.text('Review'), findsOneWidget);
     expect(find.textContaining('Build'), findsNothing);
     expect(find.text('Open source licenses'), findsOneWidget);
     expect(find.text('Official website'), findsOneWidget);
     expect(find.text('What’s new'), findsOneWidget);
-    expect(find.text('Check for updates'), findsOneWidget);
+    expect(find.text('Check for updates'), findsNothing);
     expect(find.text('App updates'), findsNothing);
     expect(find.text('Privacy policy'), findsOneWidget);
     expect(find.byType(Card), findsNothing);
@@ -114,7 +112,7 @@ void main() {
     });
   });
 
-  testWidgets('About opens the authoritative AppUpdatePage', (tester) async {
+  testWidgets('More opens the updater through Settings', (tester) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
       overrides: [
@@ -129,31 +127,23 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: MaterialApp(
-          home: AboutPage(
-            versionBridge: const AppVersionBridge(channel: versionChannel),
-            appUpdatePageBuilder: (_) => const AppUpdatePage(
-              initialDevice: AndroidUpdateDeviceProfile(
-                packageName: 'app.shiftstudy.mobile',
-                versionName: '0.4.1',
-                versionCode: 62061,
-                signingCertificateSha256: null,
-                sdk: 36,
-                supportedAbis: ['arm64-v8a'],
-              ),
-              initialResult: AndroidUpdateCheckResult(
-                AndroidUpdateStatus.upToDate,
-              ),
-            ),
-          ),
+        child: const MaterialApp(
+          home: Scaffold(body: SettingsPage(mode: ScheduleMode.workAndSchool)),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(AppUpdatePage), findsNothing);
-    await tester.tap(find.text('Check for updates'));
+    await _openMoreSection(tester, 'Settings');
+    await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('App updates'));
+    await tester.pumpAndSettle();
+    expect(find.text('Check for updates'), findsOneWidget);
+    await tester.tap(find.text('App updates'));
+    // The updater can be waiting on Android with an animated indicator.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.byType(AppUpdatePage), findsOneWidget);
     expect(find.text('App updates'), findsOneWidget);
@@ -176,9 +166,7 @@ void main() {
         container: container,
         child: MaterialApp(
           home: Scaffold(
-            body: AboutPage(
-              versionBridge: const AppVersionBridge(channel: versionChannel),
-            ),
+            body: const AboutPage(),
           ),
         ),
       ),
@@ -193,7 +181,6 @@ void main() {
 }
 
 Future<void> _openMoreSection(WidgetTester tester, String title) async {
-  title = title == 'About' ? 'StudyShift' : title;
   final section = find.text(title);
   final listView = find.byType(ListView).first;
   for (var attempt = 0; attempt < 20 && section.evaluate().isEmpty; attempt++) {

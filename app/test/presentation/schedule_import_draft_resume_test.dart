@@ -669,7 +669,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
-      expect(find.textContaining('shift cells need review'), findsOneWidget);
+      expect(find.textContaining('shifts need review'), findsOneWidget);
       expect(await ScheduleRepository(database).getItems(), isEmpty);
     },
   );
