@@ -13,6 +13,7 @@ import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/academic_term.dart';
 import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
+import 'package:shift_study/domain/work_occurrence_coworkers.dart';
 import 'package:shift_study/domain/planner_personalization.dart';
 import 'package:shift_study/platform/device_time_zone.dart';
 import 'package:shift_study/platform/local_reminders.dart';
@@ -1030,6 +1031,97 @@ void main() {
     expect(color.top, greaterThan(reminder.bottom));
     expect(starts.top, greaterThan(0));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('call-out team uses only the saved occurrence and unique roles', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final item = ScheduleItem(
+      id: 'synthetic-callout',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.callOut,
+      title: 'Synthetic call-out',
+      code: 'DA',
+      employerName: 'Synthetic Air',
+      startDate: CivilDate.fromDateTime(DateTime.now()),
+      timeZoneId: 'America/Barbados',
+      intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 540)],
+    );
+    await ScheduleRepository(database).save(item);
+    WorkOccurrenceCoworkers link(
+      String id,
+      CivilDate date,
+      String employer,
+      String code,
+      List<String> names,
+    ) => WorkOccurrenceCoworkers(
+      shiftItemId: id,
+      occurrenceDate: date,
+      employerName: employer,
+      rosterCode: code,
+      coworkers: names,
+    );
+    final date = item.startDate;
+    const workplace = 'Synthetic Air';
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        workOccurrenceCoworkersProvider.overrideWith((ref) => Stream.value([
+          link(item.id, date, workplace, 'DA', ['Alpha', 'Beta', 'Gamma']),
+          link('other', date, workplace, 'DA', ['Other shift']),
+          link(item.id, date.addDays(1), workplace, 'DA', ['Other day']),
+          link(item.id, date, 'Elsewhere', 'DA', ['Other workplace']),
+          link(item.id, date, workplace, 'PM', ['Other code']),
+        ])),
+        supervisorProfilesProvider.overrideWith((ref) => Stream.value(const [
+          SupervisorProfile(id: 'a', name: 'Alpha', type: SupervisorType.acting),
+          SupervisorProfile(id: 'b', name: 'Beta'),
+          SupervisorProfile(id: 'g1', name: 'Gamma'),
+          SupervisorProfile(id: 'g2', name: 'Gamma', type: SupervisorType.acting),
+        ])),
+      ],
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work, existing: item),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Additional details'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Additional details'));
+    await tester.pumpAndSettle();
+    final team = find.byKey(const ValueKey('call-out-roster-team'));
+    await tester.ensureVisible(team);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('On this roster (3)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Alpha · Acting supervisor'), findsOneWidget);
+    expect(find.text('Beta · Permanent supervisor'), findsOneWidget);
+    expect(find.text('Gamma'), findsOneWidget);
+    expect(find.descendant(of: team, matching: find.textContaining('Other')), findsNothing);
+    await _saveEvent(tester);
+    final saved = (await ScheduleRepository(database).getItems()).single;
+    expect(saved.id, item.id);
+    expect(saved.coworkers, isEmpty);
+    expect(saved.supervisorName, isNull);
+    // Dispose the scope before draining Drift's deferred stream cleanup.
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+    await tester.pump(const Duration(milliseconds: 1));
   });
 
   testWidgets('work form can select a saved supervisor profile', (

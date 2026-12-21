@@ -8,6 +8,7 @@ import '../../domain/schedule.dart';
 import '../../domain/planner_personalization.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
+import '../../domain/work_occurrence_coworkers.dart';
 import '../../domain/work_details_text.dart';
 import '../../data/preferences_repository.dart';
 import '../../platform/local_reminders.dart';
@@ -179,6 +180,88 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     _contactPhone.dispose();
     _timeZone.dispose();
     super.dispose();
+  }
+
+  // Dated roster links belong to one occurrence. Keep them separate from
+  // editable names so an edit cannot promote them to the whole series.
+  Widget _callOutTeam(
+    List<WorkOccurrenceCoworkers> links,
+    List<SupervisorProfile> profiles,
+  ) {
+    final saved = widget.existing!;
+    if (_repeat ||
+        saved.recurrence != null ||
+        saved.startDate != _date ||
+        saved.intervals.isEmpty ||
+        saved.intervals.length != _starts.length ||
+        saved.intervals.length != _ends.length) {
+      return const SizedBox.shrink();
+    }
+    for (var i = 0; i < _starts.length; i++) {
+      final interval = saved.intervals[i];
+      final offset = i == _ends.length - 1
+          ? _endDayOffset
+          : _minute(_ends[i]) <= _minute(_starts[i]) ? 1 : 0;
+      if (interval.startDayOffset != 0 ||
+          interval.startMinute != _minute(_starts[i]) ||
+          interval.endMinute != _minute(_ends[i]) ||
+          interval.endDayOffset != offset) {
+        return const SizedBox.shrink();
+      }
+    }
+    String key(String? value) => value?.trim().toLowerCase() ?? '';
+    final employer = key(saved.employerName);
+    final code = key(saved.code);
+    if (employer.isEmpty || code.isEmpty) return const SizedBox.shrink();
+    final matching = links.where(
+      (link) => link.shiftItemId == saved.id &&
+          link.occurrenceDate == _date &&
+          key(link.employerName) == employer &&
+          key(link.rosterCode) == code,
+    ).singleOrNull;
+    if (matching == null || matching.coworkers.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final names = matching.coworkers;
+    // Ambiguous names stay unlabelled even if the profiles share a role.
+    final roles = <String, SupervisorType?>{};
+    for (final profile in profiles) {
+      final normalized = normalizeSupervisorName(profile.name);
+      if (normalized.isEmpty) continue;
+      roles[normalized] = roles.containsKey(normalized) ? null : profile.type;
+    }
+    String label(String name) {
+      final type = roles[normalizeSupervisorName(name)];
+      if (type == null) return name;
+      final role = type == SupervisorType.acting
+          ? 'Acting supervisor'
+          : 'Permanent supervisor';
+      return '$name · $role';
+    }
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([_code, _employer, _timeZone]),
+      builder: (context, child) {
+        if (key(_code.text) != code ||
+            key(_employer.text) != employer ||
+            _timeZone.text.trim() != saved.timeZoneId) {
+          return const SizedBox.shrink();
+        }
+        return ExpansionTile(
+          key: const ValueKey('call-out-roster-team'),
+          tilePadding: EdgeInsets.zero,
+          title: Text('On this roster (${names.length})'),
+          children: [
+            for (final name in names)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(label(name)),
+              ),
+          ],
+        );
+      },
+    );
   }
 
   List<WorkCodeLegend> _eligibleLegends(List<WorkCodeLegend> legends) {
@@ -821,13 +904,18 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         : null;
     final supervisors =
         supervisorsAsync?.asData?.value ?? const <SupervisorProfile>[];
+    final showCallOutTeam = widget.kind == ScheduleKind.work &&
+        _workCategory == WorkCategory.callOut && widget.existing != null;
+    final rosterLinks = showCallOutTeam
+        ? ref.watch(workOccurrenceCoworkersProvider).asData?.value
+        : null;
     final selectedSupervisor = supervisors
         .where(
           (profile) =>
               profile.name.trim().toLowerCase() ==
               _supervisorName.text.trim().toLowerCase(),
         )
-        .firstOrNull;
+        .singleOrNull;
     final deviceZone = ref.watch(deviceTimeZoneIdProvider).asData?.value;
     if (!_didSuggestDeviceZone &&
         widget.existing == null &&
@@ -1704,6 +1792,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                       maxLength: 2000,
                     ),
                     const SizedBox(height: 8),
+                    if (rosterLinks != null && rosterLinks.isNotEmpty)
+                      _callOutTeam(rosterLinks, supervisors),
                     if (supervisorsAsync?.isLoading == true)
                       _referenceStatus('Loading saved supervisors…')
                     else if (supervisorsAsync?.hasError == true)
