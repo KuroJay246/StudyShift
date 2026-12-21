@@ -68,6 +68,15 @@ void main() {
     expect((await wait(true)).path, transfer.file.path);
     expect(calls, ['downloadUpdate', 'updateProgress']);
   });
+  test('interrupted download has no verified APK to install', () async {
+    await expectLater(
+      wait(true),
+      throwsA(isA<FormatException>().having(
+        (error) => error.message, 'message', 'Download interrupted. Try again.',
+      )),
+    );
+    expect(calls, ['updateProgress']);
+  });
   test('rejects same-size corruption and explicit cancel targets the right release', () async {
     await transfer.file.writeAsBytes([3, 2, 1]);
     await expectLater(wait(true), throwsFormatException);

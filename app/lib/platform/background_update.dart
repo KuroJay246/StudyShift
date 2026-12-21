@@ -78,7 +78,11 @@ class BackgroundUpdate {
       final bytes = await progress();
       if (bytes == null) {
         if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
+        if (!await file.exists()) {
+          throw const FormatException('Download interrupted. Try again.');
+        }
         await service.verifyDownloadedApk(file, release);
+        if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
         return file;
       }
       onProgress(bytes, release.apkSizeBytes);

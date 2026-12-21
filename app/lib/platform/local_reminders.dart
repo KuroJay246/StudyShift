@@ -29,14 +29,15 @@ class PlannedReminder {
     required this.item,
     required this.occurrenceDate,
     required this.triggerAt,
-    required this.eventStart,
+    required this.intervals,
   });
 
   final String key;
   final ScheduleItem item;
   final CivilDate occurrenceDate;
   final DateTime triggerAt;
-  final DateTime eventStart;
+  final List<ResolvedInterval> intervals;
+  DateTime get eventStart => intervals.first.start;
 }
 
 class ReminderPlanner {
@@ -70,7 +71,7 @@ class ReminderPlanner {
           item: item,
           occurrenceDate: occurrence.date,
           triggerAt: trigger,
-          eventStart: start,
+          intervals: resolved.intervals,
         ),
       );
     }
@@ -412,7 +413,7 @@ class LocalReminderService {
     final currentKey =
         '${item.id}|$date|${start.toUtc().millisecondsSinceEpoch}|${item.reminderMinutesBefore}';
     return key == currentKey &&
-        notification.body == _bodyForOffset(item.reminderMinutesBefore!, start);
+        notification.body == _reminderBody(item, resolution.intervals);
   }
 
   String _title(ScheduleItem item) {
@@ -485,22 +486,56 @@ class LocalReminderService {
     }
   }
 
-  String _body(PlannedReminder reminder) {
-    if (hideSensitiveContent) return 'A scheduled item is coming up.';
-    return _bodyForOffset(
-      reminder.item.reminderMinutesBefore!,
-      reminder.eventStart,
-    );
-  }
+  String _body(PlannedReminder reminder) =>
+      _reminderBody(reminder.item, reminder.intervals);
 
-  String _bodyForOffset(int offset, DateTime eventStart) {
+  String _reminderBody(ScheduleItem item, List<ResolvedInterval> intervals) {
     if (hideSensitiveContent) return 'A scheduled item is coming up.';
-    final minute = eventStart.minute.toString().padLeft(2, '0');
+    final offset = item.reminderMinutesBefore!;
     final twentyFourHour =
         use24HourTime ?? ui.PlatformDispatcher.instance.alwaysUse24HourFormat;
-    final startTime = twentyFourHour
-        ? '${eventStart.hour.toString().padLeft(2, '0')}:$minute'
-        : '${eventStart.hour % 12 == 0 ? 12 : eventStart.hour % 12}:$minute ${eventStart.hour < 12 ? 'AM' : 'PM'}';
+    String time(DateTime value) {
+      final minute = value.minute.toString().padLeft(2, '0');
+      if (twentyFourHour) {
+        return "${value.hour.toString().padLeft(2, '0')}:$minute";
+      }
+      final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
+      return '$hour:$minute ${value.hour < 12 ? 'AM' : 'PM'}';
+    }
+
+    final startTime = time(intervals.first.start);
+    if (item.kind == ScheduleKind.work ||
+        item.kind == ScheduleKind.classSession) {
+      final type = item.kind == ScheduleKind.classSession
+          ? 'Class'
+          : switch (item.workCategory) {
+              WorkCategory.callOut => 'Call-out',
+              WorkCategory.training => 'Training',
+              WorkCategory.overtime => 'Overtime',
+              WorkCategory.leave => 'Leave',
+              WorkCategory.dayOff => 'Day off',
+              WorkCategory.restDay => 'Rest day',
+              _ => 'Shift',
+            };
+      final ranges = intervals
+          .map((block) {
+            final nextDay =
+                CivilDate.fromDateTime(block.start) ==
+                    CivilDate.fromDateTime(block.end)
+                ? ''
+                : ' (+1 day)';
+            return '${time(block.start)}–${time(block.end)}$nextDay';
+          })
+          .join(', ');
+      final lead = switch (offset) {
+        0 => 'Starts now',
+        1 => 'In 1 minute',
+        60 => 'In 1 hour',
+        1440 => 'Tomorrow',
+        _ => 'In $offset minutes',
+      };
+      return '$type · $ranges · $lead';
+    }
     if (offset == 0) return 'Starts now · $startTime';
     if (offset == 60) return 'Starts at $startTime · in 1 hour';
     if (offset == 1440) return 'Starts tomorrow at $startTime';

@@ -335,9 +335,10 @@ void main() {
     },
   );
 
-  for (final restored in [false, true]) {
+  for (final mode in ['foreground', 'background', 'restored']) {
+    final restored = mode == 'restored';
     testWidgets(
-      restored ? 'saved APK waits for install and supports retry' : 'one Update tap opens installer and supports retry',
+      '$mode update opens the installer only in foreground and supports retry',
       (tester) async {
         final bytes = utf8.encode('synthetic signed package bytes');
         final release = _testRelease(bytes);
@@ -419,11 +420,19 @@ void main() {
         final action = find.text(restored ? 'Install update' : 'Update');
         await tester.ensureVisible(action);
         await tester.tap(action);
+        if (mode == 'background') {
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        }
         await tester.pump();
         await tester.runAsync(() async {
           await database.getPreferences();
         });
         await tester.pumpAndSettle();
+        if (mode == 'background') {
+          expect(installRequests, 0);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await tester.pumpAndSettle();
+        }
         expect(installRequests, 1);
         expect(
           find.text('Android is waiting for your confirmation'),

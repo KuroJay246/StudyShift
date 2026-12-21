@@ -58,6 +58,8 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   bool _checking = false;
   bool _downloading = false;
   bool _installing = false;
+  // Deliberately route-local. A restored download never initiates an install.
+  bool _resumeInstall = false;
   bool _installerOpened = false;
   bool _refreshingInstallerResult = false;
   bool _installPermissionRequired = false;
@@ -93,7 +95,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed || !mounted) return;
-    if (_installPermissionRequired) {
+    if (_resumeInstall && _canPresentInstaller) {
+      unawaited(_install());
+    } else if (_installPermissionRequired) {
       _checkInstallPermission();
     } else if (_installerOpened && !_refreshingInstallerResult) {
       _refreshAfterInstallerReturn();
@@ -262,15 +266,21 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
               cancellation: cancellation,
               onProgress: progress,
             );
-      if (!mounted) return;
+      if (!mounted || _release != release) return;
+      if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
       await _pendingApkStore().save(file, release);
       if (!mounted || _release != release || cancellation.isCancelled) return;
       setState(() {
         _downloadedFile = file;
         _downloading = false;
       });
-      // Only continue a foreground tap. Restoring a file is not install intent.
-      if (!attachOnly && _canPresentInstaller) await _install();
+      if (!attachOnly) {
+        if (_canPresentInstaller) {
+          await _install();
+        } else if (ModalRoute.of(context)?.isCurrent == true) {
+          _resumeInstall = true;
+        }
+      }
     } on UpdateDownloadCancelled {
       if (mounted) {
         setState(() => _error = 'Download cancelled. You can try again.');
@@ -337,18 +347,25 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     final file = _downloadedFile;
     if (release == null || file == null || _installing) return;
     setState(() {
+      _resumeInstall = false;
       _installing = true;
       _error = null;
       _installerReturnMessage = null;
     });
     try {
       await (await _getService()).verifyDownloadedApk(file, release);
-      if (!_canPresentInstaller) return;
+      if (!_canPresentInstaller) {
+        _resumeInstall = mounted && ModalRoute.of(context)?.isCurrent == true;
+        return;
+      }
       if (!await widget.updateBridge.canInstallPackages()) {
         if (mounted) setState(() => _installPermissionRequired = true);
         return;
       }
-      if (!_canPresentInstaller) return;
+      if (!_canPresentInstaller) {
+        _resumeInstall = mounted && ModalRoute.of(context)?.isCurrent == true;
+        return;
+      }
       await widget.updateBridge.installVerifiedApk(
         path: file.path,
         applicationId: release.applicationId,

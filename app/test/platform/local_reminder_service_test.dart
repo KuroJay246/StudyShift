@@ -382,13 +382,48 @@ void main() {
 
     expect(schedules, hasLength(1));
     expect(schedules.single['title'], 'DEMO DA');
-    expect(schedules.single['body'], 'Starts at 2:00 PM · in 1 hour');
+    expect(schedules.single['body'], 'Shift · 2:00 PM–10:00 PM · In 1 hour');
 
     schedules.clear();
     service.use24HourTime = true;
     await service.reconcile([item], now: DateTime.now());
     expect(schedules, hasLength(1));
-    expect(schedules.single['body'], 'Starts at 14:00 · in 1 hour');
+    expect(schedules.single['body'], 'Shift · 14:00–22:00 · In 1 hour');
+    schedules.clear();
+    await service.reconcile([
+      ScheduleItem(
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+        startDate: item.startDate,
+        timeZoneId: item.timeZoneId,
+        reminderMinutesBefore: 60,
+        intervals: [
+          EventInterval.sameDay(startMinute: 360, endMinute: 540),
+          EventInterval.sameDay(startMinute: 720, endMinute: 960),
+        ],
+      ),
+    ], now: DateTime.now());
+    expect(
+      schedules.single['body'],
+      'Shift · 06:00–09:00, 12:00–16:00 · In 1 hour',
+    );
+    schedules.clear();
+    await service.reconcile([
+      ScheduleItem(
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+        startDate: item.startDate,
+        timeZoneId: item.timeZoneId,
+        reminderMinutesBefore: 60,
+        intervals: [EventInterval.overnight(startMinute: 1320, endMinute: 360)],
+      ),
+    ], now: DateTime.now());
+    expect(
+      schedules.single['body'],
+      'Shift · 22:00–06:00 (+1 day) · In 1 hour',
+    );
   });
 
   test(
@@ -635,11 +670,15 @@ Map<String, Object?> _active(
   final hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
   final minute = (startMinute % 60).toString().padLeft(2, '0');
   final period = hour24 < 12 ? 'AM' : 'PM';
+  final end = item.intervals.first.endMinute ~/ 60;
+  final endHour = end % 12 == 0 ? 12 : end % 12;
+  final endPeriod = end < 12 ? 'AM' : 'PM';
   return {
     'id': id,
     'channelId': 'schedule_reminders',
     'tag': 'shift-study-reminder:${Uri.encodeComponent(key)}',
     'title': item.title,
-    'body': 'Starts now · $hour12:$minute $period',
+    'body':
+        'Shift · $hour12:$minute $period–$endHour:$minute $endPeriod · Starts now',
   };
 }
