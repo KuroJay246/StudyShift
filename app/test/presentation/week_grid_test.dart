@@ -3,9 +3,12 @@ import 'dart:ui' show Tristate;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/schedule_format.dart';
 import 'package:shift_study/presentation/widgets/week_grid.dart';
+import 'package:shift_study/presentation/widgets/shift_icon.dart';
 
 void main() {
   testWidgets('week headers expose full dates and the focused day', (
@@ -92,7 +95,7 @@ void main() {
             focusDate: weekStart.addDays(2),
             occurrences: const [],
             conflictedIds: const {},
-            use24Hour: true,
+            use24Hour: false,
             onSelect: (_) {},
           ),
         ),
@@ -103,6 +106,47 @@ void main() {
     expect(find.text('6 AM').hitTestable(), findsOneWidget);
     expect(find.text('12 PM').hitTestable(), findsOneWidget);
     expect(find.text('06').hitTestable(), findsNothing);
+  });
+
+  testWidgets('timeline axis follows system and explicit time preferences', (
+    tester,
+  ) async {
+    const day = CivilDate(2026, 11, 2);
+    for (final setting in <(bool?, bool, bool)>[
+      (null, true, true),
+      (null, false, false),
+      (true, false, true),
+      (false, true, false),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(alwaysUse24HourFormat: setting.$2),
+            child: Builder(
+              builder: (context) => Scaffold(
+                body: WeekGrid(
+                  weekStart: day,
+                  focusDate: day,
+                  occurrences: const [],
+                  conflictedIds: const {},
+                  use24Hour: preferenceUses24Hour(
+                    AppPreferences(use24HourTime: setting.$1),
+                    context,
+                  ),
+                  onSelect: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(setting.$3 ? '00:00' : '12 AM'), findsOneWidget);
+      expect(find.text(setting.$3 ? '12:00' : '12 PM'), findsOneWidget);
+      expect(find.text(setting.$3 ? '14:00' : '2 PM'), findsOneWidget);
+      expect(find.text(setting.$3 ? '2 PM' : '14:00'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('week hour labels stay on one line at 130 percent text scale', (
@@ -384,12 +428,59 @@ void main() {
           .controller!
           .position
           .pixels,
-      closeTo(8 * 64, 1),
+      closeTo(8 * 52, 1),
       reason: 'the focused Friday event should set the opening timeline',
     );
     final eventTitle = tester.widget<Text>(find.text(fridayShift.title));
     expect(eventTitle.maxLines, 3);
     expect(eventTitle.softWrap, isTrue);
+  });
+
+  testWidgets('long selected-day event title uses the available block space', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const day = CivilDate(2026, 11, 24);
+    final shift = ScheduleItem(
+      id: 'long-selected-day-shift',
+      kind: ScheduleKind.work,
+      title: 'Synthetic ramp department shift',
+      startDate: day,
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+      ],
+      timeZoneId: 'America/Barbados',
+    );
+    EventOccurrence? selected;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: WeekGrid(
+            weekStart: const CivilDate(2026, 11, 23),
+            focusDate: day,
+            occurrences: [EventOccurrence(item: shift, date: day)],
+            conflictedIds: const {},
+            use24Hour: false,
+            onSelect: (occurrence) => selected = occurrence,
+            onFocusDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final title = tester.widget<Text>(find.text(shift.title));
+    expect(title.maxLines, isNull);
+    expect(title.softWrap, isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text(shift.title));
+    expect(selected?.item.id, shift.id);
   });
 
   testWidgets('lets users scroll to earlier days from a Sunday focus', (
@@ -422,6 +513,7 @@ void main() {
       ],
       timeZoneId: 'America/Barbados',
     );
+    EventOccurrence? selected;
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
@@ -435,7 +527,7 @@ void main() {
             ],
             conflictedIds: const {},
             use24Hour: false,
-            onSelect: (_) {},
+            onSelect: (occurrence) => selected = occurrence,
           ),
         ),
       ),
@@ -448,7 +540,27 @@ void main() {
     );
     grid.controller!.jumpTo(3 * 156);
     await tester.pumpAndSettle();
+
+    final header = tester.widget<SingleChildScrollView>(
+      find.byKey(const Key('week-day-header-scroll')),
+    );
+    expect(
+      header.controller!.position.pixels,
+      closeTo(grid.controller!.position.pixels, .5),
+      reason: 'the weekday header follows the horizontally scrolled grid',
+    );
+
+    // The focused Sunday opens the time axis at 9 AM; Thursday starts at
+    // 8:30 AM, so scroll the shared time axis slightly earlier to expose its
+    // title fully before checking that it can be selected.
+    final timeGrid = tester.widget<SingleChildScrollView>(
+      find.byKey(const Key('week-grid-time-scroll')),
+    );
+    timeGrid.controller!.jumpTo(7 * 52);
+    await tester.pumpAndSettle();
     expect(find.text(earlyShift.title).hitTestable(), findsOneWidget);
+    await tester.tap(find.text(earlyShift.title));
+    expect(selected?.item.id, earlyShift.id);
   });
   testWidgets('landscape week keeps a Sunday shift readable and tappable', (
     tester,
@@ -591,7 +703,63 @@ void main() {
     expect(find.text('QA overnight shift').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('overlapping events open a readable selection list', (
+  testWidgets('keeps split-shift intervals as separate timeline blocks', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const day = CivilDate(2026, 11, 24);
+    final splitShift = ScheduleItem(
+      id: 'synthetic-split-shift',
+      kind: ScheduleKind.work,
+      title: 'Synthetic split shift',
+      startDate: day,
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 12 * 60),
+        EventInterval.sameDay(startMinute: 15 * 60, endMinute: 18 * 60),
+      ],
+      timeZoneId: 'America/Barbados',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: WeekGrid(
+            weekStart: const CivilDate(2026, 11, 23),
+            focusDate: day,
+            occurrences: [EventOccurrence(item: splitShift, date: day)],
+            conflictedIds: const {},
+            use24Hour: true,
+            onSelect: (_) {},
+            onFocusDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final morningBlock = find.byKey(
+      Key('week-event-synthetic-split-shift-$day-540'),
+    );
+    final afternoonBlock = find.byKey(
+      Key('week-event-synthetic-split-shift-$day-900'),
+    );
+    expect(morningBlock, findsOneWidget);
+    expect(afternoonBlock, findsOneWidget);
+    expect(
+      tester.getTopLeft(afternoonBlock).dy,
+      greaterThan(tester.getTopLeft(morningBlock).dy),
+    );
+    expect(find.text('09:00 – 12:00'), findsOneWidget);
+    expect(find.text('15:00 – 18:00'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('overlapping events render in separate selectable lanes', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(700, 760);
@@ -634,13 +802,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final overlapSummary = find.byKey(Key('week-overlap-group-$firstDay-2'));
-    expect(overlapSummary, findsOneWidget);
-    await tester.tap(overlapSummary);
-    await tester.pumpAndSettle();
-    expect(find.text(first.title), findsOneWidget);
-    expect(find.text(second.title), findsOneWidget);
-    await tester.tap(find.text(second.title));
+    final firstLane = find.byKey(
+      Key('week-event-${first.id}-$firstDay-${9 * 60}'),
+    );
+    final secondLane = find.byKey(
+      Key('week-event-${second.id}-$firstDay-${9 * 60 + 30}'),
+    );
+    expect(firstLane, findsOneWidget);
+    expect(secondLane, findsOneWidget);
+    expect(firstLane.hitTestable(), findsOneWidget);
+    expect(secondLane.hitTestable(), findsOneWidget);
+    expect(
+      tester.getTopLeft(firstLane).dx,
+      lessThan(tester.getTopLeft(secondLane).dx),
+    );
+    await tester.tap(secondLane);
     await tester.pumpAndSettle();
     expect(selected, [second.id]);
     expect(
@@ -655,7 +831,158 @@ void main() {
     );
   });
 
-  testWidgets('dense overlap group opens a readable list of each event', (
+  testWidgets('narrow conflicted overlap lanes do not overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 873);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final monday = today.addDays(1 - today.weekday);
+    ScheduleItem event(String id) => ScheduleItem(
+      id: id,
+      kind: ScheduleKind.work,
+      title: 'Synthetic overlap $id',
+      startDate: today,
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 10 * 60 + 30),
+      ],
+      timeZoneId: 'America/Barbados',
+    );
+    final events = [
+      event('QA lane one'),
+      event('QA lane two'),
+      event('QA lane three'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
+          child: Scaffold(
+            body: WeekGrid(
+              weekStart: monday,
+              focusDate: today,
+              occurrences: [
+                for (final item in events)
+                  EventOccurrence(item: item, date: today),
+              ],
+              conflictedIds: {for (final item in events) item.id},
+              use24Hour: false,
+              onSelect: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final narrowLane = find.byKey(
+      Key('week-event-${events.first.id}-$today-${9 * 60}'),
+    );
+    expect(tester.getSize(narrowLane).width, lessThan(72));
+    expect(tester.getSize(narrowLane).height, closeTo(62, 2));
+    final narrowIcon = find.descendant(
+      of: narrowLane,
+      matching: find.byType(ShiftIcon),
+    );
+    expect(narrowIcon, findsOneWidget);
+    expect(
+      tester.getTopLeft(narrowIcon).dy,
+      lessThan(tester.getTopLeft(narrowLane).dy + 12),
+      reason:
+          'A long overlap must keep its category icon visible near the '
+          'top of the lane while the timeline is scrolled below its start.',
+    );
+    final conflictBadge = find.descendant(
+      of: narrowLane,
+      matching: find.byIcon(Icons.warning_amber_rounded),
+    );
+    expect(conflictBadge, findsOneWidget);
+    expect(
+      tester.getTopLeft(conflictBadge).dy,
+      lessThan(tester.getTopLeft(narrowLane).dy + 12),
+    );
+    expect(
+      find.descendant(of: narrowLane, matching: find.text(events.first.title)),
+      findsNothing,
+    );
+    expect(
+      tester.getSemantics(narrowLane).label,
+      allOf(contains(events.first.title), contains('schedule conflict')),
+    );
+    expect(tester.takeException(), isNull);
+    for (final item in events) {
+      expect(
+        find.byKey(Key('week-event-${item.id}-$today-${9 * 60}')),
+        findsOneWidget,
+      );
+    }
+  });
+
+  testWidgets('enlarged text compacts short selected-day overlap lanes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 873);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const day = CivilDate(2026, 12, 15);
+    final events = [
+      for (var index = 0; index < 4; index++)
+        ScheduleItem(
+          id: 'qa-large-overlap-$index',
+          kind: ScheduleKind.work,
+          title: 'Synthetic overlap $index',
+          startDate: day,
+          intervals: [
+            EventInterval.sameDay(startMinute: 9 * 60, endMinute: 10 * 60 + 30),
+          ],
+          timeZoneId: 'America/Barbados',
+        ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
+          child: Scaffold(
+            body: WeekGrid(
+              weekStart: day.addDays(1 - day.weekday),
+              focusDate: day,
+              occurrences: [
+                for (final item in events)
+                  EventOccurrence(item: item, date: day),
+              ],
+              conflictedIds: {for (final item in events) item.id},
+              use24Hour: false,
+              onSelect: (_) {},
+              onFocusDateChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final lane = find.byKey(
+      Key('week-event-${events.first.id}-$day-${9 * 60}'),
+    );
+    expect(lane, findsOneWidget);
+    expect(
+      find.descendant(
+        of: lane,
+        matching: find.byIcon(Icons.warning_amber_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('chained overlaps stay visible and reuse a released lane', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(412, 915);
@@ -664,18 +991,19 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final today = CivilDate.fromDateTime(DateTime.now());
     final monday = today.addDays(1 - today.weekday);
-    ScheduleItem event(String id, int start) => ScheduleItem(
+    ScheduleItem event(String id, int start, int duration) => ScheduleItem(
       id: id,
       kind: ScheduleKind.work,
       title: id,
       startDate: today,
       intervals: [
-        EventInterval.sameDay(startMinute: start, endMinute: start + 120),
+        EventInterval.sameDay(startMinute: start, endMinute: start + duration),
       ],
       timeZoneId: 'America/Barbados',
     );
-    final first = event('Ramp service 09:00 block', 9 * 60);
-    final second = event('Aircraft cabin preparation 09:30', 9 * 60 + 30);
+    final first = event('QA chained overlap A', 9 * 60, 90);
+    final second = event('QA chained overlap B', 9 * 60 + 30, 90);
+    final third = event('QA chained overlap C', 10 * 60 + 30, 90);
     final selected = <String>[];
 
     await tester.pumpWidget(
@@ -688,6 +1016,7 @@ void main() {
             occurrences: [
               EventOccurrence(item: first, date: today),
               EventOccurrence(item: second, date: today),
+              EventOccurrence(item: third, date: today),
             ],
             conflictedIds: {first.id, second.id},
             use24Hour: false,
@@ -698,22 +1027,88 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final overlapSummary = find.byKey(Key('week-overlap-group-$today-2'));
-    expect(overlapSummary, findsOneWidget);
-    expect(find.text('2 overlapping events'), findsOneWidget);
-    await tester.tap(overlapSummary);
-    await tester.pumpAndSettle();
-
-    expect(find.text(first.title), findsOneWidget);
-    expect(find.text(second.title), findsOneWidget);
-    await tester.tap(find.text(first.title));
+    final firstLane = find.byKey(
+      Key('week-event-${first.id}-$today-${9 * 60}'),
+    );
+    final secondLane = find.byKey(
+      Key('week-event-${second.id}-$today-${9 * 60 + 30}'),
+    );
+    final thirdLane = find.byKey(
+      Key('week-event-${third.id}-$today-${10 * 60 + 30}'),
+    );
+    expect(firstLane, findsOneWidget);
+    expect(secondLane, findsOneWidget);
+    expect(thirdLane, findsOneWidget);
+    expect(find.text('2 overlapping events'), findsNothing);
+    expect(
+      tester.getTopLeft(firstLane).dx,
+      lessThan(tester.getTopLeft(secondLane).dx),
+    );
+    expect(tester.getTopLeft(firstLane).dx, tester.getTopLeft(thirdLane).dx);
+    await tester.tap(firstLane);
     await tester.pumpAndSettle();
     expect(selected, [first.id]);
   });
 
-  testWidgets('long overlap summary stays at the start of its time span', (
-    tester,
-  ) async {
+  testWidgets(
+    'nested overlaps keep the longest event visible in its own lane',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final today = CivilDate.fromDateTime(DateTime.now());
+      final monday = today.addDays(1 - today.weekday);
+      ScheduleItem event(String id, int start, int end) => ScheduleItem(
+        id: id,
+        kind: ScheduleKind.work,
+        title: id,
+        startDate: today,
+        intervals: [EventInterval.sameDay(startMinute: start, endMinute: end)],
+        timeZoneId: 'America/Barbados',
+      );
+      final events = [
+        event('QA nested long event', 9 * 60, 17 * 60),
+        event('QA nested short event', 10 * 60, 12 * 60),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WeekGrid(
+              weekStart: monday,
+              focusDate: today,
+              occurrences: [
+                for (final item in events)
+                  EventOccurrence(item: item, date: today),
+              ],
+              conflictedIds: const {},
+              use24Hour: false,
+              onSelect: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final longest = find.byKey(
+        Key('week-event-${events[0].id}-$today-${9 * 60}'),
+      );
+      final nested = find.byKey(
+        Key('week-event-${events[1].id}-$today-${10 * 60}'),
+      );
+      expect(longest, findsOneWidget);
+      expect(nested, findsOneWidget);
+      expect(
+        tester.getTopLeft(longest).dx,
+        lessThan(tester.getTopLeft(nested).dx),
+      );
+      expect(find.byIcon(Icons.warning_amber_rounded), findsNothing);
+    },
+  );
+
+  testWidgets('adjacent intervals do not create overlap lanes', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -726,15 +1121,12 @@ void main() {
       title: id,
       startDate: today,
       intervals: [
-        EventInterval.sameDay(startMinute: start, endMinute: 17 * 60),
+        EventInterval.sameDay(startMinute: start, endMinute: start + 60),
       ],
       timeZoneId: 'America/Barbados',
     );
-    final events = [
-      event('QA long overlap A', 9 * 60),
-      event('QA long overlap B', 9 * 60 + 30),
-      event('QA long overlap C', 10 * 60),
-    ];
+    final first = event('QA adjacent first', 9 * 60);
+    final next = event('QA adjacent next', 10 * 60);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -744,11 +1136,11 @@ void main() {
             weekStart: monday,
             focusDate: today,
             occurrences: [
-              for (final item in events)
-                EventOccurrence(item: item, date: today),
+              EventOccurrence(item: first, date: today),
+              EventOccurrence(item: next, date: today),
             ],
             conflictedIds: const {},
-            use24Hour: false,
+            use24Hour: true,
             onSelect: (_) {},
           ),
         ),
@@ -756,28 +1148,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final group = find.byKey(Key('week-overlap-group-$today-3'));
-    final summary = find.text('3 overlapping events');
-    expect(group, findsOneWidget);
-    expect(summary, findsOneWidget);
-    final background = tester.widget<Material>(
-      find.descendant(of: group, matching: find.byType(Material)).first,
+    final firstBlock = find.byKey(
+      Key('week-event-${first.id}-$today-${9 * 60}'),
     );
-    expect(background.color!.a, lessThan(0.25));
-    expect(
-      tester.getTopLeft(find.byIcon(Icons.warning_amber_rounded)).dy -
-          tester.getTopLeft(group).dy,
-      lessThan(24),
+    final nextBlock = find.byKey(
+      Key('week-event-${next.id}-$today-${10 * 60}'),
     );
-    expect(
-      tester.getTopLeft(find.byIcon(Icons.chevron_right_rounded)).dy -
-          tester.getTopLeft(group).dy,
-      lessThan(24),
-    );
-    expect(
-      tester.getTopLeft(summary).dy - tester.getTopLeft(group).dy,
-      lessThan(24),
-    );
+    expect(firstBlock, findsOneWidget);
+    expect(nextBlock, findsOneWidget);
+    expect(tester.getTopLeft(firstBlock).dx, tester.getTopLeft(nextBlock).dx);
   });
 
   testWidgets('short timeline events keep a compact visible label', (
@@ -821,6 +1200,7 @@ void main() {
     final label = find.text('Brief duty');
     expect(label, findsOneWidget);
     expect(label.hitTestable(), findsOneWidget);
+    expect(tester.widget<Text>(label).style?.fontSize, 12);
     await tester.tap(label);
     expect(selected, contains(item.id));
   });

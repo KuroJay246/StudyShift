@@ -6,9 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/platform/local_reminders.dart';
+import 'package:shift_study/platform/notification_settings_bridge.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  tzdata.initializeTimeZones();
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
 
   test(
@@ -79,9 +83,179 @@ void main() {
   );
 
   test(
+    'empty reset reconciliation cancels only StudyShift reminders',
+    () async {
+      final notifications = [
+        {
+          'id': 41,
+          'payload':
+              'shift-study-reminder:old-event%7C2026-11-06%7C1793973600000%7C0',
+          'title': 'Old StudyShift reminder',
+          'body': 'Starting now',
+        },
+        {
+          'id': 42,
+          'payload': 'another-app:leave-me-alone',
+          'title': 'Unrelated pending reminder',
+          'body': 'Keep me',
+        },
+      ];
+      final active = [
+        {
+          'id': 51,
+          'channelId': 'schedule_reminders',
+          'tag':
+              'shift-study-reminder:old-event%7C2026-11-06%7C1793973600000%7C0',
+          'title': 'Old StudyShift alert',
+          'body': 'Starting now',
+        },
+        const {
+          'id': 52,
+          'channelId': 'calendar_alerts',
+          'tag': 'calendar:reminder',
+          'title': 'Unrelated active notification',
+          'body': 'Keep me',
+        },
+      ];
+      final cancelled = <Map<Object?, Object?>>[];
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'initialize':
+              case 'areNotificationsEnabled':
+                return true;
+              case 'pendingNotificationRequests':
+                return notifications;
+              case 'getActiveNotifications':
+                return active;
+              case 'cancel':
+                cancelled.add(
+                  Map<Object?, Object?>.from(call.arguments as Map),
+                );
+                return true;
+              default:
+                return null;
+            }
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      await LocalReminderService().reconcile(
+        const [],
+        now: DateTime.utc(2026, 11, 1),
+      );
+
+      expect(cancelled.map((entry) => entry['id']), containsAll([41, 51]));
+      expect(cancelled.map((entry) => entry['id']), hasLength(2));
+      expect(
+        cancelled.every((entry) => entry['id'] != 42 && entry['id'] != 52),
+        isTrue,
+      );
+    },
+  );
+
+  test('permission revocation cancels app reminders and granting it restores them', () async {
+    final now = DateTime.now();
+    final startDate = CivilDate.fromDateTime(now.add(const Duration(days: 3)));
+    final item = ScheduleItem(
+      id: 'synthetic-permission-recovery',
+      kind: ScheduleKind.work,
+      title: 'Synthetic permission recovery',
+      startDate: startDate,
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 660)],
+      timeZoneId: 'America/Barbados',
+      reminderMinutesBefore: 30,
+    );
+    final start = tz.TZDateTime(
+      tz.getLocation('America/Barbados'),
+      startDate.year,
+      startDate.month,
+      startDate.day,
+      10,
+    );
+    final payload =
+        'shift-study-reminder:${Uri.encodeComponent('${item.id}|$startDate|${start.millisecondsSinceEpoch}|30')}';
+    final pending = <Map<String, Object?>>[
+      {
+        'id': 81,
+        'title': item.title,
+        'body': 'Starts in 30 minutes',
+        'payload': payload,
+      },
+      const {
+        'id': 82,
+        'title': 'Another app reminder',
+        'body': 'Keep this reminder',
+        'payload': 'another-app:reminder',
+      },
+    ];
+    var notificationsAllowed = false;
+    final cancelled = <int>[];
+    final scheduled = <Map<Object?, Object?>>[];
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'initialize':
+              return true;
+            case 'areNotificationsEnabled':
+              return notificationsAllowed;
+            case 'pendingNotificationRequests':
+              return pending;
+            case 'getActiveNotifications':
+              return const <Map<String, Object?>>[];
+            case 'cancel':
+              final id = (call.arguments as Map)['id'] as int;
+              cancelled.add(id);
+              pending.removeWhere((request) => request['id'] == id);
+              return true;
+            case 'canScheduleExactNotifications':
+              return false;
+            case 'zonedSchedule':
+              final arguments = Map<Object?, Object?>.from(
+                call.arguments as Map,
+              );
+              scheduled.add(arguments);
+              pending.add({
+                'id': arguments['id'],
+                'title': arguments['title'],
+                'body': arguments['body'],
+                'payload': arguments['payload'],
+              });
+              return null;
+            default:
+              return null;
+          }
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    final service = LocalReminderService();
+    await service.reconcile([item], now: now);
+
+    expect(cancelled, [81]);
+    expect(scheduled, isEmpty);
+    expect(pending.single['id'], 82);
+
+    notificationsAllowed = true;
+    await service.reconcile([item], now: now);
+
+    expect(scheduled, hasLength(1));
+    expect(scheduled.single['title'], item.title);
+    expect(scheduled.single['payload'], startsWith('shift-study-reminder:'));
+    expect(pending.any((request) => request['id'] == 82), isTrue);
+  });
+
+  test(
     'notification permission flow does not request exact-alarm access',
     () async {
       final calls = <String>[];
+      final settingsCalls = <String>[];
       AndroidFlutterLocalNotificationsPlugin.registerWith();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
@@ -94,18 +268,244 @@ void main() {
               _ => null,
             };
           });
+      const settingsChannel = MethodChannel('app.shiftstudy/settings');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(settingsChannel, (call) async {
+            settingsCalls.add(call.method);
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(settingsChannel, null);
+      });
+
+      final service = LocalReminderService(
+        settingsBridge: const NotificationSettingsBridge(
+          channel: settingsChannel,
+          isWeb: false,
+          platform: TargetPlatform.android,
+        ),
+      );
+      final result = await service.requestPermissions();
+      final notificationsOnlyAllowed = await service
+          .requestNotificationPermission();
+
+      expect(result.notificationsAllowed, isTrue);
+      expect(result.exactTimingAllowed, isFalse);
+      expect(notificationsOnlyAllowed, isTrue);
+      expect(
+        calls.where((call) => call == 'requestNotificationsPermission'),
+        hasLength(2),
+      );
+      expect(calls, contains('canScheduleExactNotifications'));
+      expect(calls, isNot(contains('requestExactAlarmsPermission')));
+      expect(settingsCalls, [
+        'recordNotificationPermissionRequest',
+        'recordNotificationPermissionRequest',
+      ]);
+    },
+  );
+
+  test('visible reminder gives the local start time and lead time', () async {
+    final startDate = CivilDate.fromDateTime(
+      DateTime.now().add(const Duration(days: 3)),
+    );
+    final item = ScheduleItem(
+      id: 'visible-shift',
+      kind: ScheduleKind.work,
+      title: 'DA',
+      code: 'DA',
+      startDate: startDate,
+      intervals: [
+        EventInterval.sameDay(startMinute: 14 * 60, endMinute: 22 * 60),
+      ],
+      timeZoneId: 'America/Halifax',
+      reminderMinutesBefore: 60,
+    );
+    final schedules = <Map<Object?, Object?>>[];
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          return switch (call.method) {
+            'initialize' ||
+            'areNotificationsEnabled' ||
+            'canScheduleExactNotifications' => true,
+            'pendingNotificationRequests' ||
+            'getActiveNotifications' => const <Map<String, Object?>>[],
+            'zonedSchedule' => () {
+              schedules.add(Map<Object?, Object?>.from(call.arguments as Map));
+              return null;
+            }(),
+            _ => null,
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    final service = LocalReminderService(
+      use24HourTime: false,
+      defaultEmployerName: 'DEMO',
+    );
+    await service.reconcile([item], now: DateTime.now());
+
+    expect(schedules, hasLength(1));
+    expect(schedules.single['title'], 'DEMO DA');
+    expect(schedules.single['body'], 'Starts at 2:00 PM · in 1 hour');
+
+    schedules.clear();
+    service.use24HourTime = true;
+    await service.reconcile([item], now: DateTime.now());
+    expect(schedules, hasLength(1));
+    expect(schedules.single['body'], 'Starts at 14:00 · in 1 hour');
+  });
+
+  test(
+    'hidden notification content omits event titles and timing details',
+    () async {
+      final now = DateTime.now().toUtc();
+      final startDate = CivilDate.fromDateTime(
+        now.add(const Duration(days: 3)),
+      );
+      final item = ScheduleItem(
+        id: 'private',
+        kind: ScheduleKind.work,
+        title: 'Private clinic shift',
+        startDate: startDate,
+        intervals: [
+          EventInterval.sameDay(startMinute: 10 * 60, endMinute: 11 * 60),
+        ],
+        timeZoneId: 'America/Halifax',
+        reminderMinutesBefore: 0,
+      );
+      final schedules = <Map<Object?, Object?>>[];
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'initialize':
+                return true;
+              case 'areNotificationsEnabled':
+                return true;
+              case 'pendingNotificationRequests':
+                return const <Map<String, Object?>>[];
+              case 'getActiveNotifications':
+                return const <Map<String, Object?>>[];
+              case 'canScheduleExactNotifications':
+                return false;
+              case 'zonedSchedule':
+                schedules.add(
+                  Map<Object?, Object?>.from(call.arguments as Map),
+                );
+                return null;
+              default:
+                return null;
+            }
+          });
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, null);
       });
 
-      final result = await LocalReminderService().requestPermissions();
+      await LocalReminderService(
+        hideSensitiveContent: true,
+        defaultEmployerName: 'Private clinic',
+      ).reconcile([item], now: now);
 
-      expect(result.notificationsAllowed, isTrue);
-      expect(result.exactTimingAllowed, isFalse);
-      expect(calls, contains('requestNotificationsPermission'));
-      expect(calls, contains('canScheduleExactNotifications'));
-      expect(calls, isNot(contains('requestExactAlarmsPermission')));
+      expect(schedules, hasLength(1));
+      expect(schedules.single['title'], 'StudyShift reminder');
+      expect(schedules.single['body'], 'A scheduled item is coming up.');
+      expect(schedules.single['title'], isNot(contains('Private clinic')));
+      expect(schedules.single['body'], isNot(contains('minutes')));
+    },
+  );
+
+  test(
+    'enabling privacy replaces pending and clears detailed active alerts',
+    () async {
+      final now = DateTime.now().toUtc();
+      final startDate = CivilDate.fromDateTime(
+        now.add(const Duration(days: 3)),
+      );
+      final start = tz.TZDateTime(
+        tz.getLocation('America/Halifax'),
+        startDate.year,
+        startDate.month,
+        startDate.day,
+        10,
+      );
+      final item = ScheduleItem(
+        id: 'private-existing',
+        kind: ScheduleKind.work,
+        title: 'Private clinic shift',
+        startDate: startDate,
+        intervals: [
+          EventInterval.sameDay(startMinute: 10 * 60, endMinute: 11 * 60),
+        ],
+        timeZoneId: 'America/Halifax',
+        reminderMinutesBefore: 0,
+      );
+      final startEpoch = start.millisecondsSinceEpoch;
+      final key = '${item.id}|$startDate|$startEpoch|0';
+      final payload = 'shift-study-reminder:${Uri.encodeComponent(key)}';
+      final cancelled = <Map<Object?, Object?>>[];
+      final scheduled = <Map<Object?, Object?>>[];
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'initialize':
+              case 'areNotificationsEnabled':
+              case 'canScheduleExactNotifications':
+                return true;
+              case 'pendingNotificationRequests':
+                return [
+                  {
+                    'id': 71,
+                    'title': item.title,
+                    'body': 'Starting now',
+                    'payload': payload,
+                  },
+                ];
+              case 'getActiveNotifications':
+                return [
+                  {
+                    'id': 72,
+                    'channelId': 'schedule_reminders',
+                    'tag': payload,
+                    'title': item.title,
+                    'body': 'Starting now',
+                  },
+                ];
+              case 'cancel':
+                cancelled.add(
+                  Map<Object?, Object?>.from(call.arguments as Map),
+                );
+                return true;
+              case 'zonedSchedule':
+                scheduled.add(
+                  Map<Object?, Object?>.from(call.arguments as Map),
+                );
+                return null;
+              default:
+                return null;
+            }
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      await LocalReminderService(hideSensitiveContent: true)
+          .reconcile([item], now: now);
+
+      expect(cancelled.map((entry) => entry['id']), containsAll([71, 72]));
+      expect(scheduled, hasLength(1));
+      expect(scheduled.single['title'], 'StudyShift reminder');
+      expect(scheduled.single['body'], 'A scheduled item is coming up.');
     },
   );
 
@@ -202,11 +602,16 @@ Map<String, Object?> _active(
 }) {
   final key =
       '${item.id}|${item.startDate}|$startEpoch|${item.reminderMinutesBefore}';
+  final startMinute = item.intervals.first.startMinute;
+  final hour24 = startMinute ~/ 60;
+  final hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
+  final minute = (startMinute % 60).toString().padLeft(2, '0');
+  final period = hour24 < 12 ? 'AM' : 'PM';
   return {
     'id': id,
     'channelId': 'schedule_reminders',
     'tag': 'shift-study-reminder:${Uri.encodeComponent(key)}',
     'title': item.title,
-    'body': 'Starting now',
+    'body': 'Starts now · $hour12:$minute $period',
   };
 }

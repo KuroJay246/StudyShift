@@ -21,6 +21,10 @@ android {
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     signingConfigs {
         // Keep debug APK updates stable across the project-local toolchain and
         // avoid depending on the machine-wide Android debug key.
@@ -80,7 +84,20 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (releaseSigningConfigured) signingConfigs.getByName("privateRelease") else null
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Compress native libraries in the sideload APK so the public
+            // Drive distribution stays within its file-size ceiling. The
+            // installer extracts them on Android 8.0+ (the app's min SDK).
+            useLegacyPackaging = true
         }
     }
 }
@@ -106,33 +123,45 @@ gradle.taskGraph.whenReady {
     if (hasReleasePackagingTask) verifyPrivateReleaseSigningConfiguration()
 }
 
-val verifyPersonalReleaseManifest = tasks.register<org.gradle.api.tasks.Exec>(
-    "verifyPersonalReleaseManifest",
-) {
-    group = "verification"
-    description = "Checks the merged personal-release manifest against the security allowlist."
+val releaseFlavors = listOf(
+    "Personal" to "personal",
+    "Review" to "review",
+    "VisualReview" to "visualReview",
+)
+val releaseManifestVerifiers = releaseFlavors.associate { (flavorTitle, flavorId) ->
+    val verifier = tasks.register<org.gradle.api.tasks.Exec>(
+        "verify${flavorTitle}ReleaseManifest",
+    ) {
+        group = "verification"
+        description = "Checks the merged $flavorId release manifest against the security allowlist."
 
-    val mergedManifest = layout.buildDirectory.file(
-        "intermediates/merged_manifest/personalRelease/processPersonalReleaseMainManifest/AndroidManifest.xml",
-    )
-    dependsOn("processPersonalReleaseMainManifest")
-    commandLine(
-        "powershell.exe",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        file("../../tool/verify_merged_release_manifest.ps1").absolutePath,
-        "-ManifestPath",
-        mergedManifest.get().asFile.absolutePath,
-    )
-}
+        val mergedManifest = layout.buildDirectory.file(
+            "intermediates/merged_manifest/${flavorId}Release/process${flavorTitle}ReleaseMainManifest/AndroidManifest.xml",
+        )
+        dependsOn("process${flavorTitle}ReleaseMainManifest")
+        commandLine(
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            file("../../tool/verify_merged_release_manifest.ps1").absolutePath,
+            "-ManifestPath",
+            mergedManifest.get().asFile.absolutePath,
+            "-Variant",
+            flavorId,
+        )
+    }
+    flavorTitle to verifier
+}.toMap()
 
 tasks.configureEach {
-    if (name.equals("packagePersonalRelease", ignoreCase = true) ||
-        name.equals("bundlePersonalRelease", ignoreCase = true)
-    ) {
-        dependsOn(verifyPersonalReleaseManifest)
+    releaseManifestVerifiers.forEach { (flavorTitle, verifier) ->
+        if (name.equals("package${flavorTitle}Release", ignoreCase = true) ||
+            name.equals("bundle${flavorTitle}Release", ignoreCase = true)
+        ) {
+            dependsOn(verifier)
+        }
     }
 }
 

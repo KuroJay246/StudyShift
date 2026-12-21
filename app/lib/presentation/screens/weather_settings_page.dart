@@ -53,28 +53,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
         children: [
           Text(
-            'Your greeting, your way',
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Choose how local weather appears on Today. Weather stays optional.',
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Approximate coordinates are sent only when you choose a place or '
-            'refresh weather. StudyShift never uses background location.',
-            style: Theme.of(context).textTheme.bodyMedium,
+            'Set the area for today’s forecast',
+            style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
           Card(
             margin: EdgeInsets.zero,
             child: SwitchListTile.adaptive(
               title: const Text('Show weather on Today'),
-              subtitle: const Text(
-                'Turn on only the forecast summary you want.',
-              ),
               value: enabled,
               onChanged: _saving
                   ? null
@@ -103,13 +89,35 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           const SizedBox(height: 20),
           _sectionHeading(context, 'Location'),
           Card(
+            key: const ValueKey('weather-current-area'),
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              leading: Icon(
+                location == null
+                    ? Icons.location_off_outlined
+                    : Icons.location_on_outlined,
+              ),
+              title: const Text('Current area'),
+              subtitle: location == null
+                  ? const Text('No area selected')
+                  : Text(
+                      location.name == 'Current area'
+                          ? 'Approximate location'
+                          : location.label.trim().isEmpty
+                          ? location.name
+                          : location.label,
+                    ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Card(
             margin: EdgeInsets.zero,
             child: Column(
               children: [
                 ListTile(
                   leading: const Icon(Icons.my_location_rounded),
                   title: const Text('Use my location'),
-                  subtitle: const Text('Approximate location · one time only'),
+                  subtitle: const Text('Approximate device location'),
                   trailing: _saving
                       ? const SizedBox.square(
                           dimension: 20,
@@ -123,8 +131,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.search_rounded),
-                  title: const Text('Choose a place manually'),
-                  subtitle: const Text('Search towns and cities'),
+                  title: const Text('Search for a place'),
+                  subtitle: const Text('Search by town or city'),
                   trailing: const Icon(Icons.add_rounded),
                   onTap: _saving ? null : _search,
                 ),
@@ -181,13 +189,6 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   ],
                 ],
               ),
-            ),
-          ] else ...[
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _saving ? null : _search,
-              icon: const Icon(Icons.search_rounded),
-              label: const Text('Choose a place'),
             ),
           ],
           if (_searching) ...[
@@ -247,12 +248,6 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           ],
           const SizedBox(height: 20),
           _sectionHeading(context, 'Display options'),
-          Text(
-            'Choose what appears with the greeting. Tap the weather on Today '
-            'to open the full forecast details.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 8),
           Card(
             margin: EdgeInsets.zero,
             child: Column(
@@ -449,9 +444,9 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         icon: const Icon(Icons.my_location_rounded),
         title: const Text('Use approximate location?'),
         content: const Text(
-          'StudyShift requests approximate location once, only when you tap Use. '
-          'The coordinates are sent to Open-Meteo to get the forecast. '
-          'StudyShift does not track you in the background.',
+          'One-time approximate location for this forecast. Coordinates go to '
+          'Open-Meteo; Android may use a geocoding service to name the area. '
+          'No background tracking.',
         ),
         actions: [
           TextButton(

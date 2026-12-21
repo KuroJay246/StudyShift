@@ -4667,12 +4667,83 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _completedAtMeta = const VerificationMeta(
+    'completedAt',
+  );
+  @override
+  late final GeneratedColumn<String> completedAt = GeneratedColumn<String>(
+    'completed_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _actualWorkingTimesMeta =
+      const VerificationMeta('actualWorkingTimes');
+  @override
+  late final GeneratedColumn<String> actualWorkingTimes =
+      GeneratedColumn<String>(
+        'actual_working_times',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _flightAssignmentMeta = const VerificationMeta(
+    'flightAssignment',
+  );
+  @override
+  late final GeneratedColumn<String> flightAssignment = GeneratedColumn<String>(
+    'flight_assignment',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _supervisorNameMeta = const VerificationMeta(
+    'supervisorName',
+  );
+  @override
+  late final GeneratedColumn<String> supervisorName = GeneratedColumn<String>(
+    'supervisor_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _submissionStatusMeta = const VerificationMeta(
+    'submissionStatus',
+  );
+  @override
+  late final GeneratedColumn<String> submissionStatus = GeneratedColumn<String>(
+    'submission_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('draft'),
+  );
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+    'notes',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     shiftItemId,
     occurrenceDate,
     minutes,
     isCompleted,
+    completedAt,
+    actualWorkingTimes,
+    flightAssignment,
+    supervisorName,
+    submissionStatus,
+    notes,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -4725,6 +4796,57 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
         ),
       );
     }
+    if (data.containsKey('completed_at')) {
+      context.handle(
+        _completedAtMeta,
+        completedAt.isAcceptableOrUnknown(
+          data['completed_at']!,
+          _completedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('actual_working_times')) {
+      context.handle(
+        _actualWorkingTimesMeta,
+        actualWorkingTimes.isAcceptableOrUnknown(
+          data['actual_working_times']!,
+          _actualWorkingTimesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('flight_assignment')) {
+      context.handle(
+        _flightAssignmentMeta,
+        flightAssignment.isAcceptableOrUnknown(
+          data['flight_assignment']!,
+          _flightAssignmentMeta,
+        ),
+      );
+    }
+    if (data.containsKey('supervisor_name')) {
+      context.handle(
+        _supervisorNameMeta,
+        supervisorName.isAcceptableOrUnknown(
+          data['supervisor_name']!,
+          _supervisorNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('submission_status')) {
+      context.handle(
+        _submissionStatusMeta,
+        submissionStatus.isAcceptableOrUnknown(
+          data['submission_status']!,
+          _submissionStatusMeta,
+        ),
+      );
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+        _notesMeta,
+        notes.isAcceptableOrUnknown(data['notes']!, _notesMeta),
+      );
+    }
     return context;
   }
 
@@ -4750,6 +4872,30 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
         DriftSqlType.bool,
         data['${effectivePrefix}is_completed'],
       )!,
+      completedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}completed_at'],
+      ),
+      actualWorkingTimes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}actual_working_times'],
+      ),
+      flightAssignment: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}flight_assignment'],
+      ),
+      supervisorName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}supervisor_name'],
+      ),
+      submissionStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}submission_status'],
+      )!,
+      notes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notes'],
+      ),
     );
   }
 
@@ -4764,11 +4910,23 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
   final String occurrenceDate;
   final int minutes;
   final bool isCompleted;
+  final String? completedAt;
+  final String? actualWorkingTimes;
+  final String? flightAssignment;
+  final String? supervisorName;
+  final String submissionStatus;
+  final String? notes;
   const WorkOvertimeRow({
     required this.shiftItemId,
     required this.occurrenceDate,
     required this.minutes,
     required this.isCompleted,
+    this.completedAt,
+    this.actualWorkingTimes,
+    this.flightAssignment,
+    this.supervisorName,
+    required this.submissionStatus,
+    this.notes,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -4777,6 +4935,22 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     map['occurrence_date'] = Variable<String>(occurrenceDate);
     map['minutes'] = Variable<int>(minutes);
     map['is_completed'] = Variable<bool>(isCompleted);
+    if (!nullToAbsent || completedAt != null) {
+      map['completed_at'] = Variable<String>(completedAt);
+    }
+    if (!nullToAbsent || actualWorkingTimes != null) {
+      map['actual_working_times'] = Variable<String>(actualWorkingTimes);
+    }
+    if (!nullToAbsent || flightAssignment != null) {
+      map['flight_assignment'] = Variable<String>(flightAssignment);
+    }
+    if (!nullToAbsent || supervisorName != null) {
+      map['supervisor_name'] = Variable<String>(supervisorName);
+    }
+    map['submission_status'] = Variable<String>(submissionStatus);
+    if (!nullToAbsent || notes != null) {
+      map['notes'] = Variable<String>(notes);
+    }
     return map;
   }
 
@@ -4786,6 +4960,22 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       occurrenceDate: Value(occurrenceDate),
       minutes: Value(minutes),
       isCompleted: Value(isCompleted),
+      completedAt: completedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(completedAt),
+      actualWorkingTimes: actualWorkingTimes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(actualWorkingTimes),
+      flightAssignment: flightAssignment == null && nullToAbsent
+          ? const Value.absent()
+          : Value(flightAssignment),
+      supervisorName: supervisorName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(supervisorName),
+      submissionStatus: Value(submissionStatus),
+      notes: notes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(notes),
     );
   }
 
@@ -4799,6 +4989,14 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       occurrenceDate: serializer.fromJson<String>(json['occurrenceDate']),
       minutes: serializer.fromJson<int>(json['minutes']),
       isCompleted: serializer.fromJson<bool>(json['isCompleted']),
+      completedAt: serializer.fromJson<String?>(json['completedAt']),
+      actualWorkingTimes: serializer.fromJson<String?>(
+        json['actualWorkingTimes'],
+      ),
+      flightAssignment: serializer.fromJson<String?>(json['flightAssignment']),
+      supervisorName: serializer.fromJson<String?>(json['supervisorName']),
+      submissionStatus: serializer.fromJson<String>(json['submissionStatus']),
+      notes: serializer.fromJson<String?>(json['notes']),
     );
   }
   @override
@@ -4809,6 +5007,12 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       'occurrenceDate': serializer.toJson<String>(occurrenceDate),
       'minutes': serializer.toJson<int>(minutes),
       'isCompleted': serializer.toJson<bool>(isCompleted),
+      'completedAt': serializer.toJson<String?>(completedAt),
+      'actualWorkingTimes': serializer.toJson<String?>(actualWorkingTimes),
+      'flightAssignment': serializer.toJson<String?>(flightAssignment),
+      'supervisorName': serializer.toJson<String?>(supervisorName),
+      'submissionStatus': serializer.toJson<String>(submissionStatus),
+      'notes': serializer.toJson<String?>(notes),
     };
   }
 
@@ -4817,11 +5021,29 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     String? occurrenceDate,
     int? minutes,
     bool? isCompleted,
+    Value<String?> completedAt = const Value.absent(),
+    Value<String?> actualWorkingTimes = const Value.absent(),
+    Value<String?> flightAssignment = const Value.absent(),
+    Value<String?> supervisorName = const Value.absent(),
+    String? submissionStatus,
+    Value<String?> notes = const Value.absent(),
   }) => WorkOvertimeRow(
     shiftItemId: shiftItemId ?? this.shiftItemId,
     occurrenceDate: occurrenceDate ?? this.occurrenceDate,
     minutes: minutes ?? this.minutes,
     isCompleted: isCompleted ?? this.isCompleted,
+    completedAt: completedAt.present ? completedAt.value : this.completedAt,
+    actualWorkingTimes: actualWorkingTimes.present
+        ? actualWorkingTimes.value
+        : this.actualWorkingTimes,
+    flightAssignment: flightAssignment.present
+        ? flightAssignment.value
+        : this.flightAssignment,
+    supervisorName: supervisorName.present
+        ? supervisorName.value
+        : this.supervisorName,
+    submissionStatus: submissionStatus ?? this.submissionStatus,
+    notes: notes.present ? notes.value : this.notes,
   );
   WorkOvertimeRow copyWithCompanion(WorkOvertimeRowsCompanion data) {
     return WorkOvertimeRow(
@@ -4835,6 +5057,22 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       isCompleted: data.isCompleted.present
           ? data.isCompleted.value
           : this.isCompleted,
+      completedAt: data.completedAt.present
+          ? data.completedAt.value
+          : this.completedAt,
+      actualWorkingTimes: data.actualWorkingTimes.present
+          ? data.actualWorkingTimes.value
+          : this.actualWorkingTimes,
+      flightAssignment: data.flightAssignment.present
+          ? data.flightAssignment.value
+          : this.flightAssignment,
+      supervisorName: data.supervisorName.present
+          ? data.supervisorName.value
+          : this.supervisorName,
+      submissionStatus: data.submissionStatus.present
+          ? data.submissionStatus.value
+          : this.submissionStatus,
+      notes: data.notes.present ? data.notes.value : this.notes,
     );
   }
 
@@ -4844,14 +5082,30 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
           ..write('shiftItemId: $shiftItemId, ')
           ..write('occurrenceDate: $occurrenceDate, ')
           ..write('minutes: $minutes, ')
-          ..write('isCompleted: $isCompleted')
+          ..write('isCompleted: $isCompleted, ')
+          ..write('completedAt: $completedAt, ')
+          ..write('actualWorkingTimes: $actualWorkingTimes, ')
+          ..write('flightAssignment: $flightAssignment, ')
+          ..write('supervisorName: $supervisorName, ')
+          ..write('submissionStatus: $submissionStatus, ')
+          ..write('notes: $notes')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(shiftItemId, occurrenceDate, minutes, isCompleted);
+  int get hashCode => Object.hash(
+    shiftItemId,
+    occurrenceDate,
+    minutes,
+    isCompleted,
+    completedAt,
+    actualWorkingTimes,
+    flightAssignment,
+    supervisorName,
+    submissionStatus,
+    notes,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -4859,7 +5113,13 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
           other.shiftItemId == this.shiftItemId &&
           other.occurrenceDate == this.occurrenceDate &&
           other.minutes == this.minutes &&
-          other.isCompleted == this.isCompleted);
+          other.isCompleted == this.isCompleted &&
+          other.completedAt == this.completedAt &&
+          other.actualWorkingTimes == this.actualWorkingTimes &&
+          other.flightAssignment == this.flightAssignment &&
+          other.supervisorName == this.supervisorName &&
+          other.submissionStatus == this.submissionStatus &&
+          other.notes == this.notes);
 }
 
 class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
@@ -4867,12 +5127,24 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
   final Value<String> occurrenceDate;
   final Value<int> minutes;
   final Value<bool> isCompleted;
+  final Value<String?> completedAt;
+  final Value<String?> actualWorkingTimes;
+  final Value<String?> flightAssignment;
+  final Value<String?> supervisorName;
+  final Value<String> submissionStatus;
+  final Value<String?> notes;
   final Value<int> rowid;
   const WorkOvertimeRowsCompanion({
     this.shiftItemId = const Value.absent(),
     this.occurrenceDate = const Value.absent(),
     this.minutes = const Value.absent(),
     this.isCompleted = const Value.absent(),
+    this.completedAt = const Value.absent(),
+    this.actualWorkingTimes = const Value.absent(),
+    this.flightAssignment = const Value.absent(),
+    this.supervisorName = const Value.absent(),
+    this.submissionStatus = const Value.absent(),
+    this.notes = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   WorkOvertimeRowsCompanion.insert({
@@ -4880,6 +5152,12 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     required String occurrenceDate,
     required int minutes,
     this.isCompleted = const Value.absent(),
+    this.completedAt = const Value.absent(),
+    this.actualWorkingTimes = const Value.absent(),
+    this.flightAssignment = const Value.absent(),
+    this.supervisorName = const Value.absent(),
+    this.submissionStatus = const Value.absent(),
+    this.notes = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : shiftItemId = Value(shiftItemId),
        occurrenceDate = Value(occurrenceDate),
@@ -4889,6 +5167,12 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     Expression<String>? occurrenceDate,
     Expression<int>? minutes,
     Expression<bool>? isCompleted,
+    Expression<String>? completedAt,
+    Expression<String>? actualWorkingTimes,
+    Expression<String>? flightAssignment,
+    Expression<String>? supervisorName,
+    Expression<String>? submissionStatus,
+    Expression<String>? notes,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -4896,6 +5180,13 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
       if (occurrenceDate != null) 'occurrence_date': occurrenceDate,
       if (minutes != null) 'minutes': minutes,
       if (isCompleted != null) 'is_completed': isCompleted,
+      if (completedAt != null) 'completed_at': completedAt,
+      if (actualWorkingTimes != null)
+        'actual_working_times': actualWorkingTimes,
+      if (flightAssignment != null) 'flight_assignment': flightAssignment,
+      if (supervisorName != null) 'supervisor_name': supervisorName,
+      if (submissionStatus != null) 'submission_status': submissionStatus,
+      if (notes != null) 'notes': notes,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -4905,6 +5196,12 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     Value<String>? occurrenceDate,
     Value<int>? minutes,
     Value<bool>? isCompleted,
+    Value<String?>? completedAt,
+    Value<String?>? actualWorkingTimes,
+    Value<String?>? flightAssignment,
+    Value<String?>? supervisorName,
+    Value<String>? submissionStatus,
+    Value<String?>? notes,
     Value<int>? rowid,
   }) {
     return WorkOvertimeRowsCompanion(
@@ -4912,6 +5209,12 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
       occurrenceDate: occurrenceDate ?? this.occurrenceDate,
       minutes: minutes ?? this.minutes,
       isCompleted: isCompleted ?? this.isCompleted,
+      completedAt: completedAt ?? this.completedAt,
+      actualWorkingTimes: actualWorkingTimes ?? this.actualWorkingTimes,
+      flightAssignment: flightAssignment ?? this.flightAssignment,
+      supervisorName: supervisorName ?? this.supervisorName,
+      submissionStatus: submissionStatus ?? this.submissionStatus,
+      notes: notes ?? this.notes,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -4931,6 +5234,24 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     if (isCompleted.present) {
       map['is_completed'] = Variable<bool>(isCompleted.value);
     }
+    if (completedAt.present) {
+      map['completed_at'] = Variable<String>(completedAt.value);
+    }
+    if (actualWorkingTimes.present) {
+      map['actual_working_times'] = Variable<String>(actualWorkingTimes.value);
+    }
+    if (flightAssignment.present) {
+      map['flight_assignment'] = Variable<String>(flightAssignment.value);
+    }
+    if (supervisorName.present) {
+      map['supervisor_name'] = Variable<String>(supervisorName.value);
+    }
+    if (submissionStatus.present) {
+      map['submission_status'] = Variable<String>(submissionStatus.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -4944,6 +5265,477 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
           ..write('occurrenceDate: $occurrenceDate, ')
           ..write('minutes: $minutes, ')
           ..write('isCompleted: $isCompleted, ')
+          ..write('completedAt: $completedAt, ')
+          ..write('actualWorkingTimes: $actualWorkingTimes, ')
+          ..write('flightAssignment: $flightAssignment, ')
+          ..write('supervisorName: $supervisorName, ')
+          ..write('submissionStatus: $submissionStatus, ')
+          ..write('notes: $notes, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $WorkFinishTimeCorrectionRowsTable extends WorkFinishTimeCorrectionRows
+    with
+        TableInfo<
+          $WorkFinishTimeCorrectionRowsTable,
+          WorkFinishTimeCorrectionRow
+        > {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $WorkFinishTimeCorrectionRowsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _shiftItemIdMeta = const VerificationMeta(
+    'shiftItemId',
+  );
+  @override
+  late final GeneratedColumn<String> shiftItemId = GeneratedColumn<String>(
+    'shift_item_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES schedule_rows (id) ON DELETE CASCADE',
+    ),
+  );
+  static const VerificationMeta _occurrenceDateMeta = const VerificationMeta(
+    'occurrenceDate',
+  );
+  @override
+  late final GeneratedColumn<String> occurrenceDate = GeneratedColumn<String>(
+    'occurrence_date',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _previousCompletedAtMeta =
+      const VerificationMeta('previousCompletedAt');
+  @override
+  late final GeneratedColumn<String> previousCompletedAt =
+      GeneratedColumn<String>(
+        'previous_completed_at',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _correctedCompletedAtMeta =
+      const VerificationMeta('correctedCompletedAt');
+  @override
+  late final GeneratedColumn<String> correctedCompletedAt =
+      GeneratedColumn<String>(
+        'corrected_completed_at',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _correctedAtMeta = const VerificationMeta(
+    'correctedAt',
+  );
+  @override
+  late final GeneratedColumn<String> correctedAt = GeneratedColumn<String>(
+    'corrected_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    shiftItemId,
+    occurrenceDate,
+    previousCompletedAt,
+    correctedCompletedAt,
+    correctedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'work_finish_time_correction_rows';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<WorkFinishTimeCorrectionRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('shift_item_id')) {
+      context.handle(
+        _shiftItemIdMeta,
+        shiftItemId.isAcceptableOrUnknown(
+          data['shift_item_id']!,
+          _shiftItemIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_shiftItemIdMeta);
+    }
+    if (data.containsKey('occurrence_date')) {
+      context.handle(
+        _occurrenceDateMeta,
+        occurrenceDate.isAcceptableOrUnknown(
+          data['occurrence_date']!,
+          _occurrenceDateMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_occurrenceDateMeta);
+    }
+    if (data.containsKey('previous_completed_at')) {
+      context.handle(
+        _previousCompletedAtMeta,
+        previousCompletedAt.isAcceptableOrUnknown(
+          data['previous_completed_at']!,
+          _previousCompletedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_previousCompletedAtMeta);
+    }
+    if (data.containsKey('corrected_completed_at')) {
+      context.handle(
+        _correctedCompletedAtMeta,
+        correctedCompletedAt.isAcceptableOrUnknown(
+          data['corrected_completed_at']!,
+          _correctedCompletedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_correctedCompletedAtMeta);
+    }
+    if (data.containsKey('corrected_at')) {
+      context.handle(
+        _correctedAtMeta,
+        correctedAt.isAcceptableOrUnknown(
+          data['corrected_at']!,
+          _correctedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_correctedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  WorkFinishTimeCorrectionRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return WorkFinishTimeCorrectionRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      shiftItemId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}shift_item_id'],
+      )!,
+      occurrenceDate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}occurrence_date'],
+      )!,
+      previousCompletedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}previous_completed_at'],
+      )!,
+      correctedCompletedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}corrected_completed_at'],
+      )!,
+      correctedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}corrected_at'],
+      )!,
+    );
+  }
+
+  @override
+  $WorkFinishTimeCorrectionRowsTable createAlias(String alias) {
+    return $WorkFinishTimeCorrectionRowsTable(attachedDatabase, alias);
+  }
+}
+
+class WorkFinishTimeCorrectionRow extends DataClass
+    implements Insertable<WorkFinishTimeCorrectionRow> {
+  final String id;
+  final String shiftItemId;
+  final String occurrenceDate;
+  final String previousCompletedAt;
+  final String correctedCompletedAt;
+  final String correctedAt;
+  const WorkFinishTimeCorrectionRow({
+    required this.id,
+    required this.shiftItemId,
+    required this.occurrenceDate,
+    required this.previousCompletedAt,
+    required this.correctedCompletedAt,
+    required this.correctedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['shift_item_id'] = Variable<String>(shiftItemId);
+    map['occurrence_date'] = Variable<String>(occurrenceDate);
+    map['previous_completed_at'] = Variable<String>(previousCompletedAt);
+    map['corrected_completed_at'] = Variable<String>(correctedCompletedAt);
+    map['corrected_at'] = Variable<String>(correctedAt);
+    return map;
+  }
+
+  WorkFinishTimeCorrectionRowsCompanion toCompanion(bool nullToAbsent) {
+    return WorkFinishTimeCorrectionRowsCompanion(
+      id: Value(id),
+      shiftItemId: Value(shiftItemId),
+      occurrenceDate: Value(occurrenceDate),
+      previousCompletedAt: Value(previousCompletedAt),
+      correctedCompletedAt: Value(correctedCompletedAt),
+      correctedAt: Value(correctedAt),
+    );
+  }
+
+  factory WorkFinishTimeCorrectionRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return WorkFinishTimeCorrectionRow(
+      id: serializer.fromJson<String>(json['id']),
+      shiftItemId: serializer.fromJson<String>(json['shiftItemId']),
+      occurrenceDate: serializer.fromJson<String>(json['occurrenceDate']),
+      previousCompletedAt: serializer.fromJson<String>(
+        json['previousCompletedAt'],
+      ),
+      correctedCompletedAt: serializer.fromJson<String>(
+        json['correctedCompletedAt'],
+      ),
+      correctedAt: serializer.fromJson<String>(json['correctedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'shiftItemId': serializer.toJson<String>(shiftItemId),
+      'occurrenceDate': serializer.toJson<String>(occurrenceDate),
+      'previousCompletedAt': serializer.toJson<String>(previousCompletedAt),
+      'correctedCompletedAt': serializer.toJson<String>(correctedCompletedAt),
+      'correctedAt': serializer.toJson<String>(correctedAt),
+    };
+  }
+
+  WorkFinishTimeCorrectionRow copyWith({
+    String? id,
+    String? shiftItemId,
+    String? occurrenceDate,
+    String? previousCompletedAt,
+    String? correctedCompletedAt,
+    String? correctedAt,
+  }) => WorkFinishTimeCorrectionRow(
+    id: id ?? this.id,
+    shiftItemId: shiftItemId ?? this.shiftItemId,
+    occurrenceDate: occurrenceDate ?? this.occurrenceDate,
+    previousCompletedAt: previousCompletedAt ?? this.previousCompletedAt,
+    correctedCompletedAt: correctedCompletedAt ?? this.correctedCompletedAt,
+    correctedAt: correctedAt ?? this.correctedAt,
+  );
+  WorkFinishTimeCorrectionRow copyWithCompanion(
+    WorkFinishTimeCorrectionRowsCompanion data,
+  ) {
+    return WorkFinishTimeCorrectionRow(
+      id: data.id.present ? data.id.value : this.id,
+      shiftItemId: data.shiftItemId.present
+          ? data.shiftItemId.value
+          : this.shiftItemId,
+      occurrenceDate: data.occurrenceDate.present
+          ? data.occurrenceDate.value
+          : this.occurrenceDate,
+      previousCompletedAt: data.previousCompletedAt.present
+          ? data.previousCompletedAt.value
+          : this.previousCompletedAt,
+      correctedCompletedAt: data.correctedCompletedAt.present
+          ? data.correctedCompletedAt.value
+          : this.correctedCompletedAt,
+      correctedAt: data.correctedAt.present
+          ? data.correctedAt.value
+          : this.correctedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WorkFinishTimeCorrectionRow(')
+          ..write('id: $id, ')
+          ..write('shiftItemId: $shiftItemId, ')
+          ..write('occurrenceDate: $occurrenceDate, ')
+          ..write('previousCompletedAt: $previousCompletedAt, ')
+          ..write('correctedCompletedAt: $correctedCompletedAt, ')
+          ..write('correctedAt: $correctedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    shiftItemId,
+    occurrenceDate,
+    previousCompletedAt,
+    correctedCompletedAt,
+    correctedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is WorkFinishTimeCorrectionRow &&
+          other.id == this.id &&
+          other.shiftItemId == this.shiftItemId &&
+          other.occurrenceDate == this.occurrenceDate &&
+          other.previousCompletedAt == this.previousCompletedAt &&
+          other.correctedCompletedAt == this.correctedCompletedAt &&
+          other.correctedAt == this.correctedAt);
+}
+
+class WorkFinishTimeCorrectionRowsCompanion
+    extends UpdateCompanion<WorkFinishTimeCorrectionRow> {
+  final Value<String> id;
+  final Value<String> shiftItemId;
+  final Value<String> occurrenceDate;
+  final Value<String> previousCompletedAt;
+  final Value<String> correctedCompletedAt;
+  final Value<String> correctedAt;
+  final Value<int> rowid;
+  const WorkFinishTimeCorrectionRowsCompanion({
+    this.id = const Value.absent(),
+    this.shiftItemId = const Value.absent(),
+    this.occurrenceDate = const Value.absent(),
+    this.previousCompletedAt = const Value.absent(),
+    this.correctedCompletedAt = const Value.absent(),
+    this.correctedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  WorkFinishTimeCorrectionRowsCompanion.insert({
+    required String id,
+    required String shiftItemId,
+    required String occurrenceDate,
+    required String previousCompletedAt,
+    required String correctedCompletedAt,
+    required String correctedAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       shiftItemId = Value(shiftItemId),
+       occurrenceDate = Value(occurrenceDate),
+       previousCompletedAt = Value(previousCompletedAt),
+       correctedCompletedAt = Value(correctedCompletedAt),
+       correctedAt = Value(correctedAt);
+  static Insertable<WorkFinishTimeCorrectionRow> custom({
+    Expression<String>? id,
+    Expression<String>? shiftItemId,
+    Expression<String>? occurrenceDate,
+    Expression<String>? previousCompletedAt,
+    Expression<String>? correctedCompletedAt,
+    Expression<String>? correctedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (shiftItemId != null) 'shift_item_id': shiftItemId,
+      if (occurrenceDate != null) 'occurrence_date': occurrenceDate,
+      if (previousCompletedAt != null)
+        'previous_completed_at': previousCompletedAt,
+      if (correctedCompletedAt != null)
+        'corrected_completed_at': correctedCompletedAt,
+      if (correctedAt != null) 'corrected_at': correctedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  WorkFinishTimeCorrectionRowsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? shiftItemId,
+    Value<String>? occurrenceDate,
+    Value<String>? previousCompletedAt,
+    Value<String>? correctedCompletedAt,
+    Value<String>? correctedAt,
+    Value<int>? rowid,
+  }) {
+    return WorkFinishTimeCorrectionRowsCompanion(
+      id: id ?? this.id,
+      shiftItemId: shiftItemId ?? this.shiftItemId,
+      occurrenceDate: occurrenceDate ?? this.occurrenceDate,
+      previousCompletedAt: previousCompletedAt ?? this.previousCompletedAt,
+      correctedCompletedAt: correctedCompletedAt ?? this.correctedCompletedAt,
+      correctedAt: correctedAt ?? this.correctedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (shiftItemId.present) {
+      map['shift_item_id'] = Variable<String>(shiftItemId.value);
+    }
+    if (occurrenceDate.present) {
+      map['occurrence_date'] = Variable<String>(occurrenceDate.value);
+    }
+    if (previousCompletedAt.present) {
+      map['previous_completed_at'] = Variable<String>(
+        previousCompletedAt.value,
+      );
+    }
+    if (correctedCompletedAt.present) {
+      map['corrected_completed_at'] = Variable<String>(
+        correctedCompletedAt.value,
+      );
+    }
+    if (correctedAt.present) {
+      map['corrected_at'] = Variable<String>(correctedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WorkFinishTimeCorrectionRowsCompanion(')
+          ..write('id: $id, ')
+          ..write('shiftItemId: $shiftItemId, ')
+          ..write('occurrenceDate: $occurrenceDate, ')
+          ..write('previousCompletedAt: $previousCompletedAt, ')
+          ..write('correctedCompletedAt: $correctedCompletedAt, ')
+          ..write('correctedAt: $correctedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -5357,6 +6149,755 @@ class WorkOccurrenceCoworkerRowsCompanion
   }
 }
 
+class $WorkSessionRowsTable extends WorkSessionRows
+    with TableInfo<$WorkSessionRowsTable, WorkSessionRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $WorkSessionRowsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _scheduleItemIdMeta = const VerificationMeta(
+    'scheduleItemId',
+  );
+  @override
+  late final GeneratedColumn<String> scheduleItemId = GeneratedColumn<String>(
+    'schedule_item_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES schedule_rows (id) ON DELETE SET NULL',
+    ),
+  );
+  static const VerificationMeta _occurrenceDateMeta = const VerificationMeta(
+    'occurrenceDate',
+  );
+  @override
+  late final GeneratedColumn<String> occurrenceDate = GeneratedColumn<String>(
+    'occurrence_date',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _categoryMeta = const VerificationMeta(
+    'category',
+  );
+  @override
+  late final GeneratedColumn<int> category = GeneratedColumn<int>(
+    'category',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _employerNameMeta = const VerificationMeta(
+    'employerName',
+  );
+  @override
+  late final GeneratedColumn<String> employerName = GeneratedColumn<String>(
+    'employer_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _codeMeta = const VerificationMeta('code');
+  @override
+  late final GeneratedColumn<String> code = GeneratedColumn<String>(
+    'code',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _timeZoneIdMeta = const VerificationMeta(
+    'timeZoneId',
+  );
+  @override
+  late final GeneratedColumn<String> timeZoneId = GeneratedColumn<String>(
+    'time_zone_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _supervisorNameMeta = const VerificationMeta(
+    'supervisorName',
+  );
+  @override
+  late final GeneratedColumn<String> supervisorName = GeneratedColumn<String>(
+    'supervisor_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _coworkersJsonMeta = const VerificationMeta(
+    'coworkersJson',
+  );
+  @override
+  late final GeneratedColumn<String> coworkersJson = GeneratedColumn<String>(
+    'coworkers_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _intervalsJsonMeta = const VerificationMeta(
+    'intervalsJson',
+  );
+  @override
+  late final GeneratedColumn<String> intervalsJson = GeneratedColumn<String>(
+    'intervals_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _completedAtMeta = const VerificationMeta(
+    'completedAt',
+  );
+  @override
+  late final GeneratedColumn<String> completedAt = GeneratedColumn<String>(
+    'completed_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    scheduleItemId,
+    occurrenceDate,
+    title,
+    category,
+    employerName,
+    code,
+    timeZoneId,
+    supervisorName,
+    coworkersJson,
+    intervalsJson,
+    completedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'work_session_rows';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<WorkSessionRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('schedule_item_id')) {
+      context.handle(
+        _scheduleItemIdMeta,
+        scheduleItemId.isAcceptableOrUnknown(
+          data['schedule_item_id']!,
+          _scheduleItemIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('occurrence_date')) {
+      context.handle(
+        _occurrenceDateMeta,
+        occurrenceDate.isAcceptableOrUnknown(
+          data['occurrence_date']!,
+          _occurrenceDateMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_occurrenceDateMeta);
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_titleMeta);
+    }
+    if (data.containsKey('category')) {
+      context.handle(
+        _categoryMeta,
+        category.isAcceptableOrUnknown(data['category']!, _categoryMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_categoryMeta);
+    }
+    if (data.containsKey('employer_name')) {
+      context.handle(
+        _employerNameMeta,
+        employerName.isAcceptableOrUnknown(
+          data['employer_name']!,
+          _employerNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('code')) {
+      context.handle(
+        _codeMeta,
+        code.isAcceptableOrUnknown(data['code']!, _codeMeta),
+      );
+    }
+    if (data.containsKey('time_zone_id')) {
+      context.handle(
+        _timeZoneIdMeta,
+        timeZoneId.isAcceptableOrUnknown(
+          data['time_zone_id']!,
+          _timeZoneIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('supervisor_name')) {
+      context.handle(
+        _supervisorNameMeta,
+        supervisorName.isAcceptableOrUnknown(
+          data['supervisor_name']!,
+          _supervisorNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('coworkers_json')) {
+      context.handle(
+        _coworkersJsonMeta,
+        coworkersJson.isAcceptableOrUnknown(
+          data['coworkers_json']!,
+          _coworkersJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('intervals_json')) {
+      context.handle(
+        _intervalsJsonMeta,
+        intervalsJson.isAcceptableOrUnknown(
+          data['intervals_json']!,
+          _intervalsJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_intervalsJsonMeta);
+    }
+    if (data.containsKey('completed_at')) {
+      context.handle(
+        _completedAtMeta,
+        completedAt.isAcceptableOrUnknown(
+          data['completed_at']!,
+          _completedAtMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  WorkSessionRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return WorkSessionRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      scheduleItemId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}schedule_item_id'],
+      ),
+      occurrenceDate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}occurrence_date'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      category: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}category'],
+      )!,
+      employerName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}employer_name'],
+      ),
+      code: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}code'],
+      ),
+      timeZoneId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}time_zone_id'],
+      ),
+      supervisorName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}supervisor_name'],
+      ),
+      coworkersJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}coworkers_json'],
+      )!,
+      intervalsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}intervals_json'],
+      )!,
+      completedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}completed_at'],
+      ),
+    );
+  }
+
+  @override
+  $WorkSessionRowsTable createAlias(String alias) {
+    return $WorkSessionRowsTable(attachedDatabase, alias);
+  }
+}
+
+class WorkSessionRow extends DataClass implements Insertable<WorkSessionRow> {
+  final String id;
+  final String? scheduleItemId;
+  final String occurrenceDate;
+  final String title;
+  final int category;
+  final String? employerName;
+  final String? code;
+  final String? timeZoneId;
+  final String? supervisorName;
+  final String coworkersJson;
+  final String intervalsJson;
+  final String? completedAt;
+  const WorkSessionRow({
+    required this.id,
+    this.scheduleItemId,
+    required this.occurrenceDate,
+    required this.title,
+    required this.category,
+    this.employerName,
+    this.code,
+    this.timeZoneId,
+    this.supervisorName,
+    required this.coworkersJson,
+    required this.intervalsJson,
+    this.completedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    if (!nullToAbsent || scheduleItemId != null) {
+      map['schedule_item_id'] = Variable<String>(scheduleItemId);
+    }
+    map['occurrence_date'] = Variable<String>(occurrenceDate);
+    map['title'] = Variable<String>(title);
+    map['category'] = Variable<int>(category);
+    if (!nullToAbsent || employerName != null) {
+      map['employer_name'] = Variable<String>(employerName);
+    }
+    if (!nullToAbsent || code != null) {
+      map['code'] = Variable<String>(code);
+    }
+    if (!nullToAbsent || timeZoneId != null) {
+      map['time_zone_id'] = Variable<String>(timeZoneId);
+    }
+    if (!nullToAbsent || supervisorName != null) {
+      map['supervisor_name'] = Variable<String>(supervisorName);
+    }
+    map['coworkers_json'] = Variable<String>(coworkersJson);
+    map['intervals_json'] = Variable<String>(intervalsJson);
+    if (!nullToAbsent || completedAt != null) {
+      map['completed_at'] = Variable<String>(completedAt);
+    }
+    return map;
+  }
+
+  WorkSessionRowsCompanion toCompanion(bool nullToAbsent) {
+    return WorkSessionRowsCompanion(
+      id: Value(id),
+      scheduleItemId: scheduleItemId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(scheduleItemId),
+      occurrenceDate: Value(occurrenceDate),
+      title: Value(title),
+      category: Value(category),
+      employerName: employerName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(employerName),
+      code: code == null && nullToAbsent ? const Value.absent() : Value(code),
+      timeZoneId: timeZoneId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(timeZoneId),
+      supervisorName: supervisorName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(supervisorName),
+      coworkersJson: Value(coworkersJson),
+      intervalsJson: Value(intervalsJson),
+      completedAt: completedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(completedAt),
+    );
+  }
+
+  factory WorkSessionRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return WorkSessionRow(
+      id: serializer.fromJson<String>(json['id']),
+      scheduleItemId: serializer.fromJson<String?>(json['scheduleItemId']),
+      occurrenceDate: serializer.fromJson<String>(json['occurrenceDate']),
+      title: serializer.fromJson<String>(json['title']),
+      category: serializer.fromJson<int>(json['category']),
+      employerName: serializer.fromJson<String?>(json['employerName']),
+      code: serializer.fromJson<String?>(json['code']),
+      timeZoneId: serializer.fromJson<String?>(json['timeZoneId']),
+      supervisorName: serializer.fromJson<String?>(json['supervisorName']),
+      coworkersJson: serializer.fromJson<String>(json['coworkersJson']),
+      intervalsJson: serializer.fromJson<String>(json['intervalsJson']),
+      completedAt: serializer.fromJson<String?>(json['completedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'scheduleItemId': serializer.toJson<String?>(scheduleItemId),
+      'occurrenceDate': serializer.toJson<String>(occurrenceDate),
+      'title': serializer.toJson<String>(title),
+      'category': serializer.toJson<int>(category),
+      'employerName': serializer.toJson<String?>(employerName),
+      'code': serializer.toJson<String?>(code),
+      'timeZoneId': serializer.toJson<String?>(timeZoneId),
+      'supervisorName': serializer.toJson<String?>(supervisorName),
+      'coworkersJson': serializer.toJson<String>(coworkersJson),
+      'intervalsJson': serializer.toJson<String>(intervalsJson),
+      'completedAt': serializer.toJson<String?>(completedAt),
+    };
+  }
+
+  WorkSessionRow copyWith({
+    String? id,
+    Value<String?> scheduleItemId = const Value.absent(),
+    String? occurrenceDate,
+    String? title,
+    int? category,
+    Value<String?> employerName = const Value.absent(),
+    Value<String?> code = const Value.absent(),
+    Value<String?> timeZoneId = const Value.absent(),
+    Value<String?> supervisorName = const Value.absent(),
+    String? coworkersJson,
+    String? intervalsJson,
+    Value<String?> completedAt = const Value.absent(),
+  }) => WorkSessionRow(
+    id: id ?? this.id,
+    scheduleItemId: scheduleItemId.present
+        ? scheduleItemId.value
+        : this.scheduleItemId,
+    occurrenceDate: occurrenceDate ?? this.occurrenceDate,
+    title: title ?? this.title,
+    category: category ?? this.category,
+    employerName: employerName.present ? employerName.value : this.employerName,
+    code: code.present ? code.value : this.code,
+    timeZoneId: timeZoneId.present ? timeZoneId.value : this.timeZoneId,
+    supervisorName: supervisorName.present
+        ? supervisorName.value
+        : this.supervisorName,
+    coworkersJson: coworkersJson ?? this.coworkersJson,
+    intervalsJson: intervalsJson ?? this.intervalsJson,
+    completedAt: completedAt.present ? completedAt.value : this.completedAt,
+  );
+  WorkSessionRow copyWithCompanion(WorkSessionRowsCompanion data) {
+    return WorkSessionRow(
+      id: data.id.present ? data.id.value : this.id,
+      scheduleItemId: data.scheduleItemId.present
+          ? data.scheduleItemId.value
+          : this.scheduleItemId,
+      occurrenceDate: data.occurrenceDate.present
+          ? data.occurrenceDate.value
+          : this.occurrenceDate,
+      title: data.title.present ? data.title.value : this.title,
+      category: data.category.present ? data.category.value : this.category,
+      employerName: data.employerName.present
+          ? data.employerName.value
+          : this.employerName,
+      code: data.code.present ? data.code.value : this.code,
+      timeZoneId: data.timeZoneId.present
+          ? data.timeZoneId.value
+          : this.timeZoneId,
+      supervisorName: data.supervisorName.present
+          ? data.supervisorName.value
+          : this.supervisorName,
+      coworkersJson: data.coworkersJson.present
+          ? data.coworkersJson.value
+          : this.coworkersJson,
+      intervalsJson: data.intervalsJson.present
+          ? data.intervalsJson.value
+          : this.intervalsJson,
+      completedAt: data.completedAt.present
+          ? data.completedAt.value
+          : this.completedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WorkSessionRow(')
+          ..write('id: $id, ')
+          ..write('scheduleItemId: $scheduleItemId, ')
+          ..write('occurrenceDate: $occurrenceDate, ')
+          ..write('title: $title, ')
+          ..write('category: $category, ')
+          ..write('employerName: $employerName, ')
+          ..write('code: $code, ')
+          ..write('timeZoneId: $timeZoneId, ')
+          ..write('supervisorName: $supervisorName, ')
+          ..write('coworkersJson: $coworkersJson, ')
+          ..write('intervalsJson: $intervalsJson, ')
+          ..write('completedAt: $completedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    scheduleItemId,
+    occurrenceDate,
+    title,
+    category,
+    employerName,
+    code,
+    timeZoneId,
+    supervisorName,
+    coworkersJson,
+    intervalsJson,
+    completedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is WorkSessionRow &&
+          other.id == this.id &&
+          other.scheduleItemId == this.scheduleItemId &&
+          other.occurrenceDate == this.occurrenceDate &&
+          other.title == this.title &&
+          other.category == this.category &&
+          other.employerName == this.employerName &&
+          other.code == this.code &&
+          other.timeZoneId == this.timeZoneId &&
+          other.supervisorName == this.supervisorName &&
+          other.coworkersJson == this.coworkersJson &&
+          other.intervalsJson == this.intervalsJson &&
+          other.completedAt == this.completedAt);
+}
+
+class WorkSessionRowsCompanion extends UpdateCompanion<WorkSessionRow> {
+  final Value<String> id;
+  final Value<String?> scheduleItemId;
+  final Value<String> occurrenceDate;
+  final Value<String> title;
+  final Value<int> category;
+  final Value<String?> employerName;
+  final Value<String?> code;
+  final Value<String?> timeZoneId;
+  final Value<String?> supervisorName;
+  final Value<String> coworkersJson;
+  final Value<String> intervalsJson;
+  final Value<String?> completedAt;
+  final Value<int> rowid;
+  const WorkSessionRowsCompanion({
+    this.id = const Value.absent(),
+    this.scheduleItemId = const Value.absent(),
+    this.occurrenceDate = const Value.absent(),
+    this.title = const Value.absent(),
+    this.category = const Value.absent(),
+    this.employerName = const Value.absent(),
+    this.code = const Value.absent(),
+    this.timeZoneId = const Value.absent(),
+    this.supervisorName = const Value.absent(),
+    this.coworkersJson = const Value.absent(),
+    this.intervalsJson = const Value.absent(),
+    this.completedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  WorkSessionRowsCompanion.insert({
+    required String id,
+    this.scheduleItemId = const Value.absent(),
+    required String occurrenceDate,
+    required String title,
+    required int category,
+    this.employerName = const Value.absent(),
+    this.code = const Value.absent(),
+    this.timeZoneId = const Value.absent(),
+    this.supervisorName = const Value.absent(),
+    this.coworkersJson = const Value.absent(),
+    required String intervalsJson,
+    this.completedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       occurrenceDate = Value(occurrenceDate),
+       title = Value(title),
+       category = Value(category),
+       intervalsJson = Value(intervalsJson);
+  static Insertable<WorkSessionRow> custom({
+    Expression<String>? id,
+    Expression<String>? scheduleItemId,
+    Expression<String>? occurrenceDate,
+    Expression<String>? title,
+    Expression<int>? category,
+    Expression<String>? employerName,
+    Expression<String>? code,
+    Expression<String>? timeZoneId,
+    Expression<String>? supervisorName,
+    Expression<String>? coworkersJson,
+    Expression<String>? intervalsJson,
+    Expression<String>? completedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (scheduleItemId != null) 'schedule_item_id': scheduleItemId,
+      if (occurrenceDate != null) 'occurrence_date': occurrenceDate,
+      if (title != null) 'title': title,
+      if (category != null) 'category': category,
+      if (employerName != null) 'employer_name': employerName,
+      if (code != null) 'code': code,
+      if (timeZoneId != null) 'time_zone_id': timeZoneId,
+      if (supervisorName != null) 'supervisor_name': supervisorName,
+      if (coworkersJson != null) 'coworkers_json': coworkersJson,
+      if (intervalsJson != null) 'intervals_json': intervalsJson,
+      if (completedAt != null) 'completed_at': completedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  WorkSessionRowsCompanion copyWith({
+    Value<String>? id,
+    Value<String?>? scheduleItemId,
+    Value<String>? occurrenceDate,
+    Value<String>? title,
+    Value<int>? category,
+    Value<String?>? employerName,
+    Value<String?>? code,
+    Value<String?>? timeZoneId,
+    Value<String?>? supervisorName,
+    Value<String>? coworkersJson,
+    Value<String>? intervalsJson,
+    Value<String?>? completedAt,
+    Value<int>? rowid,
+  }) {
+    return WorkSessionRowsCompanion(
+      id: id ?? this.id,
+      scheduleItemId: scheduleItemId ?? this.scheduleItemId,
+      occurrenceDate: occurrenceDate ?? this.occurrenceDate,
+      title: title ?? this.title,
+      category: category ?? this.category,
+      employerName: employerName ?? this.employerName,
+      code: code ?? this.code,
+      timeZoneId: timeZoneId ?? this.timeZoneId,
+      supervisorName: supervisorName ?? this.supervisorName,
+      coworkersJson: coworkersJson ?? this.coworkersJson,
+      intervalsJson: intervalsJson ?? this.intervalsJson,
+      completedAt: completedAt ?? this.completedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (scheduleItemId.present) {
+      map['schedule_item_id'] = Variable<String>(scheduleItemId.value);
+    }
+    if (occurrenceDate.present) {
+      map['occurrence_date'] = Variable<String>(occurrenceDate.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (category.present) {
+      map['category'] = Variable<int>(category.value);
+    }
+    if (employerName.present) {
+      map['employer_name'] = Variable<String>(employerName.value);
+    }
+    if (code.present) {
+      map['code'] = Variable<String>(code.value);
+    }
+    if (timeZoneId.present) {
+      map['time_zone_id'] = Variable<String>(timeZoneId.value);
+    }
+    if (supervisorName.present) {
+      map['supervisor_name'] = Variable<String>(supervisorName.value);
+    }
+    if (coworkersJson.present) {
+      map['coworkers_json'] = Variable<String>(coworkersJson.value);
+    }
+    if (intervalsJson.present) {
+      map['intervals_json'] = Variable<String>(intervalsJson.value);
+    }
+    if (completedAt.present) {
+      map['completed_at'] = Variable<String>(completedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WorkSessionRowsCompanion(')
+          ..write('id: $id, ')
+          ..write('scheduleItemId: $scheduleItemId, ')
+          ..write('occurrenceDate: $occurrenceDate, ')
+          ..write('title: $title, ')
+          ..write('category: $category, ')
+          ..write('employerName: $employerName, ')
+          ..write('code: $code, ')
+          ..write('timeZoneId: $timeZoneId, ')
+          ..write('supervisorName: $supervisorName, ')
+          ..write('coworkersJson: $coworkersJson, ')
+          ..write('intervalsJson: $intervalsJson, ')
+          ..write('completedAt: $completedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$ScheduleDatabase extends GeneratedDatabase {
   _$ScheduleDatabase(QueryExecutor e) : super(e);
   $ScheduleDatabaseManager get managers => $ScheduleDatabaseManager(this);
@@ -5375,8 +6916,13 @@ abstract class _$ScheduleDatabase extends GeneratedDatabase {
   late final $WorkOvertimeRowsTable workOvertimeRows = $WorkOvertimeRowsTable(
     this,
   );
+  late final $WorkFinishTimeCorrectionRowsTable workFinishTimeCorrectionRows =
+      $WorkFinishTimeCorrectionRowsTable(this);
   late final $WorkOccurrenceCoworkerRowsTable workOccurrenceCoworkerRows =
       $WorkOccurrenceCoworkerRowsTable(this);
+  late final $WorkSessionRowsTable workSessionRows = $WorkSessionRowsTable(
+    this,
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -5390,7 +6936,9 @@ abstract class _$ScheduleDatabase extends GeneratedDatabase {
     scheduleImportHistoryRows,
     supervisorProfileRows,
     workOvertimeRows,
+    workFinishTimeCorrectionRows,
     workOccurrenceCoworkerRows,
+    workSessionRows,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -5421,8 +6969,27 @@ abstract class _$ScheduleDatabase extends GeneratedDatabase {
         limitUpdateKind: UpdateKind.delete,
       ),
       result: [
+        TableUpdate(
+          'work_finish_time_correction_rows',
+          kind: UpdateKind.delete,
+        ),
+      ],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'schedule_rows',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [
         TableUpdate('work_occurrence_coworker_rows', kind: UpdateKind.delete),
       ],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'schedule_rows',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('work_session_rows', kind: UpdateKind.update)],
     ),
   ]);
 }
@@ -5885,6 +7452,33 @@ final class $$ScheduleRowsTableReferences
   }
 
   static MultiTypedResultKey<
+    $WorkFinishTimeCorrectionRowsTable,
+    List<WorkFinishTimeCorrectionRow>
+  >
+  _workFinishTimeCorrectionRowsRefsTable(
+    _$ScheduleDatabase db,
+  ) => MultiTypedResultKey.fromTable(
+    db.workFinishTimeCorrectionRows,
+    aliasName:
+        'schedule_rows__id__work_finish_time_correction_rows__shift_item_id',
+  );
+
+  $$WorkFinishTimeCorrectionRowsTableProcessedTableManager
+  get workFinishTimeCorrectionRowsRefs {
+    final manager = $$WorkFinishTimeCorrectionRowsTableTableManager(
+      $_db,
+      $_db.workFinishTimeCorrectionRows,
+    ).filter((f) => f.shiftItemId.id.sqlEquals($_itemColumn<String>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(
+      _workFinishTimeCorrectionRowsRefsTable($_db),
+    );
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<
     $WorkOccurrenceCoworkerRowsTable,
     List<WorkOccurrenceCoworkerRow>
   >
@@ -5904,6 +7498,27 @@ final class $$ScheduleRowsTableReferences
 
     final cache = $_typedResult.readTableOrNull(
       _workOccurrenceCoworkerRowsRefsTable($_db),
+    );
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<$WorkSessionRowsTable, List<WorkSessionRow>>
+  _workSessionRowsRefsTable(_$ScheduleDatabase db) =>
+      MultiTypedResultKey.fromTable(
+        db.workSessionRows,
+        aliasName: 'schedule_rows__id__work_session_rows__schedule_item_id',
+      );
+
+  $$WorkSessionRowsTableProcessedTableManager get workSessionRowsRefs {
+    final manager = $$WorkSessionRowsTableTableManager(
+      $_db,
+      $_db.workSessionRows,
+    ).filter((f) => f.scheduleItemId.id.sqlEquals($_itemColumn<String>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(
+      _workSessionRowsRefsTable($_db),
     );
     return ProcessedTableManager(
       manager.$state.copyWith(prefetchedData: cache),
@@ -6158,6 +7773,35 @@ class $$ScheduleRowsTableFilterComposer
     return f(composer);
   }
 
+  Expression<bool> workFinishTimeCorrectionRowsRefs(
+    Expression<bool> Function(
+      $$WorkFinishTimeCorrectionRowsTableFilterComposer f,
+    )
+    f,
+  ) {
+    final $$WorkFinishTimeCorrectionRowsTableFilterComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.id,
+          referencedTable: $db.workFinishTimeCorrectionRows,
+          getReferencedColumn: (t) => t.shiftItemId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => $$WorkFinishTimeCorrectionRowsTableFilterComposer(
+                $db: $db,
+                $table: $db.workFinishTimeCorrectionRows,
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
+
   Expression<bool> workOccurrenceCoworkerRowsRefs(
     Expression<bool> Function($$WorkOccurrenceCoworkerRowsTableFilterComposer f)
     f,
@@ -6182,6 +7826,31 @@ class $$ScheduleRowsTableFilterComposer
                     $removeJoinBuilderFromRootComposer,
               ),
         );
+    return f(composer);
+  }
+
+  Expression<bool> workSessionRowsRefs(
+    Expression<bool> Function($$WorkSessionRowsTableFilterComposer f) f,
+  ) {
+    final $$WorkSessionRowsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.workSessionRows,
+      getReferencedColumn: (t) => t.scheduleItemId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$WorkSessionRowsTableFilterComposer(
+            $db: $db,
+            $table: $db.workSessionRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
     return f(composer);
   }
 }
@@ -6605,6 +8274,35 @@ class $$ScheduleRowsTableAnnotationComposer
     return f(composer);
   }
 
+  Expression<T> workFinishTimeCorrectionRowsRefs<T extends Object>(
+    Expression<T> Function(
+      $$WorkFinishTimeCorrectionRowsTableAnnotationComposer a,
+    )
+    f,
+  ) {
+    final $$WorkFinishTimeCorrectionRowsTableAnnotationComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.id,
+          referencedTable: $db.workFinishTimeCorrectionRows,
+          getReferencedColumn: (t) => t.shiftItemId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => $$WorkFinishTimeCorrectionRowsTableAnnotationComposer(
+                $db: $db,
+                $table: $db.workFinishTimeCorrectionRows,
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
+
   Expression<T> workOccurrenceCoworkerRowsRefs<T extends Object>(
     Expression<T> Function(
       $$WorkOccurrenceCoworkerRowsTableAnnotationComposer a,
@@ -6633,6 +8331,31 @@ class $$ScheduleRowsTableAnnotationComposer
         );
     return f(composer);
   }
+
+  Expression<T> workSessionRowsRefs<T extends Object>(
+    Expression<T> Function($$WorkSessionRowsTableAnnotationComposer a) f,
+  ) {
+    final $$WorkSessionRowsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.workSessionRows,
+      getReferencedColumn: (t) => t.scheduleItemId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$WorkSessionRowsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.workSessionRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$ScheduleRowsTableTableManager
@@ -6652,7 +8375,9 @@ class $$ScheduleRowsTableTableManager
             bool academicTermId,
             bool intervalRowsRefs,
             bool workOvertimeRowsRefs,
+            bool workFinishTimeCorrectionRowsRefs,
             bool workOccurrenceCoworkerRowsRefs,
+            bool workSessionRowsRefs,
           })
         > {
   $$ScheduleRowsTableTableManager(
@@ -6829,15 +8554,20 @@ class $$ScheduleRowsTableTableManager
                 academicTermId = false,
                 intervalRowsRefs = false,
                 workOvertimeRowsRefs = false,
+                workFinishTimeCorrectionRowsRefs = false,
                 workOccurrenceCoworkerRowsRefs = false,
+                workSessionRowsRefs = false,
               }) {
                 return PrefetchHooks(
                   db: db,
                   explicitlyWatchedTables: [
                     if (intervalRowsRefs) db.intervalRows,
                     if (workOvertimeRowsRefs) db.workOvertimeRows,
+                    if (workFinishTimeCorrectionRowsRefs)
+                      db.workFinishTimeCorrectionRows,
                     if (workOccurrenceCoworkerRowsRefs)
                       db.workOccurrenceCoworkerRows,
+                    if (workSessionRowsRefs) db.workSessionRows,
                   ],
                   addJoins:
                       <
@@ -6911,6 +8641,26 @@ class $$ScheduleRowsTableTableManager
                           referencedColumn: 'shift_item_id',
                           typedResults: items,
                         ),
+                      if (workFinishTimeCorrectionRowsRefs)
+                        await $_getPrefetchedDataByColumns<
+                          ScheduleRow,
+                          $ScheduleRowsTable,
+                          WorkFinishTimeCorrectionRow,
+                          $WorkFinishTimeCorrectionRowsTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$ScheduleRowsTableReferences
+                              ._workFinishTimeCorrectionRowsRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$ScheduleRowsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).workFinishTimeCorrectionRowsRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'shift_item_id',
+                          typedResults: items,
+                        ),
                       if (workOccurrenceCoworkerRowsRefs)
                         await $_getPrefetchedDataByColumns<
                           ScheduleRow,
@@ -6929,6 +8679,26 @@ class $$ScheduleRowsTableTableManager
                               ).workOccurrenceCoworkerRowsRefs,
                           currentColumn: 'id',
                           referencedColumn: 'shift_item_id',
+                          typedResults: items,
+                        ),
+                      if (workSessionRowsRefs)
+                        await $_getPrefetchedDataByColumns<
+                          ScheduleRow,
+                          $ScheduleRowsTable,
+                          WorkSessionRow,
+                          $WorkSessionRowsTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$ScheduleRowsTableReferences
+                              ._workSessionRowsRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$ScheduleRowsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).workSessionRowsRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'schedule_item_id',
                           typedResults: items,
                         ),
                     ];
@@ -6955,7 +8725,9 @@ typedef $$ScheduleRowsTableProcessedTableManager =
         bool academicTermId,
         bool intervalRowsRefs,
         bool workOvertimeRowsRefs,
+        bool workFinishTimeCorrectionRowsRefs,
         bool workOccurrenceCoworkerRowsRefs,
+        bool workSessionRowsRefs,
       })
     >;
 typedef $$IntervalRowsTableCreateCompanionBuilder =
@@ -8373,6 +10145,12 @@ typedef $$WorkOvertimeRowsTableCreateCompanionBuilder =
       required String occurrenceDate,
       required int minutes,
       Value<bool> isCompleted,
+      Value<String?> completedAt,
+      Value<String?> actualWorkingTimes,
+      Value<String?> flightAssignment,
+      Value<String?> supervisorName,
+      Value<String> submissionStatus,
+      Value<String?> notes,
       Value<int> rowid,
     });
 typedef $$WorkOvertimeRowsTableUpdateCompanionBuilder =
@@ -8381,6 +10159,12 @@ typedef $$WorkOvertimeRowsTableUpdateCompanionBuilder =
       Value<String> occurrenceDate,
       Value<int> minutes,
       Value<bool> isCompleted,
+      Value<String?> completedAt,
+      Value<String?> actualWorkingTimes,
+      Value<String?> flightAssignment,
+      Value<String?> supervisorName,
+      Value<String> submissionStatus,
+      Value<String?> notes,
       Value<int> rowid,
     });
 
@@ -8440,6 +10224,36 @@ class $$WorkOvertimeRowsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get actualWorkingTimes => $composableBuilder(
+    column: $table.actualWorkingTimes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get flightAssignment => $composableBuilder(
+    column: $table.flightAssignment,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get supervisorName => $composableBuilder(
+    column: $table.supervisorName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get submissionStatus => $composableBuilder(
+    column: $table.submissionStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnFilters(column),
+  );
+
   $$ScheduleRowsTableFilterComposer get shiftItemId {
     final $$ScheduleRowsTableFilterComposer composer = $composerBuilder(
       composer: this,
@@ -8488,6 +10302,36 @@ class $$WorkOvertimeRowsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get actualWorkingTimes => $composableBuilder(
+    column: $table.actualWorkingTimes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get flightAssignment => $composableBuilder(
+    column: $table.flightAssignment,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get supervisorName => $composableBuilder(
+    column: $table.supervisorName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get submissionStatus => $composableBuilder(
+    column: $table.submissionStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$ScheduleRowsTableOrderingComposer get shiftItemId {
     final $$ScheduleRowsTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -8533,6 +10377,34 @@ class $$WorkOvertimeRowsTableAnnotationComposer
     column: $table.isCompleted,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get actualWorkingTimes => $composableBuilder(
+    column: $table.actualWorkingTimes,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get flightAssignment => $composableBuilder(
+    column: $table.flightAssignment,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get supervisorName => $composableBuilder(
+    column: $table.supervisorName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get submissionStatus => $composableBuilder(
+    column: $table.submissionStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
 
   $$ScheduleRowsTableAnnotationComposer get shiftItemId {
     final $$ScheduleRowsTableAnnotationComposer composer = $composerBuilder(
@@ -8592,12 +10464,24 @@ class $$WorkOvertimeRowsTableTableManager
                 Value<String> occurrenceDate = const Value.absent(),
                 Value<int> minutes = const Value.absent(),
                 Value<bool> isCompleted = const Value.absent(),
+                Value<String?> completedAt = const Value.absent(),
+                Value<String?> actualWorkingTimes = const Value.absent(),
+                Value<String?> flightAssignment = const Value.absent(),
+                Value<String?> supervisorName = const Value.absent(),
+                Value<String> submissionStatus = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => WorkOvertimeRowsCompanion(
                 shiftItemId: shiftItemId,
                 occurrenceDate: occurrenceDate,
                 minutes: minutes,
                 isCompleted: isCompleted,
+                completedAt: completedAt,
+                actualWorkingTimes: actualWorkingTimes,
+                flightAssignment: flightAssignment,
+                supervisorName: supervisorName,
+                submissionStatus: submissionStatus,
+                notes: notes,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -8606,12 +10490,24 @@ class $$WorkOvertimeRowsTableTableManager
                 required String occurrenceDate,
                 required int minutes,
                 Value<bool> isCompleted = const Value.absent(),
+                Value<String?> completedAt = const Value.absent(),
+                Value<String?> actualWorkingTimes = const Value.absent(),
+                Value<String?> flightAssignment = const Value.absent(),
+                Value<String?> supervisorName = const Value.absent(),
+                Value<String> submissionStatus = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => WorkOvertimeRowsCompanion.insert(
                 shiftItemId: shiftItemId,
                 occurrenceDate: occurrenceDate,
                 minutes: minutes,
                 isCompleted: isCompleted,
+                completedAt: completedAt,
+                actualWorkingTimes: actualWorkingTimes,
+                flightAssignment: flightAssignment,
+                supervisorName: supervisorName,
+                submissionStatus: submissionStatus,
+                notes: notes,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -8677,6 +10573,381 @@ typedef $$WorkOvertimeRowsTableProcessedTableManager =
       $$WorkOvertimeRowsTableUpdateCompanionBuilder,
       (WorkOvertimeRow, $$WorkOvertimeRowsTableReferences),
       WorkOvertimeRow,
+      PrefetchHooks Function({bool shiftItemId})
+    >;
+typedef $$WorkFinishTimeCorrectionRowsTableCreateCompanionBuilder =
+    WorkFinishTimeCorrectionRowsCompanion Function({
+      required String id,
+      required String shiftItemId,
+      required String occurrenceDate,
+      required String previousCompletedAt,
+      required String correctedCompletedAt,
+      required String correctedAt,
+      Value<int> rowid,
+    });
+typedef $$WorkFinishTimeCorrectionRowsTableUpdateCompanionBuilder =
+    WorkFinishTimeCorrectionRowsCompanion Function({
+      Value<String> id,
+      Value<String> shiftItemId,
+      Value<String> occurrenceDate,
+      Value<String> previousCompletedAt,
+      Value<String> correctedCompletedAt,
+      Value<String> correctedAt,
+      Value<int> rowid,
+    });
+
+final class $$WorkFinishTimeCorrectionRowsTableReferences
+    extends
+        BaseReferences<
+          _$ScheduleDatabase,
+          $WorkFinishTimeCorrectionRowsTable,
+          WorkFinishTimeCorrectionRow
+        > {
+  $$WorkFinishTimeCorrectionRowsTableReferences(
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
+
+  static $ScheduleRowsTable _shiftItemIdTable(_$ScheduleDatabase db) =>
+      db.scheduleRows.createAlias(
+        'work_finish_time_correction_rows__shift_item_id__schedule_rows__id',
+      );
+
+  $$ScheduleRowsTableProcessedTableManager get shiftItemId {
+    final $_column = $_itemColumn<String>('shift_item_id')!;
+
+    final manager = $$ScheduleRowsTableTableManager(
+      $_db,
+      $_db.scheduleRows,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_shiftItemIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$WorkFinishTimeCorrectionRowsTableFilterComposer
+    extends Composer<_$ScheduleDatabase, $WorkFinishTimeCorrectionRowsTable> {
+  $$WorkFinishTimeCorrectionRowsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get occurrenceDate => $composableBuilder(
+    column: $table.occurrenceDate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get previousCompletedAt => $composableBuilder(
+    column: $table.previousCompletedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get correctedCompletedAt => $composableBuilder(
+    column: $table.correctedCompletedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get correctedAt => $composableBuilder(
+    column: $table.correctedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$ScheduleRowsTableFilterComposer get shiftItemId {
+    final $$ScheduleRowsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.shiftItemId,
+      referencedTable: $db.scheduleRows,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ScheduleRowsTableFilterComposer(
+            $db: $db,
+            $table: $db.scheduleRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$WorkFinishTimeCorrectionRowsTableOrderingComposer
+    extends Composer<_$ScheduleDatabase, $WorkFinishTimeCorrectionRowsTable> {
+  $$WorkFinishTimeCorrectionRowsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get occurrenceDate => $composableBuilder(
+    column: $table.occurrenceDate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get previousCompletedAt => $composableBuilder(
+    column: $table.previousCompletedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get correctedCompletedAt => $composableBuilder(
+    column: $table.correctedCompletedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get correctedAt => $composableBuilder(
+    column: $table.correctedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$ScheduleRowsTableOrderingComposer get shiftItemId {
+    final $$ScheduleRowsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.shiftItemId,
+      referencedTable: $db.scheduleRows,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ScheduleRowsTableOrderingComposer(
+            $db: $db,
+            $table: $db.scheduleRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$WorkFinishTimeCorrectionRowsTableAnnotationComposer
+    extends Composer<_$ScheduleDatabase, $WorkFinishTimeCorrectionRowsTable> {
+  $$WorkFinishTimeCorrectionRowsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get occurrenceDate => $composableBuilder(
+    column: $table.occurrenceDate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get previousCompletedAt => $composableBuilder(
+    column: $table.previousCompletedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get correctedCompletedAt => $composableBuilder(
+    column: $table.correctedCompletedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get correctedAt => $composableBuilder(
+    column: $table.correctedAt,
+    builder: (column) => column,
+  );
+
+  $$ScheduleRowsTableAnnotationComposer get shiftItemId {
+    final $$ScheduleRowsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.shiftItemId,
+      referencedTable: $db.scheduleRows,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ScheduleRowsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.scheduleRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$WorkFinishTimeCorrectionRowsTableTableManager
+    extends
+        RootTableManager<
+          _$ScheduleDatabase,
+          $WorkFinishTimeCorrectionRowsTable,
+          WorkFinishTimeCorrectionRow,
+          $$WorkFinishTimeCorrectionRowsTableFilterComposer,
+          $$WorkFinishTimeCorrectionRowsTableOrderingComposer,
+          $$WorkFinishTimeCorrectionRowsTableAnnotationComposer,
+          $$WorkFinishTimeCorrectionRowsTableCreateCompanionBuilder,
+          $$WorkFinishTimeCorrectionRowsTableUpdateCompanionBuilder,
+          (
+            WorkFinishTimeCorrectionRow,
+            $$WorkFinishTimeCorrectionRowsTableReferences,
+          ),
+          WorkFinishTimeCorrectionRow,
+          PrefetchHooks Function({bool shiftItemId})
+        > {
+  $$WorkFinishTimeCorrectionRowsTableTableManager(
+    _$ScheduleDatabase db,
+    $WorkFinishTimeCorrectionRowsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$WorkFinishTimeCorrectionRowsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$WorkFinishTimeCorrectionRowsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$WorkFinishTimeCorrectionRowsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> shiftItemId = const Value.absent(),
+                Value<String> occurrenceDate = const Value.absent(),
+                Value<String> previousCompletedAt = const Value.absent(),
+                Value<String> correctedCompletedAt = const Value.absent(),
+                Value<String> correctedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => WorkFinishTimeCorrectionRowsCompanion(
+                id: id,
+                shiftItemId: shiftItemId,
+                occurrenceDate: occurrenceDate,
+                previousCompletedAt: previousCompletedAt,
+                correctedCompletedAt: correctedCompletedAt,
+                correctedAt: correctedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String shiftItemId,
+                required String occurrenceDate,
+                required String previousCompletedAt,
+                required String correctedCompletedAt,
+                required String correctedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => WorkFinishTimeCorrectionRowsCompanion.insert(
+                id: id,
+                shiftItemId: shiftItemId,
+                occurrenceDate: occurrenceDate,
+                previousCompletedAt: previousCompletedAt,
+                correctedCompletedAt: correctedCompletedAt,
+                correctedAt: correctedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<
+                    $WorkFinishTimeCorrectionRowsTable,
+                    WorkFinishTimeCorrectionRow
+                  >(table),
+                  $$WorkFinishTimeCorrectionRowsTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({shiftItemId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (shiftItemId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.shiftItemId,
+                        referencedTable:
+                            $$WorkFinishTimeCorrectionRowsTableReferences
+                                ._shiftItemIdTable(db),
+                        referencedColumn:
+                            $$WorkFinishTimeCorrectionRowsTableReferences
+                                ._shiftItemIdTable(db)
+                                .id,
+                      ) as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$WorkFinishTimeCorrectionRowsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$ScheduleDatabase,
+      $WorkFinishTimeCorrectionRowsTable,
+      WorkFinishTimeCorrectionRow,
+      $$WorkFinishTimeCorrectionRowsTableFilterComposer,
+      $$WorkFinishTimeCorrectionRowsTableOrderingComposer,
+      $$WorkFinishTimeCorrectionRowsTableAnnotationComposer,
+      $$WorkFinishTimeCorrectionRowsTableCreateCompanionBuilder,
+      $$WorkFinishTimeCorrectionRowsTableUpdateCompanionBuilder,
+      (
+        WorkFinishTimeCorrectionRow,
+        $$WorkFinishTimeCorrectionRowsTableReferences,
+      ),
+      WorkFinishTimeCorrectionRow,
       PrefetchHooks Function({bool shiftItemId})
     >;
 typedef $$WorkOccurrenceCoworkerRowsTableCreateCompanionBuilder =
@@ -9032,6 +11303,480 @@ typedef $$WorkOccurrenceCoworkerRowsTableProcessedTableManager =
       WorkOccurrenceCoworkerRow,
       PrefetchHooks Function({bool shiftItemId})
     >;
+typedef $$WorkSessionRowsTableCreateCompanionBuilder =
+    WorkSessionRowsCompanion Function({
+      required String id,
+      Value<String?> scheduleItemId,
+      required String occurrenceDate,
+      required String title,
+      required int category,
+      Value<String?> employerName,
+      Value<String?> code,
+      Value<String?> timeZoneId,
+      Value<String?> supervisorName,
+      Value<String> coworkersJson,
+      required String intervalsJson,
+      Value<String?> completedAt,
+      Value<int> rowid,
+    });
+typedef $$WorkSessionRowsTableUpdateCompanionBuilder =
+    WorkSessionRowsCompanion Function({
+      Value<String> id,
+      Value<String?> scheduleItemId,
+      Value<String> occurrenceDate,
+      Value<String> title,
+      Value<int> category,
+      Value<String?> employerName,
+      Value<String?> code,
+      Value<String?> timeZoneId,
+      Value<String?> supervisorName,
+      Value<String> coworkersJson,
+      Value<String> intervalsJson,
+      Value<String?> completedAt,
+      Value<int> rowid,
+    });
+
+final class $$WorkSessionRowsTableReferences
+    extends
+        BaseReferences<
+          _$ScheduleDatabase,
+          $WorkSessionRowsTable,
+          WorkSessionRow
+        > {
+  $$WorkSessionRowsTableReferences(
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
+
+  static $ScheduleRowsTable _scheduleItemIdTable(_$ScheduleDatabase db) => db
+      .scheduleRows
+      .createAlias('work_session_rows__schedule_item_id__schedule_rows__id');
+
+  $$ScheduleRowsTableProcessedTableManager? get scheduleItemId {
+    final $_column = $_itemColumn<String>('schedule_item_id');
+    if ($_column == null) return null;
+    final manager = $$ScheduleRowsTableTableManager(
+      $_db,
+      $_db.scheduleRows,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_scheduleItemIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$WorkSessionRowsTableFilterComposer
+    extends Composer<_$ScheduleDatabase, $WorkSessionRowsTable> {
+  $$WorkSessionRowsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get occurrenceDate => $composableBuilder(
+    column: $table.occurrenceDate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get employerName => $composableBuilder(
+    column: $table.employerName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get code => $composableBuilder(
+    column: $table.code,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get timeZoneId => $composableBuilder(
+    column: $table.timeZoneId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get supervisorName => $composableBuilder(
+    column: $table.supervisorName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get coworkersJson => $composableBuilder(
+    column: $table.coworkersJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get intervalsJson => $composableBuilder(
+    column: $table.intervalsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$ScheduleRowsTableFilterComposer get scheduleItemId {
+    final $$ScheduleRowsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.scheduleItemId,
+      referencedTable: $db.scheduleRows,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ScheduleRowsTableFilterComposer(
+            $db: $db,
+            $table: $db.scheduleRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$WorkSessionRowsTableOrderingComposer
+    extends Composer<_$ScheduleDatabase, $WorkSessionRowsTable> {
+  $$WorkSessionRowsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get occurrenceDate => $composableBuilder(
+    column: $table.occurrenceDate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get employerName => $composableBuilder(
+    column: $table.employerName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get code => $composableBuilder(
+    column: $table.code,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get timeZoneId => $composableBuilder(
+    column: $table.timeZoneId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get supervisorName => $composableBuilder(
+    column: $table.supervisorName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get coworkersJson => $composableBuilder(
+    column: $table.coworkersJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get intervalsJson => $composableBuilder(
+    column: $table.intervalsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$ScheduleRowsTableOrderingComposer get scheduleItemId {
+    final $$ScheduleRowsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.scheduleItemId,
+      referencedTable: $db.scheduleRows,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ScheduleRowsTableOrderingComposer(
+            $db: $db,
+            $table: $db.scheduleRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$WorkSessionRowsTableAnnotationComposer
+    extends Composer<_$ScheduleDatabase, $WorkSessionRowsTable> {
+  $$WorkSessionRowsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get occurrenceDate => $composableBuilder(
+    column: $table.occurrenceDate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<int> get category =>
+      $composableBuilder(column: $table.category, builder: (column) => column);
+
+  GeneratedColumn<String> get employerName => $composableBuilder(
+    column: $table.employerName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get code =>
+      $composableBuilder(column: $table.code, builder: (column) => column);
+
+  GeneratedColumn<String> get timeZoneId => $composableBuilder(
+    column: $table.timeZoneId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get supervisorName => $composableBuilder(
+    column: $table.supervisorName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get coworkersJson => $composableBuilder(
+    column: $table.coworkersJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get intervalsJson => $composableBuilder(
+    column: $table.intervalsJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get completedAt => $composableBuilder(
+    column: $table.completedAt,
+    builder: (column) => column,
+  );
+
+  $$ScheduleRowsTableAnnotationComposer get scheduleItemId {
+    final $$ScheduleRowsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.scheduleItemId,
+      referencedTable: $db.scheduleRows,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ScheduleRowsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.scheduleRows,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$WorkSessionRowsTableTableManager
+    extends
+        RootTableManager<
+          _$ScheduleDatabase,
+          $WorkSessionRowsTable,
+          WorkSessionRow,
+          $$WorkSessionRowsTableFilterComposer,
+          $$WorkSessionRowsTableOrderingComposer,
+          $$WorkSessionRowsTableAnnotationComposer,
+          $$WorkSessionRowsTableCreateCompanionBuilder,
+          $$WorkSessionRowsTableUpdateCompanionBuilder,
+          (WorkSessionRow, $$WorkSessionRowsTableReferences),
+          WorkSessionRow,
+          PrefetchHooks Function({bool scheduleItemId})
+        > {
+  $$WorkSessionRowsTableTableManager(
+    _$ScheduleDatabase db,
+    $WorkSessionRowsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$WorkSessionRowsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$WorkSessionRowsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$WorkSessionRowsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String?> scheduleItemId = const Value.absent(),
+                Value<String> occurrenceDate = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<int> category = const Value.absent(),
+                Value<String?> employerName = const Value.absent(),
+                Value<String?> code = const Value.absent(),
+                Value<String?> timeZoneId = const Value.absent(),
+                Value<String?> supervisorName = const Value.absent(),
+                Value<String> coworkersJson = const Value.absent(),
+                Value<String> intervalsJson = const Value.absent(),
+                Value<String?> completedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => WorkSessionRowsCompanion(
+                id: id,
+                scheduleItemId: scheduleItemId,
+                occurrenceDate: occurrenceDate,
+                title: title,
+                category: category,
+                employerName: employerName,
+                code: code,
+                timeZoneId: timeZoneId,
+                supervisorName: supervisorName,
+                coworkersJson: coworkersJson,
+                intervalsJson: intervalsJson,
+                completedAt: completedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                Value<String?> scheduleItemId = const Value.absent(),
+                required String occurrenceDate,
+                required String title,
+                required int category,
+                Value<String?> employerName = const Value.absent(),
+                Value<String?> code = const Value.absent(),
+                Value<String?> timeZoneId = const Value.absent(),
+                Value<String?> supervisorName = const Value.absent(),
+                Value<String> coworkersJson = const Value.absent(),
+                required String intervalsJson,
+                Value<String?> completedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => WorkSessionRowsCompanion.insert(
+                id: id,
+                scheduleItemId: scheduleItemId,
+                occurrenceDate: occurrenceDate,
+                title: title,
+                category: category,
+                employerName: employerName,
+                code: code,
+                timeZoneId: timeZoneId,
+                supervisorName: supervisorName,
+                coworkersJson: coworkersJson,
+                intervalsJson: intervalsJson,
+                completedAt: completedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$WorkSessionRowsTable, WorkSessionRow>(table),
+                  $$WorkSessionRowsTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({scheduleItemId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (scheduleItemId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.scheduleItemId,
+                        referencedTable: $$WorkSessionRowsTableReferences
+                            ._scheduleItemIdTable(db),
+                        referencedColumn: $$WorkSessionRowsTableReferences
+                            ._scheduleItemIdTable(db)
+                            .id,
+                      ) as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$WorkSessionRowsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$ScheduleDatabase,
+      $WorkSessionRowsTable,
+      WorkSessionRow,
+      $$WorkSessionRowsTableFilterComposer,
+      $$WorkSessionRowsTableOrderingComposer,
+      $$WorkSessionRowsTableAnnotationComposer,
+      $$WorkSessionRowsTableCreateCompanionBuilder,
+      $$WorkSessionRowsTableUpdateCompanionBuilder,
+      (WorkSessionRow, $$WorkSessionRowsTableReferences),
+      WorkSessionRow,
+      PrefetchHooks Function({bool scheduleItemId})
+    >;
 
 class $ScheduleDatabaseManager {
   final _$ScheduleDatabase _db;
@@ -9055,10 +11800,18 @@ class $ScheduleDatabaseManager {
       $$SupervisorProfileRowsTableTableManager(_db, _db.supervisorProfileRows);
   $$WorkOvertimeRowsTableTableManager get workOvertimeRows =>
       $$WorkOvertimeRowsTableTableManager(_db, _db.workOvertimeRows);
+  $$WorkFinishTimeCorrectionRowsTableTableManager
+  get workFinishTimeCorrectionRows =>
+      $$WorkFinishTimeCorrectionRowsTableTableManager(
+        _db,
+        _db.workFinishTimeCorrectionRows,
+      );
   $$WorkOccurrenceCoworkerRowsTableTableManager
   get workOccurrenceCoworkerRows =>
       $$WorkOccurrenceCoworkerRowsTableTableManager(
         _db,
         _db.workOccurrenceCoworkerRows,
       );
+  $$WorkSessionRowsTableTableManager get workSessionRows =>
+      $$WorkSessionRowsTableTableManager(_db, _db.workSessionRows);
 }

@@ -8,6 +8,27 @@ import '../domain/schedule.dart';
 import 'roster_grid_import.dart';
 import 'schedule_import_models.dart';
 
+class EmployeeImportChoice {
+  const EmployeeImportChoice({
+    required this.name,
+    required this.identityValue,
+    required this.sourceRows,
+  });
+
+  final String name;
+  final String identityValue;
+  final List<String> sourceRows;
+
+  String get selectionKey =>
+      '${CsvScheduleImportParser._normalizeEmployeeName(name)}\u0000'
+      '${CsvScheduleImportParser._normalizeEmployeeName(identityValue)}';
+
+  String get label => identityValue.isEmpty ? name : '$name · $identityValue';
+
+  String get widgetKeySuffix =>
+      identityValue.isEmpty ? name : '$name-$identityValue';
+}
+
 /// Imports the documented Shift & Study CSV v1 format. Unknown fields and
 /// ambiguous wall times are reported for correction instead of inferred.
 class CsvScheduleImportParser {
@@ -39,10 +60,106 @@ class CsvScheduleImportParser {
       0,
       (maximum, row) => row.length > maximum ? row.length : maximum,
     );
-    if (columns < 4 || columns > 32) {
+    if (columns < 3 || columns > 32) {
       return const RosterGridDetection([]);
     }
     return const RosterGridImportParser().detectMatrix(rows);
+  }
+
+  /// Parses clearly structured timetable tables embedded beside a date-across-
+  /// columns roster. Only rows with the existing canonical date/title/category
+  /// headers are considered; roster cells and unlabeled notes are ignored.
+  Future<ScheduleImportPreview> parseSupplementalTimetableTables(
+    List<List<String>> matrix, {
+    required String sourceName,
+    DateTime? importedAt,
+  }) async {
+    const allowedHeaders = {
+      'date',
+      'end_date',
+      'title',
+      'category',
+      'start',
+      'end',
+      'time_zone',
+      'code',
+      'code_meaning',
+      'coworkers',
+      'coworker_codes',
+      'employer',
+      'department',
+      'job_role',
+      'location',
+      'notes',
+      'reporting_instruction',
+      'supervisor_name',
+      'supervisor_phone',
+      'contact_name',
+      'contact_phone',
+      'source_id',
+    };
+    String normalizeHeader(String value) {
+      var normalized = value.trim().toLowerCase();
+      if (normalized.startsWith('\uFEFF')) {
+        normalized = normalized.substring(1);
+      }
+      return normalized;
+    }
+
+    bool isTimetableHeader(List<String> row) {
+      final headers = row.map(normalizeHeader).toList(growable: false);
+      return headers.length >= 3 &&
+          headers.toSet().length == headers.length &&
+          const {'date', 'title', 'category'}.every(headers.contains) &&
+          headers.every(allowedHeaders.contains) &&
+          !headers.any(
+            (header) =>
+                header == 'employee' ||
+                header == 'employee_name' ||
+                header == 'staff' ||
+                header == 'staff_name',
+          );
+    }
+
+    String encodeCsvField(String value) => value.contains(RegExp(r'[",\r\n]'))
+        ? '"${value.replaceAll('"', '""')}"'
+        : value;
+
+    final proposals = <ScheduleImportProposal>[];
+    final notices = <ScheduleImportNotice>[];
+    var rowIndex = 0;
+    while (rowIndex < matrix.length) {
+      if (!isTimetableHeader(matrix[rowIndex])) {
+        rowIndex++;
+        continue;
+      }
+      final table = <List<String>>[matrix[rowIndex]];
+      var nextIndex = rowIndex + 1;
+      while (nextIndex < matrix.length) {
+        final row = matrix[nextIndex];
+        if (row.every((field) => field.trim().isEmpty) ||
+            row.length != table.first.length ||
+            isTimetableHeader(row)) {
+          break;
+        }
+        table.add(row);
+        nextIndex++;
+      }
+      if (table.length > 1) {
+        final source = table
+            .map((row) => row.map(encodeCsvField).join(','))
+            .join('\n');
+        final preview = await parse(
+          source,
+          sourceName: sourceName,
+          importedAt: importedAt,
+        );
+        proposals.addAll(preview.proposals);
+        notices.addAll(preview.notices);
+      }
+      rowIndex = nextIndex > rowIndex ? nextIndex : rowIndex + 1;
+    }
+    return ScheduleImportPreview(proposals: proposals, notices: notices);
   }
 
   /// Reads a coworker-only roster CSV. Unlike [parse], this input never
@@ -181,6 +298,8 @@ class CsvScheduleImportParser {
     String source, {
     required String sourceName,
     Map<String, String>? headerMapping,
+    String? selectedEmployeeName,
+    String? selectedEmployeeIdentity,
     DateTime? importedAt,
   }) async {
     if (utf8.encode(source).length > maxBytes) {
@@ -229,6 +348,8 @@ class CsvScheduleImportParser {
       'contact_name',
       'contact_phone',
       'source_id',
+      'employee',
+      'employee_identity',
     };
     final headers = _mappedHeaders(sourceHeaders, allowed, headerMapping);
     final unknown = sourceHeaders.where(
@@ -244,6 +365,40 @@ class CsvScheduleImportParser {
         throw FormatException('This CSV file needs a "$required" column.');
       }
     }
+    final employeeIndex = headers.indexOf('employee');
+    final employeeIdentityIndex = headers.indexOf('employee_identity');
+    if (employeeIndex >= 0 &&
+        (selectedEmployeeName == null || selectedEmployeeName.trim().isEmpty)) {
+      throw const FormatException(
+        'Choose an employee before importing this staff roster.',
+      );
+    }
+    if (selectedEmployeeIdentity != null && employeeIdentityIndex < 0) {
+      throw const FormatException(
+        'The selected staff identity is not in this file. Review the staff ID or context column.',
+      );
+    }
+    if (employeeIndex >= 0 &&
+        employeeIdentityIndex >= 0 &&
+        selectedEmployeeIdentity == null &&
+        _employeeIdentityValues(
+              records,
+              headers,
+              selectedEmployeeName!,
+            ).length >
+            1) {
+      throw const FormatException(
+        'This name belongs to more than one staff identity. Choose a unique staff ID or context before importing.',
+      );
+    }
+    final coworkerLinks = employeeIndex < 0
+        ? const <ScheduleImportCoworkerLink>[]
+        : _employeeRowCoworkerLinks(
+            records,
+            headers,
+            selectedEmployeeName!,
+            selectedEmployeeIdentity,
+          );
     if (records.length - 1 > maxRows) {
       throw const FormatException(
         'This CSV file has too many rows to review at once.',
@@ -284,6 +439,28 @@ class CsvScheduleImportParser {
         for (var i = 0; i < headers.length; i++)
           if (headers[i].isNotEmpty) headers[i]: record.fields[i].trim(),
       };
+      if (employeeIndex >= 0) {
+        final rowEmployee = values['employee']?.trim() ?? '';
+        if (rowEmployee.isEmpty) {
+          notices.add(
+            ScheduleImportNotice(
+              'This row has no employee name and was skipped.',
+              uid: rowLabel,
+            ),
+          );
+          continue;
+        }
+        if (_normalizeEmployeeName(rowEmployee) !=
+            _normalizeEmployeeName(selectedEmployeeName!)) {
+          continue;
+        }
+        if (employeeIdentityIndex >= 0 &&
+            selectedEmployeeIdentity != null &&
+            _normalizeEmployeeName(values['employee_identity']?.trim() ?? '') !=
+                _normalizeEmployeeName(selectedEmployeeIdentity)) {
+          continue;
+        }
+      }
       if (sourceId.isNotEmpty && invalidSourceIds.contains(sourceId)) {
         notices.add(
           ScheduleImportNotice(
@@ -401,7 +578,107 @@ class CsvScheduleImportParser {
     return ScheduleImportPreview(
       proposals: List.unmodifiable(proposals.values),
       notices: List.unmodifiable(notices),
+      coworkerLinks: List.unmodifiable(coworkerLinks),
     );
+  }
+
+  List<ScheduleImportCoworkerLink> _employeeRowCoworkerLinks(
+    List<_CsvRecord> records,
+    List<String> headers,
+    String selectedEmployeeName,
+    String? selectedEmployeeIdentity,
+  ) {
+    final dateIndex = headers.indexOf('date');
+    final categoryIndex = headers.indexOf('category');
+    final codeIndex = headers.indexOf('code');
+    final employeeIndex = headers.indexOf('employee');
+    final employeeIdentityIndex = headers.indexOf('employee_identity');
+    final startIndex = headers.indexOf('start');
+    final endIndex = headers.indexOf('end');
+    if ([
+      dateIndex,
+      categoryIndex,
+      codeIndex,
+      employeeIndex,
+    ].any((index) => index < 0)) {
+      return const [];
+    }
+    final selectedName = _normalizeEmployeeName(selectedEmployeeName);
+    String? baseKeyFor(List<String> fields) {
+      if (fields.length != headers.length ||
+          fields[categoryIndex].trim().toLowerCase() != 'shift') {
+        return null;
+      }
+      final code = fields[codeIndex].trim();
+      final employee = fields[employeeIndex].trim();
+      if (code.isEmpty || employee.isEmpty) return null;
+      try {
+        final date = _date(fields[dateIndex], 'date');
+        return '${date.year}-${date.month}-${date.day}|${code.replaceAll(RegExp(r'\s+'), '').toUpperCase()}';
+      } on FormatException {
+        return null;
+      }
+    }
+
+    EventInterval? intervalFor(List<String> fields) {
+      if (startIndex < 0 ||
+          endIndex < 0 ||
+          fields[startIndex].trim().isEmpty ||
+          fields[endIndex].trim().isEmpty) {
+        return null;
+      }
+      try {
+        final startMinute = _minute(fields[startIndex], 'start');
+        final endMinute = _minute(fields[endIndex], 'end');
+        return EventInterval(
+          startDayOffset: 0,
+          startMinute: startMinute,
+          endDayOffset: endMinute <= startMinute ? 1 : 0,
+          endMinute: endMinute,
+        );
+      } on FormatException {
+        return null;
+      }
+    }
+
+    final selectedShiftKeys = <String>{};
+    final coworkersByOccurrence = <String, _EmployeeRowCoworkerBuilder>{};
+    for (final record in records.skip(1)) {
+      final baseKey = baseKeyFor(record.fields);
+      if (baseKey == null) continue;
+      final employee = record.fields[employeeIndex].trim();
+      final identityMatches =
+          selectedEmployeeIdentity == null ||
+          employeeIdentityIndex < 0 ||
+          (record.fields.length > employeeIdentityIndex &&
+              _normalizeEmployeeName(record.fields[employeeIdentityIndex]) ==
+                  _normalizeEmployeeName(selectedEmployeeIdentity));
+      if (_normalizeEmployeeName(employee) == selectedName && identityMatches) {
+        selectedShiftKeys.add(baseKey);
+        continue;
+      }
+      final date = _date(record.fields[dateIndex], 'date');
+      final interval = intervalFor(record.fields);
+      final occurrenceKey = interval == null
+          ? '$baseKey|unknown-time'
+          : '$baseKey|${interval.startEpochMinute}-${interval.endEpochMinute}';
+      coworkersByOccurrence
+          .putIfAbsent(
+            occurrenceKey,
+            () => _EmployeeRowCoworkerBuilder(
+              date: date,
+              rosterCode: record.fields[codeIndex].trim(),
+              interval: interval,
+            ),
+          )
+          .add(employee);
+    }
+    return [
+      for (final entry in coworkersByOccurrence.entries)
+        if (selectedShiftKeys.contains(entry.value.baseKey) &&
+            entry.value.coworkers.isNotEmpty)
+          entry.value.build(),
+    ];
   }
 
   /// Reads the first row using the same bounded CSV tokenizer as [parse].
@@ -430,6 +707,144 @@ class CsvScheduleImportParser {
     }
     return List.unmodifiable(headers);
   }
+
+  /// Returns the distinct names found in a selected employee identity column.
+  /// Callers must ask the user to choose one before [parse] can import rows.
+  List<String> inspectEmployeeNames(
+    String source, {
+    required String employeeColumn,
+  }) {
+    if (utf8.encode(source).length > maxBytes) {
+      throw const FormatException('This CSV file is too large.');
+    }
+    final records = _parseRecords(source);
+    if (records.isEmpty) {
+      throw const FormatException('This CSV file has no header row.');
+    }
+    final headers = records.first.fields
+        .map((field) => field.trim().toLowerCase())
+        .toList();
+    if (headers.isNotEmpty && headers[0].startsWith('\uFEFF')) {
+      headers[0] = headers[0].replaceFirst('\uFEFF', '');
+    }
+    final index = headers.indexOf(employeeColumn.trim().toLowerCase());
+    if (index < 0) {
+      throw const FormatException(
+        'The selected employee column is not in the file.',
+      );
+    }
+    final names = <String, String>{};
+    for (final row in records.skip(1)) {
+      if (row.fields.length <= index) continue;
+      final name = row.fields[index].trim();
+      if (name.isNotEmpty) {
+        names.putIfAbsent(_normalizeEmployeeName(name), () => name);
+      }
+    }
+    if (names.isEmpty) {
+      throw const FormatException(
+        'No employee names were found in the selected column.',
+      );
+    }
+    final result = names.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return List.unmodifiable(result);
+  }
+
+  List<EmployeeImportChoice> inspectEmployees(
+    String source, {
+    required String employeeColumn,
+    String? identityColumn,
+  }) {
+    if (utf8.encode(source).length > maxBytes) {
+      throw const FormatException('This CSV file is too large.');
+    }
+    final records = _parseRecords(source);
+    if (records.isEmpty) {
+      throw const FormatException('This CSV file has no header row.');
+    }
+    final headers = records.first.fields
+        .map((field) => field.trim().toLowerCase())
+        .toList();
+    if (headers.isNotEmpty && headers[0].startsWith('\uFEFF')) {
+      headers[0] = headers[0].replaceFirst('\uFEFF', '');
+    }
+    final nameIndex = headers.indexOf(employeeColumn.trim().toLowerCase());
+    if (nameIndex < 0) {
+      throw const FormatException(
+        'The selected employee column is not in the file.',
+      );
+    }
+    final identityIndex = identityColumn == null
+        ? -1
+        : headers.indexOf(identityColumn.trim().toLowerCase());
+    if (identityColumn != null && identityIndex < 0) {
+      throw const FormatException(
+        'The selected staff ID or context column is not in the file.',
+      );
+    }
+    final choices =
+        <String, ({String name, String identity, List<String> rows})>{};
+    for (final row in records.skip(1)) {
+      if (row.fields.length <= nameIndex) continue;
+      final name = row.fields[nameIndex].trim();
+      if (name.isEmpty) continue;
+      final identity = identityIndex >= 0 && row.fields.length > identityIndex
+          ? row.fields[identityIndex].trim()
+          : '';
+      final normalizedName = _normalizeEmployeeName(name);
+      final normalizedIdentity = _normalizeEmployeeName(identity);
+      final key = '$normalizedName\u0000$normalizedIdentity';
+      final choice = choices.putIfAbsent(
+        key,
+        () => (name: name, identity: identity, rows: <String>[]),
+      );
+      choice.rows.add('Row ${row.line}');
+    }
+    if (choices.isEmpty) {
+      throw const FormatException(
+        'No employee names were found in the selected column.',
+      );
+    }
+    final result = choices.values.toList()
+      ..sort((a, b) {
+        final nameOrder = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return nameOrder != 0
+            ? nameOrder
+            : a.identity.toLowerCase().compareTo(b.identity.toLowerCase());
+      });
+    return List.unmodifiable([
+      for (final choice in result)
+        EmployeeImportChoice(
+          name: choice.name,
+          identityValue: choice.identity,
+          sourceRows: List.unmodifiable(choice.rows),
+        ),
+    ]);
+  }
+
+  Set<String> _employeeIdentityValues(
+    List<_CsvRecord> records,
+    List<String> headers,
+    String selectedName,
+  ) {
+    final nameIndex = headers.indexOf('employee');
+    final identityIndex = headers.indexOf('employee_identity');
+    if (nameIndex < 0 || identityIndex < 0) return const {};
+    return {
+      for (final row in records.skip(1))
+        if (row.fields.length > identityIndex &&
+            row.fields.length > nameIndex &&
+            _normalizeEmployeeName(row.fields[nameIndex]) ==
+                _normalizeEmployeeName(selectedName))
+          _normalizeEmployeeName(row.fields[identityIndex]),
+    };
+  }
+
+  static String _normalizeEmployeeName(String value) =>
+      value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+  String normalizeEmployeeName(String value) => _normalizeEmployeeName(value);
 
   List<String> _mappedHeaders(
     List<String> sourceHeaders,
@@ -463,10 +878,13 @@ class CsvScheduleImportParser {
           item.workCategory == WorkCategory.training ||
           item.workCategory == WorkCategory.overtime);
 
-  static ({Map<String, String> values, String? notice})
-  _reviewEventCoworkers(Map<String, String> values) {
+  static ({Map<String, String> values, String? notice}) _reviewEventCoworkers(
+    Map<String, String> values,
+  ) {
     final category = values['category']?.trim().toLowerCase();
-    if (category != 'shift' && category != 'overtime' && category != 'training') {
+    if (category != 'shift' &&
+        category != 'overtime' &&
+        category != 'training') {
       return (values: values, notice: null);
     }
 
@@ -475,8 +893,7 @@ class CsvScheduleImportParser {
 
     final codes = _coworkerValues(values['coworker_codes']);
     final shiftCode = values['code']?.trim() ?? '';
-    final reviewedValues = Map<String, String>.of(values)
-      ..['coworkers'] = '';
+    final reviewedValues = Map<String, String>.of(values)..['coworkers'] = '';
     if (shiftCode.isEmpty || codes.isEmpty || codes.length != names.length) {
       return (
         values: reviewedValues,
@@ -666,7 +1083,6 @@ class CsvScheduleImportParser {
           importProvenance: provenance,
         );
       case 'shift':
-      case 'overtime':
       case 'training':
       case 'class':
       case 'examination':
@@ -713,9 +1129,13 @@ class CsvScheduleImportParser {
           provenance: provenance,
           id: id,
         );
+      case 'overtime':
+        throw const FormatException(
+          'Overtime must be recorded as additional hours on an existing shift, not as a separate event.',
+        );
       default:
         throw FormatException(
-          'Category "$category" is not supported. Use shift, overtime, training, class, examination, assignment, rest_day, leave, day_off or personal.',
+          'Category "$category" is not supported. Use shift, training, class, examination, assignment, rest_day, leave, day_off or personal.',
         );
     }
   }
@@ -1184,5 +1604,38 @@ class _CoworkerRosterBuilder {
     coworkers: List.unmodifiable(coworkers),
     sourceRows: List.unmodifiable(sourceRows),
     sameRosterCodeVerified: sameRosterCodeVerified,
+  );
+}
+
+class _EmployeeRowCoworkerBuilder {
+  _EmployeeRowCoworkerBuilder({
+    required this.date,
+    required this.rosterCode,
+    required this.interval,
+  });
+
+  final CivilDate date;
+  final String rosterCode;
+  final EventInterval? interval;
+  String get baseKey =>
+      '${date.year}-${date.month}-${date.day}|${rosterCode.replaceAll(RegExp(r'\s+'), '').toUpperCase()}';
+  final Map<String, String> _coworkersByNormalizedName = {};
+
+  List<String> get coworkers => _coworkersByNormalizedName.values.toList();
+
+  void add(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    _coworkersByNormalizedName.putIfAbsent(
+      CsvScheduleImportParser._normalizeEmployeeName(trimmed),
+      () => trimmed,
+    );
+  }
+
+  ScheduleImportCoworkerLink build() => ScheduleImportCoworkerLink(
+    date: date,
+    rosterCode: rosterCode,
+    coworkerNames: List.unmodifiable(coworkers),
+    interval: interval,
   );
 }

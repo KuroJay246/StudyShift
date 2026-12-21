@@ -1,0 +1,4 @@
+date,title,category,start,end,time_zone,code,employee
+2026-11-24,Owner A1 shift,shift,09:00,17:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Second coworker,shift,09:00,17:00,America/Barbados,A1,Synthetic Second
+2026-11-24,Other code,shift,09:00,17:00,America/Barbados,PM,Synthetic Other

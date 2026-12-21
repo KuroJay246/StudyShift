@@ -36,6 +36,8 @@ ss-galaxy-more-final.xml
 *.xlsx
 *.xls
 *.pdf
+!/app/test/fixtures/synthetic-fifteen-day-roster.pdf
+!/app/test/fixtures/synthetic-two-page-roster.pdf
 *.jpg
 *.jpeg
 *.png
@@ -69,3 +71,27 @@ ss-galaxy-more-final.xml
 
 # Android local device data
 .avd/
+
+# Private device evidence, exports, crash dumps and release artifacts
+/output/
+/app/output/
+/deliverables/
+/after-save-ui.xml
+*.hprof
+*.apk
+*.aab
+*.ssbackup
+
+# App resources shipped in Android and browser packages
+!/app/android/app/src/main/res/drawable-nodpi/studyshift_launcher_*.png
+!/app/android/app/src/main/res/drawable-nodpi/studyshift_splash_mark.png
+!/app/android/app/src/main/res/mipmap-*/ic_launcher.png
+!/app/web/icons/Icon-*.png
+
+# Internal planning and local review records
+/AGENTS.md
+/DESIGN.md
+/PRODUCT.md
+/docs/*.md
+/docs/superpowers/plans/*.md
+/.impeccable/mocks/decision/

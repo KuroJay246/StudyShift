@@ -16,7 +16,7 @@ class SupervisorRosterParser {
 
   List<ParsedSupervisorRosterEntry> parse(String source) {
     final result = <ParsedSupervisorRosterEntry>[];
-    final seenNames = <String>{};
+    final seenNameRoles = <String>{};
     SupervisorType? activeType;
 
     for (final rawLine in source.split(RegExp(r'\r?\n'))) {
@@ -36,8 +36,9 @@ class SupervisorRosterParser {
 
       final name = _nameFromLine(line);
       if (name.isEmpty || _isColumnHeader(name)) continue;
-      final key = name.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-      if (!seenNames.add(key)) continue;
+      final key =
+          '${name.toLowerCase().replaceAll(RegExp(r'\s+'), ' ')}|${activeType.name}';
+      if (!seenNameRoles.add(key)) continue;
       result.add(ParsedSupervisorRosterEntry(name: name, type: activeType));
     }
 
@@ -70,19 +71,36 @@ class SupervisorRosterParser {
       'employee list',
       'staff',
       'staff list',
+      'employee roster',
+      'staff roster',
       'team members',
       'workers',
       'roster',
       'shift roster',
       'work schedule',
+      'shift legend',
+      'shift legends',
+      'shift codes',
+      'code definitions',
+      'codes',
+      'flight assignments',
+      'assignments',
       'other personnel',
     }.contains(heading);
   }
 
-  String _nameFromLine(String line) => line
-      .replaceFirst(RegExp(r'^(?:[-*•▪]|\d+[.)])\s*'), '')
-      .trim()
-      .replaceAll(RegExp(r'\s+'), ' ');
+  String _nameFromLine(String line) {
+    final words = line
+        .replaceFirst(RegExp(r'^(?:[-*•▪]|\d+[.)])\s*'), '')
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((word) => word.isNotEmpty)
+        .toList();
+    // This parser receives plain text without token geometry. Preserve every
+    // name component; a repeated surname may be legitimate, and there is no
+    // reliable evidence here that it is an OCR duplicate.
+    return words.join(' ');
+  }
 
   bool _isColumnHeader(String name) => const {
     'name',

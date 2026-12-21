@@ -80,16 +80,26 @@ class _CalendarExportPageState extends ConsumerState<CalendarExportPage> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Take your schedule with you',
+                  'Export your schedule',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Save a standard .ics calendar file to a location you choose. One-time events are included; weekly series are expanded from today through the next 12 months. Split shifts are exported as separate labelled intervals.',
+                  'Save your events as a calendar file you can use in another app.',
                 ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Timed entries use their saved time-zone rules to preserve the exact event instant. Entries with unresolved times must be corrected before export.',
+                const SizedBox(height: 8),
+                const ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.only(bottom: 8),
+                  title: Text('What’s included'),
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'One-time events, split-shift intervals and weekly events for the next 12 months. Saved time-zone rules are kept.',
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

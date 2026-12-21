@@ -1,0 +1,127 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/work_overtime.dart';
+import 'package:shift_study/presentation/screens/work_hours_page.dart';
+
+void main() {
+  testWidgets('work hours page remains readable in landscape at large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(854, 393);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(1.75)),
+        child: const MaterialApp(
+          home: WorkHoursPage(
+            shiftTitle: 'Synthetic ramp shift',
+            date: CivilDate(2026, 11, 24),
+            rosteredMinutes: 420,
+            extraMinutes: 180,
+            totalMinutes: 600,
+            trainingMinutes: 420,
+            dailySummary: WorkHoursSummary(
+              scheduledMinutes: 420,
+              overtimeMinutes: 180,
+              regularMinutes: 480,
+              premiumEligibleMinutes: 120,
+              standardDayMinutes: 480,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Work hours'), findsOneWidget);
+    expect(find.text('Hours breakdown'), findsOneWidget);
+    expect(find.text('Additional time worked'), findsOneWidget);
+    expect(find.text('Total actual hours worked'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Overtime classification'),
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Overtime classification'), findsOneWidget);
+    expect(find.text('Regular hours'), findsOneWidget);
+    expect(find.text('Additional hours credited'), findsOneWidget);
+    expect(find.text('Total credited working hours'), findsOneWidget);
+    expect(find.text('Standard-rate top-up'), findsOneWidget);
+    expect(find.text('Time-and-a-half hours'), findsOneWidget);
+    expect(find.text('Reported hours'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Training (separate)'),
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Training (separate)'), findsOneWidget);
+    expect(find.text('Shown separately from shift hours.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('zero training does not add an empty training section', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: WorkHoursPage(
+          shiftTitle: 'Synthetic shift',
+          date: CivilDate(2026, 11, 24),
+          rosteredMinutes: 420,
+          extraMinutes: 0,
+          totalMinutes: 420,
+          trainingMinutes: 0,
+          dailySummary: null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Rostered hours'), findsOneWidget);
+    expect(find.text('Additional time worked'), findsOneWidget);
+    expect(find.text('Total actual hours worked'), findsOneWidget);
+    expect(find.text('Training (separate)'), findsNothing);
+    expect(find.text('Training hours'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('work hours page names premium hours using the saved rate', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: WorkHoursPage(
+          shiftTitle: 'Synthetic shift',
+          date: CivilDate(2026, 11, 24),
+          rosteredMinutes: 480,
+          extraMinutes: 60,
+          totalMinutes: 540,
+          trainingMinutes: 0,
+          overtimeMultiplier: 2,
+          dailySummary: WorkHoursSummary(
+            scheduledMinutes: 480,
+            overtimeMinutes: 60,
+            regularMinutes: 480,
+            premiumEligibleMinutes: 60,
+            standardDayMinutes: 480,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Premium hours (2×)'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(find.text('Premium hours (2×)'), findsOneWidget);
+    expect(find.text('Time-and-a-half hours'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+}

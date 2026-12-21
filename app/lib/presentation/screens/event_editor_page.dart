@@ -5,11 +5,14 @@ import '../../application/dependencies.dart';
 import '../../domain/academic_term.dart';
 import '../../domain/civil_time_resolver.dart';
 import '../../domain/schedule.dart';
+import '../../domain/planner_personalization.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
+import '../../domain/work_details_text.dart';
 import '../../data/preferences_repository.dart';
 import '../../platform/local_reminders.dart';
 import '../schedule_format.dart';
+import '../study_terminology.dart';
 import '../design/studyshift_spacing.dart';
 import '../app_theme.dart';
 import 'work_code_legend_page.dart';
@@ -24,6 +27,7 @@ class EventEditorPage extends ConsumerStatefulWidget {
     this.initialStartMinute,
     this.initialEndMinute,
     this.initialDeadlineType,
+    this.initialWorkCategory,
   });
   final ScheduleKind kind;
   final ScheduleItem? existing;
@@ -32,6 +36,7 @@ class EventEditorPage extends ConsumerStatefulWidget {
   final int? initialStartMinute;
   final int? initialEndMinute;
   final DeadlineType? initialDeadlineType;
+  final WorkCategory? initialWorkCategory;
   @override
   ConsumerState<EventEditorPage> createState() => _EventEditorPageState();
 }
@@ -52,7 +57,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     text: widget.existing?.jobRole ?? '',
   );
   late final _codeMeaning = TextEditingController(
-    text: widget.existing?.codeMeaning ?? '',
+    text: widget.existing?.codeMeaning == null
+        ? ''
+        : generalizeWorkDetails(widget.existing!.codeMeaning!),
   );
   late final _location = TextEditingController(
     text: widget.existing?.location ?? '',
@@ -105,7 +112,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
             TimeOfDay(hour: i.endMinute ~/ 60, minute: i.endMinute % 60),
         ];
   late WorkCategory _workCategory =
-      widget.existing?.workCategory ?? WorkCategory.shift;
+      widget.existing?.workCategory ??
+      widget.initialWorkCategory ??
+      WorkCategory.shift;
   late DeadlineType _deadlineType =
       widget.existing?.deadlineType ??
       widget.initialDeadlineType ??
@@ -118,8 +127,11 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   int? _reminderMinutesBefore;
   bool _saving = false;
   bool _didSuggestDeviceZone = false;
+  bool _didApplyWorkProfileDefaults = false;
+  bool _didApplyStudyProfileDefaults = false;
   bool _meaningManuallyEdited = false;
   bool _timeManuallyEdited = false;
+  bool _manualCodeEntry = false;
   CivilTimeFoldChoice? _fold;
   String? _error;
   String? _selectedLegendId;
@@ -184,24 +196,37 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         suggestion = matches.single;
       }
     } else {
-      final eligible =
-          matches.where((entry) {
-            final entryEmployer = entry.employer.trim().toLowerCase();
-            return entryEmployer == employer || entryEmployer.isEmpty;
-          }).toList()..sort((a, b) {
-            final aSpecific = a.employer.trim().isNotEmpty;
-            final bSpecific = b.employer.trim().isNotEmpty;
-            return aSpecific == bSpecific ? 0 : (aSpecific ? -1 : 1);
-          });
-      if (eligible.isNotEmpty) suggestion = eligible.first;
+      final eligible = matches.where((entry) {
+        final entryEmployer = entry.employer.trim().toLowerCase();
+        return entryEmployer == employer || entryEmployer.isEmpty;
+      });
+      final exactEmployer = eligible
+          .where((entry) => entry.employer.trim().isNotEmpty)
+          .toList();
+      final bestMatches = exactEmployer.isNotEmpty
+          ? exactEmployer
+          : eligible.toList();
+      // Never guess between overlapping seasonal definitions. The selector
+      // presents each applicable variant so the user can choose explicitly.
+      if (bestMatches.length == 1) suggestion = bestMatches.single;
     }
     if (suggestion == null) return;
     setState(() => _applyLegendEntry(suggestion!));
   }
 
   void _applyLegendEntry(WorkCodeLegend legend) {
-    if (!_meaningManuallyEdited && legend.assignmentDetails.isNotEmpty) {
-      _codeMeaning.text = legend.assignmentDetails;
+    if (!_meaningManuallyEdited) {
+      final assignment = generalizeWorkDetails(legend.assignmentDetails.trim());
+      final flights = legend.flightIds
+          .map((flight) => flight.trim())
+          .where((flight) => flight.isNotEmpty)
+          .toSet()
+          .toList();
+      final details = [
+        if (assignment.isNotEmpty) assignment,
+        if (flights.isNotEmpty) 'References: ${flights.join(', ')}',
+      ].join('\n');
+      if (details.isNotEmpty) _codeMeaning.text = details;
     }
     final windows = legend.timeWindows;
     if (!_timeManuallyEdited && windows.isNotEmpty && windows.length <= 2) {
@@ -277,8 +302,29 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     final time = timeWindows.isEmpty
         ? ''
         : ' · ${timeWindows.map((window) => '${formatMinute(window.startMinute, use24Hour: use24Hour)}–${formatMinute(window.endMinute, use24Hour: use24Hour)}${window.endDayOffset > 0 ? ' (+${window.endDayOffset} day)' : ''}').join(' / ')}';
-    return '${employer.isEmpty ? '' : '$employer · '}${legend.code}$time';
+    final start = legend.effectiveStartDate;
+    final end = legend.effectiveEndDate;
+    final dateRange = start == null && end == null
+        ? ''
+        : ' · ${start == null ? 'Any start' : _shortLegendDate(start)}–${end == null ? 'Any end' : _shortLegendDate(end)}';
+    final assignment = generalizeWorkDetails(legend.assignmentDetails.trim());
+    final flights = legend.flightIds
+        .map((flight) => flight.trim())
+        .where((flight) => flight.isNotEmpty)
+        .toSet()
+        .toList();
+    final detailLabels = [
+      if (assignment.isNotEmpty) assignment,
+      if (flights.isNotEmpty) 'References: ${flights.join(', ')}',
+    ];
+    final assignmentLabel = detailLabels.isEmpty
+        ? ''
+        : ' · ${detailLabels.join(' · ')}';
+    return '${employer.isEmpty ? '' : '$employer · '}${legend.code}$time$dateRange$assignmentLabel';
   }
+
+  String _shortLegendDate(CivilDate date) =>
+      '${date.month}/${date.day}/${date.year}';
 
   Future<void> _pickDate() async {
     final term = _selectedAcademicTerm(
@@ -292,7 +338,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
             term.startDate.day,
           );
     final endDate = _date.addDays(_endDayOffset);
-    final last = term == null || endDate.compareTo(term.endDate) > 0
+    final last = term == null
+        ? DateTime(2100, 12, 31)
+        : endDate.compareTo(term.endDate) > 0
         ? DateTime(endDate.year, endDate.month, endDate.day)
         : DateTime(term.endDate.year, term.endDate.month, term.endDate.day);
     final initial = DateTime(_date.year, _date.month, _date.day);
@@ -477,17 +525,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
       _saving = true;
       _error = null;
     });
+    var reminderPermissionUnavailable = false;
+    final messenger = ScaffoldMessenger.maybeOf(context);
     try {
-      if (_reminderMinutesBefore != null) {
-        final permission = await ref
-            .read(localReminderServiceProvider)
-            .requestPermissions();
-        if (!permission.notificationsAllowed) {
-          throw const FormatException(
-            'Allow notifications to save this reminder, or choose No reminder and save the event.',
-          );
-        }
-      }
       final zone = _timeZone.text.trim();
       if (zone.isEmpty) {
         throw const FormatException('Enter a time zone before saving.');
@@ -541,6 +581,11 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
           }
           intervals.add(interval);
         }
+        if (hasOverlappingIntervals(intervals)) {
+          throw const FormatException(
+            'Shift intervals cannot overlap. Adjust the times before saving.',
+          );
+        }
       }
       final recurrence = _repeat
           ? WeeklyRecurrence(
@@ -558,6 +603,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         title: _title.text.trim(),
         startDate: _date,
         intervals: intervals,
+        isCompleted: widget.existing?.isCompleted ?? false,
+        actualIntervals: widget.existing?.actualIntervals,
         timeZoneId: zone,
         code: _code.text.trim().isEmpty ? null : _code.text.trim(),
         employerName:
@@ -624,8 +671,35 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
       );
       await ref.read(scheduleRepositoryProvider).save(item);
       ref.invalidate(scheduleItemsProvider);
+      if (_reminderMinutesBefore != null) {
+        // The schedule item is authoritative data; notification access is an
+        // optional integration. Save first so a denied or unavailable
+        // permission cannot discard the user's event.
+        try {
+          final reminders = ref.read(localReminderServiceProvider);
+          final permission = await reminders.requestPermissions();
+          if (permission.notificationsAllowed) {
+            await reminders.reconcile(
+              await ref.read(scheduleRepositoryProvider).getItems(),
+            );
+          } else {
+            reminderPermissionUnavailable = true;
+          }
+        } on Object catch (_) {
+          reminderPermissionUnavailable = true;
+        }
+      }
       if (mounted) {
         Navigator.pop(context);
+        if (reminderPermissionUnavailable) {
+          messenger?.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Saved. Enable notifications to receive this reminder.',
+              ),
+            ),
+          );
+        }
       }
     } catch (error) {
       if (mounted) {
@@ -649,6 +723,32 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   @override
   Widget build(BuildContext context) {
     final preferences = ref.watch(appPreferencesProvider).value;
+    final workProfile =
+        preferences?.personalization.work ?? WorkProfilePreferences.defaults;
+    final studyProfile =
+        preferences?.personalization.study ?? StudyProfilePreferences.defaults;
+    final savedCodeExists = widget.existing?.code?.trim().isNotEmpty == true;
+    final showRosterCodeFields =
+        workProfile.usesRosterCodes != RosterCodeUsage.no || savedCodeExists;
+    if (preferences != null &&
+        widget.kind == ScheduleKind.work &&
+        widget.existing == null &&
+        !_didApplyWorkProfileDefaults) {
+      _didApplyWorkProfileDefaults = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final workplace = workProfile.workplace;
+        final role = workProfile.jobTitle ?? workProfile.occupation;
+        if (_employer.text.trim().isEmpty && workplace != null) {
+          _employer.text = workplace;
+        }
+        if (_jobRole.text.trim().isEmpty && role != null) {
+          _jobRole.text = role;
+        }
+      });
+    }
+    final courseTermLabel = studyCourseTermLabel(studyProfile.courseTerm);
+    final classTermLabel = studyClassTermLabel(studyProfile.classTerm);
     final legendsAsync = ref.watch(workCodeLegendsProvider);
     final legends = legendsAsync.asData?.value ?? const [];
     final termsAsync =
@@ -657,7 +757,47 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         ? ref.watch(academicTermsProvider)
         : null;
     final terms = termsAsync?.asData?.value ?? const <AcademicTerm>[];
+    final isStudyEntry =
+        widget.kind == ScheduleKind.classSession ||
+        widget.kind == ScheduleKind.deadline;
+    if (preferences != null &&
+        isStudyEntry &&
+        widget.existing == null &&
+        termsAsync?.hasValue == true &&
+        !_didApplyStudyProfileDefaults) {
+      _didApplyStudyProfileDefaults = true;
+      final institution = studyProfile.institution?.trim().toLowerCase();
+      final matchingTerms = institution == null
+          ? const <AcademicTerm>[]
+          : terms
+                .where(
+                  (term) =>
+                      term.institution.trim().toLowerCase() == institution &&
+                      term.contains(_date),
+                )
+                .toList(growable: false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        var changed = false;
+        if (widget.kind == ScheduleKind.classSession &&
+            _title.text.trim().isEmpty &&
+            studyProfile.courses.length == 1) {
+          _title.text = studyProfile.courses.single;
+          changed = true;
+        }
+        if (_academicTermId == null && matchingTerms.length == 1) {
+          _academicTermId = matchingTerms.single.id;
+          changed = true;
+        }
+        if (changed) setState(() {});
+      });
+    }
     final selectedTerm = _selectedAcademicTerm(terms);
+    final studyProfileContext = [studyProfile.institution, studyProfile.program]
+        .whereType<String>()
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .join(' · ');
     final supervisorsAsync = widget.kind == ScheduleKind.work
         ? ref.watch(supervisorProfilesProvider)
         : null;
@@ -682,13 +822,92 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         ? 'Add ${widget.kind == ScheduleKind.deadline
               ? deadlineTypeName(_deadlineType).toLowerCase()
               : widget.kind == ScheduleKind.work
-              ? 'shift'
+              ? workCategoryName(_workCategory).toLowerCase()
               : widget.kind == ScheduleKind.classSession
-              ? 'class'
+              ? classTermLabel.toLowerCase()
               : 'event'}'
+        : widget.kind == ScheduleKind.work
+        ? 'Edit ${workCategoryName(_workCategory).toLowerCase()}'
+        : widget.kind == ScheduleKind.classSession
+        ? 'Edit ${classTermLabel.toLowerCase()}'
         : 'Edit ${scheduleKindName(widget.kind).toLowerCase()}';
+    final eventTitleLabel = switch (widget.kind) {
+      ScheduleKind.work => switch (_workCategory) {
+        WorkCategory.shift => 'Shift title',
+        WorkCategory.training => 'Training title',
+        WorkCategory.restDay => 'Rest day title',
+        WorkCategory.leave => 'Leave title',
+        WorkCategory.dayOff => 'Day off title',
+        WorkCategory.overtime => 'Overtime title',
+        WorkCategory.callOut => 'Shift title',
+      },
+      ScheduleKind.classSession => studyClassTitleLabel(studyProfile.classTerm),
+      ScheduleKind.deadline =>
+        _deadlineType == DeadlineType.assignment
+            ? 'Assignment title'
+            : 'Exam title',
+      ScheduleKind.personal => 'Event title',
+    };
+    final eventTitleError = switch (widget.kind) {
+      ScheduleKind.work => switch (_workCategory) {
+        WorkCategory.shift => 'Enter a shift title.',
+        WorkCategory.training => 'Enter a training title.',
+        WorkCategory.restDay => 'Enter a title for the rest day.',
+        WorkCategory.leave => 'Enter a title for this leave.',
+        WorkCategory.dayOff => 'Enter a title for this day off.',
+        WorkCategory.overtime => 'Enter an overtime title.',
+        WorkCategory.callOut => 'Enter a shift title.',
+      },
+      ScheduleKind.classSession => studyClassTitleError(studyProfile.classTerm),
+      ScheduleKind.deadline =>
+        _deadlineType == DeadlineType.assignment
+            ? 'Enter an assignment title.'
+            : 'Enter an exam title.',
+      ScheduleKind.personal => 'Enter an event title.',
+    };
     return Scaffold(
       appBar: AppBar(title: Text(title)),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Material(
+          color: Theme.of(context).colorScheme.surface,
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(
+              StudyShiftSpacing.pageMargin,
+              StudyShiftSpacing.x2,
+              StudyShiftSpacing.pageMargin,
+              StudyShiftSpacing.x2,
+            ),
+            child: SizedBox(
+              height: 52,
+              child: FilledButton.icon(
+                key: const ValueKey('event-save-button'),
+                onPressed: _saving ? null : _save,
+                icon: _saving
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check_rounded),
+                label: Text(
+                  _saving
+                      ? 'Saving…'
+                      : widget.existing == null
+                      ? 'Save event'
+                      : 'Save changes',
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
       body: SafeArea(
         child: Form(
           key: _formKey,
@@ -697,7 +916,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
               StudyShiftSpacing.pageMargin,
               StudyShiftSpacing.x2,
               StudyShiftSpacing.pageMargin,
-              28,
+              StudyShiftSpacing.x3,
             ),
             children: [
               _sectionHeading(
@@ -714,10 +933,16 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 controller: _title,
                 autofocus: false,
                 decoration: InputDecoration(
-                  labelText: 'Name',
+                  labelText: eventTitleLabel,
                   hintText: switch (widget.kind) {
-                    ScheduleKind.work => 'e.g. Ramp shift',
-                    ScheduleKind.classSession => 'e.g. Chemistry lecture',
+                    ScheduleKind.work =>
+                      _workCategory == WorkCategory.callOut
+                          ? 'e.g. Extra cover'
+                          : 'e.g. Shift',
+                    ScheduleKind.classSession =>
+                      classTermLabel == 'Class'
+                          ? 'e.g. Chemistry lecture'
+                          : 'e.g. Chemistry ${classTermLabel.toLowerCase()}',
                     ScheduleKind.deadline =>
                       _deadlineType == DeadlineType.assignment
                           ? 'e.g. Research paper'
@@ -727,24 +952,81 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 ),
                 textCapitalization: TextCapitalization.sentences,
                 validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter a name.'
+                    ? eventTitleError
                     : null,
               ),
+              if (widget.existing == null &&
+                  isStudyEntry &&
+                  studyProfileContext.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    studyProfileContext,
+                    key: const ValueKey('study-profile-context'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              if (widget.existing == null &&
+                  isStudyEntry &&
+                  studyProfile.courses.length > 1)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final course in studyProfile.courses)
+                        ActionChip(
+                          label: Text(course),
+                          tooltip: 'Use $course as the title',
+                          onPressed: () => setState(() => _title.text = course),
+                        ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 14),
               if (widget.kind == ScheduleKind.work)
                 DropdownButtonFormField<WorkCategory>(
                   initialValue: _workCategory,
-                  decoration: const InputDecoration(labelText: 'Roster entry'),
+                  isExpanded: true,
+                  menuMaxHeight: _dropdownMenuMaxHeight(context),
+                  decoration: const InputDecoration(labelText: 'Work type'),
                   items: [
                     for (final category in WorkCategory.values)
-                      DropdownMenuItem(
-                        value: category,
-                        child: Text(workCategoryName(category)),
-                      ),
+                      if (category != WorkCategory.overtime ||
+                          _workCategory == WorkCategory.overtime)
+                        DropdownMenuItem(
+                          value: category,
+                          child: Text(workCategoryName(category)),
+                        ),
                   ],
                   onChanged: (category) {
                     if (category != null) {
-                      setState(() => _workCategory = category);
+                      setState(() {
+                        final wasAllDay = _workCategory.isAllDay;
+                        _workCategory = category;
+                        if (wasAllDay && !category.isAllDay) {
+                          // Saved rest-day, leave, and day-off entries have no
+                          // intervals. When one is converted to timed work,
+                          // seed the editor's time controls before the frame
+                          // reads the last interval for overnight/split rules.
+                          if (_starts.isEmpty) {
+                            _starts.add(_defaultStartTime(ScheduleKind.work));
+                          }
+                          if (_ends.isEmpty) {
+                            _ends.add(_defaultEndTime(ScheduleKind.work));
+                          }
+                          _endDayOffset =
+                              _minute(_ends.last) <= _minute(_starts.last)
+                              ? 1
+                              : 0;
+                          _endDateManuallyEdited = false;
+                        }
+                      });
                     }
                   },
                 ),
@@ -752,6 +1034,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 DropdownButtonFormField<DeadlineType>(
                   initialValue: _deadlineType,
                   isExpanded: true,
+                  menuMaxHeight: _dropdownMenuMaxHeight(context),
                   decoration: const InputDecoration(labelText: 'School item'),
                   items: [
                     for (final type in DeadlineType.values)
@@ -771,42 +1054,6 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                   value: _allDay,
                   onChanged: (value) => setState(() => _allDay = value),
                 ),
-              const SizedBox(height: 4),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.palette_outlined,
-                  color: _currentCategoryColor(preferences),
-                ),
-                title: Text('$_colorCategoryName color'),
-                subtitle: Text(
-                  'Used for all ${_colorCategoryName.toLowerCase()} items',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Choose $_colorCategoryName color',
-                      onPressed: () => _chooseCategoryColor(preferences),
-                      icon: CircleAvatar(
-                        radius: 12,
-                        backgroundColor: _currentCategoryColor(preferences),
-                      ),
-                    ),
-                    if (_hasCustomCategoryColor(preferences))
-                      IconButton(
-                        tooltip: 'Use theme default color',
-                        onPressed: () async {
-                          await ref
-                              .read(preferencesRepositoryProvider)
-                              .clearCalendarColor(_colorCategory);
-                          ref.invalidate(appPreferencesProvider);
-                        },
-                        icon: const Icon(Icons.restart_alt_rounded),
-                      ),
-                  ],
-                ),
-              ),
               const SizedBox(height: 10),
               _sectionHeading('Date and time', Icons.schedule_rounded),
               const SizedBox(height: 6),
@@ -829,7 +1076,11 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                   final startDate = _datePickerButton(
                     key: const ValueKey('event-start-date-button'),
                     valueKey: const ValueKey('event-start-date-value'),
-                    label: 'Start date',
+                    label:
+                        widget.kind == ScheduleKind.deadline &&
+                            _deadlineType == DeadlineType.assignment
+                        ? 'Due date'
+                        : 'Start date',
                     date: _date,
                     onPressed: _pickDate,
                     loc: loc,
@@ -860,27 +1111,6 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                   );
                 },
               ),
-              if (!_hasNoTime) ...[
-                const SizedBox(height: 10),
-                DropdownButtonFormField<int?>(
-                  initialValue: _reminderMinutesBefore,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Reminder',
-                    helperText: 'Android may delay reminders if exact alarms are not allowed.',
-                    helperMaxLines: 2,
-                  ),
-                  items: [
-                    for (final offset in reminderOffsets)
-                      DropdownMenuItem<int?>(
-                        value: offset,
-                        child: Text(reminderOffsetLabel(offset)),
-                      ),
-                  ],
-                  onChanged: (value) =>
-                      setState(() => _reminderMinutesBefore = value),
-                ),
-              ],
               if (!_hasNoTime) ...[
                 for (var i = 0; i < _starts.length; i++) ...[
                   if (i > 0) const SizedBox(height: 12),
@@ -925,43 +1155,67 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                               ),
                           ],
                         ),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _timePickerButton(
-                                label: 'Starts',
-                                value: _starts[i].format(context),
-                                onPressed: () => _pickTime(i, true),
-                              ),
-                            ),
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(
-                                Icons.arrow_forward_rounded,
-                                size: 16,
-                              ),
-                            ),
-                            Expanded(
-                              child: _timePickerButton(
-                                label: 'Ends',
-                                value: _ends[i].format(context),
-                                onPressed: () => _pickTime(i, false),
-                              ),
-                            ),
-                          ],
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final largeText =
+                                MediaQuery.textScalerOf(context).scale(14) > 17;
+                            final starts = _timePickerButton(
+                              key: ValueKey('event-start-time-$i'),
+                              label: 'Starts',
+                              value: _starts[i].format(context),
+                              onPressed: () => _pickTime(i, true),
+                            );
+                            final ends = _timePickerButton(
+                              key: ValueKey('event-end-time-$i'),
+                              label: 'Ends',
+                              value: _ends[i].format(context),
+                              onPressed: () => _pickTime(i, false),
+                            );
+                            if (constraints.maxWidth < 320 || largeText) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  starts,
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 2),
+                                    child: Icon(Icons.arrow_downward_rounded),
+                                  ),
+                                  ends,
+                                ],
+                              );
+                            }
+                            return Row(
+                              children: [
+                                Expanded(child: starts),
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 4),
+                                  child: Icon(
+                                    Icons.arrow_forward_rounded,
+                                    size: 16,
+                                  ),
+                                ),
+                                Expanded(child: ends),
+                              ],
+                            );
+                          },
                         ),
                       ],
                     ),
                   ),
                 ],
-                if (widget.kind == ScheduleKind.work && _starts.length < 2)
+                if (widget.kind == ScheduleKind.work &&
+                    _starts.length < 2 &&
+                    _endDayOffset == 0 &&
+                    _minute(_ends.last) + 60 < 1440)
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
                       onPressed: () => setState(() {
-                        _starts.add(const TimeOfDay(hour: 14, minute: 0));
-                        _ends.add(const TimeOfDay(hour: 18, minute: 0));
-                        _endDayOffset = 0;
+                        final nextStart = _minute(_ends.last) + 60;
+                        final nextEnd = nextStart + 4 * 60;
+                        _starts.add(_timeFromMinute(nextStart % 1440));
+                        _ends.add(_timeFromMinute(nextEnd % 1440));
+                        _endDayOffset = nextEnd >= 1440 ? 1 : 0;
                         _endDateManuallyEdited = false;
                       }),
                       icon: const Icon(Icons.add),
@@ -969,8 +1223,65 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                     ),
                   ),
               ],
+              if (!_hasNoTime) ...[
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int?>(
+                  key: const ValueKey('event-reminder-field'),
+                  initialValue: _reminderMinutesBefore,
+                  isExpanded: true,
+                  menuMaxHeight: _dropdownMenuMaxHeight(context),
+                  decoration: const InputDecoration(labelText: 'Reminder'),
+                  items: [
+                    for (final offset in reminderOffsets)
+                      DropdownMenuItem<int?>(
+                        value: offset,
+                        child: Text(reminderOffsetLabel(offset)),
+                      ),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => _reminderMinutesBefore = value),
+                ),
+              ],
+              const SizedBox(height: 4),
+              ListTile(
+                key: const ValueKey('event-color-field'),
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.palette_outlined,
+                  color: _currentCategoryColor(preferences),
+                ),
+                title: Text('$_colorCategoryName color'),
+                subtitle: Text(
+                  'Used for all ${_colorCategoryName.toLowerCase()} items',
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Choose $_colorCategoryName color',
+                      onPressed: () => _chooseCategoryColor(preferences),
+                      icon: CircleAvatar(
+                        radius: 12,
+                        backgroundColor: _currentCategoryColor(preferences),
+                      ),
+                    ),
+                    if (_hasCustomCategoryColor(preferences))
+                      IconButton(
+                        tooltip: 'Use theme default color',
+                        onPressed: () async {
+                          await ref
+                              .read(preferencesRepositoryProvider)
+                              .clearCalendarColor(_colorCategory);
+                          ref.invalidate(appPreferencesProvider);
+                        },
+                        icon: const Icon(Icons.restart_alt_rounded),
+                      ),
+                  ],
+                ),
+              ),
               if (widget.kind == ScheduleKind.classSession ||
-                  widget.kind == ScheduleKind.work) ...[
+                  (widget.kind == ScheduleKind.work &&
+                      (_workCategory != WorkCategory.callOut || _repeat))) ...[
                 const SizedBox(height: 10),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1048,8 +1359,10 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 ExpansionTile(
                   key: const ValueKey('work-details-section'),
                   title: const Text('Work details'),
-                  subtitle: const Text(
-                    'Employer, team, roster code and location',
+                  subtitle: Text(
+                    showRosterCodeFields
+                        ? 'Workplace, team, roster code and location'
+                        : 'Workplace, team and location',
                   ),
                   tilePadding: EdgeInsets.zero,
                   childrenPadding: const EdgeInsets.only(bottom: 12),
@@ -1058,8 +1371,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                       key: const ValueKey('work-employer-field'),
                       controller: _employer,
                       decoration: const InputDecoration(
-                        labelText: 'Employer · optional',
-                        hintText: 'e.g. Airport operations',
+                        labelText: 'Workplace · optional',
                       ),
                       textCapitalization: TextCapitalization.words,
                       onChanged: (_) {
@@ -1083,14 +1395,16 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                       key: const ValueKey('work-role-field'),
                       controller: _jobRole,
                       decoration: const InputDecoration(
-                        labelText: 'Job role · optional',
+                        labelText: 'Role · optional',
                         counterText: '',
                       ),
                       textCapitalization: TextCapitalization.words,
                       maxLength: 512,
                     ),
                     const SizedBox(height: 8),
-                    if (legendsAsync.isLoading)
+                    if (!showRosterCodeFields) ...[
+                      const SizedBox.shrink(),
+                    ] else if (legendsAsync.isLoading)
                       _referenceStatus('Loading saved shift codes…')
                     else if (legendsAsync.hasError)
                       TextButton.icon(
@@ -1104,6 +1418,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         key: const ValueKey('work-code-legend-selector'),
                         initialValue: _legendForCode(legends)?.id,
                         isExpanded: true,
+                        menuMaxHeight: _dropdownMenuMaxHeight(context),
                         decoration: const InputDecoration(
                           labelText: 'Choose a saved shift code',
                           helperText: 'Selecting a code fills its usual time and duties. You can still edit them.',
@@ -1129,7 +1444,10 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         ],
                         onChanged: (id) {
                           if (id == null) {
-                            setState(() => _selectedLegendId = null);
+                            setState(() {
+                              _selectedLegendId = null;
+                              _manualCodeEntry = true;
+                            });
                             return;
                           }
                           WorkCodeLegend? selected;
@@ -1142,6 +1460,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                           if (selected == null) return;
                           setState(() {
                             _selectedLegendId = id;
+                            _manualCodeEntry = false;
                             if (_employer.text.trim().isEmpty &&
                                 selected!.employer.isNotEmpty) {
                               _employer.text = selected.employer;
@@ -1153,7 +1472,39 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                           });
                         },
                       ),
-                    if (legends.isEmpty &&
+                    if (showRosterCodeFields &&
+                        legends.isNotEmpty &&
+                        !_manualCodeEntry)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          key: const ValueKey('manual-roster-code-toggle'),
+                          onPressed: () => setState(() {
+                            _manualCodeEntry = true;
+                            _selectedLegendId = null;
+                          }),
+                          icon: const Icon(Icons.edit_outlined),
+                          label: const Text('Enter code manually'),
+                        ),
+                      ),
+                    if (showRosterCodeFields &&
+                        (legends.isEmpty || _manualCodeEntry) &&
+                        !legendsAsync.isLoading)
+                      TextFormField(
+                        key: const ValueKey('work-code-field'),
+                        controller: _code,
+                        decoration: const InputDecoration(
+                          labelText: 'Roster code · optional',
+                          hintText: 'Enter a code not saved in Shift Legend',
+                        ),
+                        textCapitalization: TextCapitalization.characters,
+                        onChanged: (_) {
+                          _selectedLegendId = null;
+                          _applyLegendSuggestion(legends);
+                        },
+                      ),
+                    if (showRosterCodeFields &&
+                        legends.isEmpty &&
                         !legendsAsync.isLoading &&
                         !legendsAsync.hasError)
                       TextButton.icon(
@@ -1162,7 +1513,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         icon: const Icon(Icons.menu_book_outlined),
                         label: const Text('Set up shift codes'),
                       ),
-                    if (_code.text.isNotEmpty &&
+                    if (showRosterCodeFields &&
+                        _code.text.isNotEmpty &&
                         _legendForCode(legends) == null)
                       Padding(
                         padding: const EdgeInsets.only(top: 12),
@@ -1193,9 +1545,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                       key: const ValueKey('work-code-assignment-field'),
                       controller: _codeMeaning,
                       decoration: const InputDecoration(
-                        labelText: 'Code assignment details · optional',
-                        hintText:
-                            'Flights or duties covered by this roster code',
+                        labelText: 'Work details · optional',
+                        hintText: 'Tasks or assignments covered by this code',
                         alignLabelWithHint: true,
                         counterText: '',
                       ),
@@ -1214,8 +1565,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                 title: const Text('Additional details'),
                 subtitle: Text(switch (widget.kind) {
                   ScheduleKind.work => 'Notes, supervisor and shift contacts',
-                  ScheduleKind.classSession ||
-                  ScheduleKind.deadline => 'Course details, location and notes',
+                  ScheduleKind.classSession || ScheduleKind.deadline =>
+                    '$courseTermLabel details, location and notes',
                   ScheduleKind.personal => 'Location and notes',
                 }),
                 tilePadding: EdgeInsets.zero,
@@ -1226,8 +1577,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                     TextFormField(
                       key: const ValueKey('event-code-field'),
                       controller: _code,
-                      decoration: const InputDecoration(
-                        labelText: 'Course code · optional',
+                      decoration: InputDecoration(
+                        labelText: '$courseTermLabel code · optional',
                       ),
                       textCapitalization: TextCapitalization.characters,
                     ),
@@ -1237,6 +1588,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         key: const ValueKey('academic-term-field'),
                         initialValue: _academicTermId,
                         isExpanded: true,
+                        menuMaxHeight: _dropdownMenuMaxHeight(context),
                         decoration: InputDecoration(
                           labelText: 'Academic term · optional',
                           helperText: selectedTerm == null
@@ -1339,6 +1691,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         key: const ValueKey('saved-supervisor-selector'),
                         initialValue: selectedSupervisor?.id,
                         isExpanded: true,
+                        menuMaxHeight: _dropdownMenuMaxHeight(context),
                         decoration: InputDecoration(
                           labelText: 'Supervisor · optional',
                           helperText:
@@ -1515,6 +1868,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                       child: DropdownButtonFormField<CivilTimeFoldChoice?>(
                         initialValue: _fold,
                         isExpanded: true,
+                        menuMaxHeight: _dropdownMenuMaxHeight(context),
                         decoration: const InputDecoration(
                           labelText: 'If the clock time repeats',
                           helperText:
@@ -1547,22 +1901,18 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
-              const SizedBox(height: 20),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: _saving
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.check_rounded),
-                label: Text(_saving ? 'Saving…' : 'Save event'),
-              ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  double _dropdownMenuMaxHeight(BuildContext context) {
+    final mediaQuery = MediaQuery.of(context);
+    final availableHeight =
+        mediaQuery.size.height - mediaQuery.viewInsets.bottom;
+    return (availableHeight * .56).clamp(0.0, 360.0).toDouble();
   }
 
   Widget _sectionHeading(String label, IconData icon) => Padding(
@@ -1623,10 +1973,12 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   );
 
   Widget _timePickerButton({
+    required Key key,
     required String label,
     required String value,
     required VoidCallback onPressed,
   }) => OutlinedButton(
+    key: key,
     onPressed: onPressed,
     style: OutlinedButton.styleFrom(
       alignment: Alignment.centerLeft,

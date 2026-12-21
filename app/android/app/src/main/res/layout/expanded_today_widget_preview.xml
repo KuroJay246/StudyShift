@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/studyshift_widget_background"
+    android:gravity="top"
+    android:orientation="vertical"
+    android:padding="16dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="TODAY · 3 EVENTS" android:textColor="@color/studyshift_widget_work"
+        android:textSize="12sp" android:textStyle="bold" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="5dp" android:text="Your day, at a glance"
+        android:textColor="@color/studyshift_widget_primary" android:textSize="16sp"
+        android:textStyle="bold" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="8dp" android:text="WORK  ·  8:30 – 12:00"
+        android:textColor="@color/studyshift_widget_work" android:textSize="13sp"
+        android:textStyle="bold" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:text="CLASS  ·  1:00 – 2:30"
+        android:textColor="@color/studyshift_widget_study" android:textSize="13sp"
+        android:textStyle="bold" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:text="PERSONAL  ·  4:00 PM"
+        android:textColor="@color/studyshift_widget_primary" android:textSize="13sp"
+        android:textStyle="bold" />
+</LinearLayout>

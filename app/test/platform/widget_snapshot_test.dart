@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/schedule_queries.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/schedule_engine.dart';
+import 'package:shift_study/domain/work_overtime.dart';
+import 'package:shift_study/domain/work_session.dart';
 import 'package:shift_study/platform/widget_snapshot.dart';
 import 'package:shift_study/platform/widget_snapshot_publisher.dart';
 import 'package:shift_study/platform/widget_snapshot_store.dart';
@@ -41,7 +43,7 @@ void main() {
     );
 
     final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
-    expect(json['schemaVersion'], 7);
+    expect(json['schemaVersion'], 8);
     expect(json['localDate'], '2026-11-05');
     expect(json['today'], hasLength(1));
     expect(json['next']['id'], 'synthetic-shift');
@@ -53,6 +55,476 @@ void main() {
       json['today'][0]['intervals'][0]['endEpochMillis'],
       DateTime.utc(2026, 11, 6, 10).millisecondsSinceEpoch,
     );
+  });
+
+  test('week widget projection includes the full local Monday to Sunday range', () {
+    final monday = CivilDate(2026, 12, 7);
+    final mondayShift = ScheduleItem(
+      id: 'synthetic-week-monday',
+      kind: ScheduleKind.work,
+      title: 'Monday shift',
+      startDate: monday,
+      intervals: [EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60)],
+      timeZoneId: 'America/Barbados',
+    );
+    final completedTuesday = ScheduleItem(
+      id: 'synthetic-week-completed',
+      kind: ScheduleKind.work,
+      title: 'Completed Tuesday',
+      startDate: monday.addDays(1),
+      intervals: [EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60)],
+      isCompleted: true,
+      timeZoneId: 'America/Barbados',
+    );
+    final sundayClass = ScheduleItem(
+      id: 'synthetic-week-sunday',
+      kind: ScheduleKind.classSession,
+      title: 'Sunday class',
+      startDate: monday.addDays(6),
+      intervals: [EventInterval.sameDay(startMinute: 9 * 60, endMinute: 10 * 60)],
+      timeZoneId: 'America/Barbados',
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [mondayShift, completedTuesday, sundayClass],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2026, 12, 9, 12),
+    );
+
+    final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    final weekEvents = json['week'] as List;
+
+    expect(weekEvents.map((event) => event['localDate']), [
+      '2026-12-07',
+      '2026-12-13',
+    ]);
+    expect(weekEvents.map((event) => event['id']), [
+      mondayShift.id,
+      sundayClass.id,
+    ]);
+    expect(weekEvents.every((event) => event['isCompleted'] == false), isTrue);
+    expect((json['upcoming'] as List).map((event) => event['id']), [
+      sundayClass.id,
+    ]);
+  });
+
+  test(
+    'call-out appears in agenda and work widgets without overtime credit',
+    () {
+      final day = CivilDate(2026, 11, 5);
+      final callOut = ScheduleItem(
+        id: 'synthetic-call-out-widget',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.callOut,
+        title: 'Extra work session',
+        startDate: day,
+        intervals: [
+          EventInterval.sameDay(startMinute: 10 * 60, endMinute: 14 * 60),
+        ],
+        timeZoneId: 'America/Barbados',
+      );
+      final snapshot = WidgetSnapshot.forSchedule(
+        items: [callOut],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: DateTime(2026, 11, 5, 8),
+      );
+
+      final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+      final byFilter = json['nextByFilter'] as Map<String, dynamic>;
+      final summary = json['workSummary'] as Map<String, dynamic>;
+      final monthDays = json['monthDays'] as List<dynamic>;
+      final todayCell = monthDays.whereType<Map>().singleWhere(
+        (cell) => cell['date'] == day.toString(),
+      );
+
+      expect((json['today'] as List), hasLength(1));
+      expect((json['today'] as List).single['workCategory'], 'callOut');
+      expect((byFilter['work'] as Map)['id'], callOut.id);
+      expect((json['upcoming'] as List).single['id'], callOut.id);
+      expect(todayCell['eventCounts'], {'work': 1});
+      expect(summary['regularMinutes'], 0);
+      expect(summary['actualAdditionalMinutes'], 0);
+      expect(summary['creditedAdditionalMinutes'], 0);
+      expect(summary['premiumEligibleMinutes'], 0);
+    },
+  );
+
+  test('month projection spans the month and marks only scheduled dates', () {
+    final today = CivilDate(2026, 3, 1); // Sunday; a six-row month grid.
+    final sundayShift = ScheduleItem(
+      id: 'synthetic-sunday-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Morning shift',
+      startDate: today,
+      intervals: [
+        EventInterval.sameDay(startMinute: 8 * 60, endMinute: 14 * 60),
+      ],
+    );
+    final monthEndClass = ScheduleItem(
+      id: 'synthetic-month-end-class',
+      kind: ScheduleKind.classSession,
+      title: 'Lab',
+      startDate: CivilDate(2026, 3, 31),
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 10 * 60),
+      ],
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [sundayShift, monthEndClass],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2026, 3, 1, 7),
+    );
+    final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    final days = json['monthDays'] as List;
+
+    expect(json['month'], '2026-03');
+    expect(days, hasLength(42));
+    expect(days.take(6), everyElement(isNull));
+    expect(days[6], {
+      'date': '2026-03-01',
+      'eventCounts': {'work': 1},
+      'eventCount': 1,
+      'isToday': true,
+    });
+    expect(days[36], {
+      'date': '2026-03-31',
+      'eventCounts': {'classSession': 1},
+      'eventCount': 1,
+      'isToday': false,
+    });
+    expect(days.last, isNull);
+  });
+
+  test('weekly work widget projection reuses WorkHoursSummary rules', () {
+    final monday = CivilDate(2026, 11, 2);
+    final completedShift = ScheduleItem(
+      id: 'synthetic-completed-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Example employer PM',
+      employerName: 'Example employer',
+      startDate: monday,
+      intervals: [
+        EventInterval.sameDay(startMinute: 8 * 60, endMinute: 14 * 60),
+      ],
+      isCompleted: true,
+    );
+    final overtime = WorkOvertimeAdjustment(
+      shiftItemId: completedShift.id,
+      occurrenceDate: monday,
+      minutes: 3 * 60,
+      isCompleted: true,
+    );
+    final training = ScheduleItem(
+      id: 'synthetic-training',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.training,
+      title: 'Training',
+      startDate: monday.addDays(1),
+      intervals: [
+        EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+      ],
+      isCompleted: true,
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [completedShift, training],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2026, 11, 4, 12),
+      overtimeAdjustments: [overtime],
+      overtimeThresholdForItem: (item) =>
+          item.employerName == null ? null : 8 * 60,
+    );
+    final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    final summary = json['workSummary'] as Map<String, dynamic>;
+
+    expect(summary['period'], 'This week');
+    expect(summary['regularMinutes'], 6 * 60);
+    expect(summary['recordedMinutes'], 9 * 60);
+    expect(summary['actualAdditionalMinutes'], 3 * 60);
+    expect(summary['creditedAdditionalMinutes'], 3 * 60);
+    expect(summary['standardRateTopUpMinutes'], 2 * 60);
+    expect(summary['premiumEligibleMinutes'], 1 * 60);
+    expect(summary['workedShiftCount'], 1);
+    expect(summary['creditedTotalMinutes'], 9 * 60);
+  });
+
+  test(
+    'work and daily widget projections include actual sessions separately',
+    () {
+      final day = CivilDate(2026, 11, 2);
+      final shift = ScheduleItem(
+        id: 'synthetic-session-shift',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic shift',
+        startDate: day,
+        intervals: [
+          EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+        ],
+      );
+      final linkedSession = WorkSession(
+        id: 'synthetic-linked-session',
+        scheduleItemId: shift.id,
+        occurrenceDate: day,
+        title: shift.title,
+        category: WorkCategory.shift,
+        intervals: [
+          WorkSessionInterval(
+            startedAt: DateTime.utc(2026, 11, 2, 8),
+            endedAt: DateTime.utc(2026, 11, 2, 17),
+          ),
+        ],
+        completedAt: DateTime.utc(2026, 11, 2, 17),
+      );
+      final unscheduledSession = WorkSession(
+        id: 'synthetic-unscheduled-session',
+        occurrenceDate: day,
+        title: 'Private unscheduled title',
+        category: WorkCategory.shift,
+        intervals: [
+          WorkSessionInterval(
+            startedAt: DateTime.utc(2026, 11, 2, 17),
+            endedAt: DateTime.utc(2026, 11, 2, 18),
+          ),
+        ],
+        completedAt: DateTime.utc(2026, 11, 2, 18),
+      );
+      final snapshot = WidgetSnapshot.forSchedule(
+        items: [shift],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: DateTime(2026, 11, 2, 19),
+        overtimeAdjustments: [
+          WorkOvertimeAdjustment(
+            shiftItemId: shift.id,
+            occurrenceDate: day,
+            minutes: 30,
+            isCompleted: true,
+          ),
+        ],
+        workSessions: [linkedSession, unscheduledSession],
+      );
+      final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+      final summary = json['workSummary'] as Map<String, dynamic>;
+
+      expect(summary['regularMinutes'], 8 * 60);
+      expect(summary['actualAdditionalMinutes'], 30);
+      expect(summary['creditedAdditionalMinutes'], 60);
+      expect(summary['creditedTotalMinutes'], 9 * 60);
+      expect(summary['actualTrackedMinutes'], 10 * 60);
+      expect(summary['unscheduledActualMinutes'], 60);
+      final todayEvent = (json['today'] as List).single as Map<String, dynamic>;
+      expect(todayEvent['actualWork']['actualMinutes'], 9 * 60);
+      expect(todayEvent['actualWork']['state'], 'completed');
+      final actualSessions = json['actualWorkSessions'] as List;
+      expect(actualSessions, hasLength(2));
+      expect(
+        actualSessions.any(
+          (entry) => (entry as Map<String, dynamic>).containsKey('title'),
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'snapshot removes an early-completed shift from active widget content',
+    () {
+      final day = CivilDate(2026, 11, 5);
+      final shift = ScheduleItem(
+        id: 'synthetic-early-finish',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Example PM shift',
+        startDate: day,
+        intervals: [
+          EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+        ],
+      );
+      final completion = WorkOvertimeAdjustment(
+        shiftItemId: shift.id,
+        occurrenceDate: day,
+        minutes: 0,
+        isCompleted: true,
+      );
+      final laterShift = ScheduleItem(
+        id: 'synthetic-later-shift',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Later PM shift',
+        startDate: day,
+        intervals: [
+          EventInterval.sameDay(startMinute: 13 * 60, endMinute: 17 * 60),
+        ],
+      );
+
+      final json = jsonDecode(
+        WidgetSnapshot.forSchedule(
+          items: [shift, laterShift],
+          queries: ScheduleQueries(const ScheduleEngine()),
+          now: DateTime(2026, 11, 5, 12),
+          overtimeAdjustments: [completion],
+        ).encode(),
+      ) as Map<String, dynamic>;
+
+      final todayEvents = json['today'] as List;
+      expect(
+        todayEvents.firstWhere(
+          (event) => event['id'] == shift.id,
+        )['isCompleted'],
+        isTrue,
+      );
+      expect((json['upcoming'] as List).map((event) => event['id']), [
+        laterShift.id,
+      ]);
+      expect((json['next'] as Map)['id'], laterShift.id);
+      final nextByFilter = json['nextByFilter'] as Map<String, dynamic>;
+      expect((nextByFilter['work'] as Map)['id'], laterShift.id);
+
+      // The session stream can update before the overtime stream.
+      final finish = DateTime(2026, 11, 5, 11).toUtc();
+      final sessionOnly = WidgetSnapshot.forSchedule(
+        items: [shift, laterShift],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: DateTime(2026, 11, 5, 12),
+        workSessions: [
+          WorkSession(
+            id: 'linked-finished',
+            scheduleItemId: shift.id,
+            occurrenceDate: day,
+            title: shift.title,
+            category: WorkCategory.shift,
+            intervals: [
+              WorkSessionInterval(
+                startedAt: DateTime(2026, 11, 5, 8).toUtc(),
+                endedAt: finish,
+              ),
+            ],
+            completedAt: finish,
+          ),
+        ],
+      );
+      final payload = jsonDecode(sessionOnly.encode()) as Map<String, dynamic>;
+      expect(payload['next']['id'], laterShift.id);
+      expect(payload['nextByFilter']['work']['id'], laterShift.id);
+      expect((payload['upcoming'] as List).single['id'], laterShift.id);
+      expect((payload['today'] as List).first['isCompleted'], isTrue);
+    },
+  );
+
+  test('work summary stops accruing after early completion and keeps rostered hours', () {
+    final day = CivilDate(2026, 11, 5);
+    final shift = ScheduleItem(
+      id: 'synthetic-frozen-early-finish',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Synthetic early finish',
+      startDate: day,
+      timeZoneId: 'America/Halifax',
+      intervals: [
+        EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+      ],
+    );
+    final completion = WorkOvertimeAdjustment(
+      shiftItemId: shift.id,
+      occurrenceDate: day,
+      minutes: 0,
+      isCompleted: true,
+      completedAt: DateTime(2026, 11, 5, 12).toUtc(),
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [shift],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2026, 11, 5, 14),
+      overtimeAdjustments: [completion],
+    );
+    final summary =
+        (jsonDecode(snapshot.encode()) as Map)['workSummary'] as Map;
+
+    expect(summary['recordedMinutes'], 8 * 60);
+    expect(summary['regularMinutes'], 8 * 60);
+    expect(summary['workedShiftCount'], 1);
+  });
+
+  test(
+    'completed split shift during its break is not the next widget event',
+    () {
+      final day = CivilDate(2026, 11, 5);
+      final completedSplitShift = ScheduleItem(
+        id: 'synthetic-completed-split-shift',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Completed split shift',
+        startDate: day,
+        intervals: [
+          EventInterval.sameDay(startMinute: 8 * 60, endMinute: 11 * 60),
+          EventInterval.sameDay(startMinute: 13 * 60, endMinute: 17 * 60),
+        ],
+      );
+      final laterWork = ScheduleItem(
+        id: 'synthetic-later-work',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.training,
+        title: 'Later training',
+        startDate: day,
+        intervals: [
+          EventInterval.sameDay(startMinute: 14 * 60, endMinute: 16 * 60),
+        ],
+      );
+      final completion = WorkOvertimeAdjustment(
+        shiftItemId: completedSplitShift.id,
+        occurrenceDate: day,
+        minutes: 0,
+        isCompleted: true,
+      );
+
+      final json = jsonDecode(
+        WidgetSnapshot.forSchedule(
+          items: [completedSplitShift, laterWork],
+          queries: ScheduleQueries(const ScheduleEngine()),
+          now: DateTime(2026, 11, 5, 12),
+          overtimeAdjustments: [completion],
+        ).encode(),
+      ) as Map<String, dynamic>;
+
+      expect((json['next'] as Map)['id'], laterWork.id);
+      final nextByFilter = json['nextByFilter'] as Map<String, dynamic>;
+      expect((nextByFilter['all'] as Map)['id'], laterWork.id);
+      expect((nextByFilter['work'] as Map)['id'], laterWork.id);
+      expect((json['upcoming'] as List).map((event) => event['id']), [
+        laterWork.id,
+      ]);
+    },
+  );
+
+  test('weekly work widget keeps empty and unconfirmed records separate', () {
+    final monday = CivilDate(2026, 11, 2);
+    final unconfirmedShift = ScheduleItem(
+      id: 'synthetic-unconfirmed-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Unconfirmed shift',
+      startDate: monday,
+      intervals: [
+        EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+      ],
+    );
+    final overtime = WorkOvertimeAdjustment(
+      shiftItemId: unconfirmedShift.id,
+      occurrenceDate: monday,
+      minutes: 60,
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [unconfirmedShift],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2026, 11, 4, 12),
+      overtimeAdjustments: [overtime],
+    );
+    final summary =
+        (jsonDecode(snapshot.encode()) as Map)['workSummary'] as Map;
+
+    expect(summary['recordedMinutes'], 0);
+    expect(summary['actualAdditionalMinutes'], 0);
+    expect(summary['workedShiftCount'], 0);
   });
 
   test(
@@ -176,7 +648,11 @@ void main() {
     );
     final snapshot = WidgetSnapshot.forSchedule(
       items: [
-        event(id: 'class', kind: ScheduleKind.classSession, startMinute: 11 * 60),
+        event(
+          id: 'class',
+          kind: ScheduleKind.classSession,
+          startMinute: 11 * 60,
+        ),
         event(id: 'deadline', kind: ScheduleKind.deadline, startMinute: 9 * 60),
         event(id: 'shift', kind: ScheduleKind.work, startMinute: 8 * 60),
       ],

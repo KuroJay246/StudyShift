@@ -8,10 +8,12 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/data/preferences_repository.dart';
+import 'package:shift_study/data/academic_term_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/academic_term.dart';
 import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
+import 'package:shift_study/domain/planner_personalization.dart';
 import 'package:shift_study/platform/device_time_zone.dart';
 import 'package:shift_study/platform/local_reminders.dart';
 import 'package:shift_study/presentation/app_theme.dart';
@@ -31,7 +33,296 @@ class _TestReminderService extends LocalReminderService {
       );
 }
 
+class _DeniedReminderService extends LocalReminderService {
+  var permissionRequests = 0;
+
+  @override
+  Future<ReminderPermissionResult> requestPermissions() async {
+    permissionRequests++;
+    return const ReminderPermissionResult(
+      notificationsAllowed: false,
+      exactTimingAllowed: false,
+    );
+  }
+}
+
 void main() {
+  testWidgets('study profile terminology appears in add form', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final personalization = PlannerPersonalizationPreferences(
+      study: StudyProfilePreferences(
+        courseTerm: StudyCourseTerm.subject,
+        classTerm: StudyClassTerm.lesson,
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        appPreferencesProvider.overrideWith(
+          (ref) async =>
+              AppPreferences(personalizationJson: personalization.encode()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.classSession),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Add lesson'), findsOneWidget);
+    expect(_fieldLabel(tester, 'event-title-field'), 'Lesson title');
+    expect(find.text('Enter a lesson title.'), findsNothing);
+    final additionalDetailsSection = find.byKey(
+      const ValueKey('additional-details-section'),
+    );
+    await tester.scrollUntilVisible(
+      additionalDetailsSection,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(additionalDetailsSection);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('event-code-field')),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(_fieldLabel(tester, 'event-code-field'), 'Subject code · optional');
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(
+            key: const ValueKey('edit-lesson'),
+            kind: ScheduleKind.classSession,
+            existing: ScheduleItem(
+              id: 'synthetic-existing-lesson',
+              kind: ScheduleKind.classSession,
+              title: 'Synthetic lesson',
+              startDate: CivilDate(2026, 11, 30),
+              intervals: [
+                EventInterval.sameDay(startMinute: 540, endMinute: 600),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Edit lesson'), findsOneWidget);
+    expect(_fieldLabel(tester, 'event-title-field'), 'Lesson title');
+  });
+
+  testWidgets(
+    'new study entry uses profile course and matching active term only',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final today = CivilDate.fromDateTime(DateTime.now());
+      const termId = 'synthetic-profile-term';
+      await AcademicTermRepository(database).save(
+        AcademicTerm(
+          id: termId,
+          institution: 'Synthetic University',
+          name: 'Current term',
+          startDate: today.addDays(-20),
+          endDate: today.addDays(90),
+        ),
+      );
+      final personalization = PlannerPersonalizationPreferences(
+        study: StudyProfilePreferences(
+          institution: 'Synthetic University',
+          program: 'Synthetic program',
+          courses: const ['Chemistry'],
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+          appPreferencesProvider.overrideWith(
+            (ref) async =>
+                AppPreferences(personalizationJson: personalization.encode()),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: EventEditorPage(
+              kind: ScheduleKind.classSession,
+              initialDate: null,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const ValueKey('event-title-field')),
+            )
+            .controller
+            ?.text,
+        'Chemistry',
+      );
+      expect(
+        find.text('Synthetic University · Synthetic program'),
+        findsOneWidget,
+      );
+      final details = find.byKey(const ValueKey('additional-details-section'));
+      await tester.scrollUntilVisible(
+        details,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      final termField = tester.widget<DropdownButtonFormField<String?>>(
+        find.byKey(const ValueKey('academic-term-field')),
+      );
+      expect(termField.initialValue, termId);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: EventEditorPage(
+              key: ValueKey('explicit-profile-title'),
+              kind: ScheduleKind.classSession,
+              initialTitle: 'Explicit lesson title',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const ValueKey('event-title-field')),
+            )
+            .controller
+            ?.text,
+        'Explicit lesson title',
+      );
+
+      final existing = ScheduleItem(
+        id: 'synthetic-existing-profile-class',
+        kind: ScheduleKind.classSession,
+        title: 'Existing class title',
+        startDate: today,
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: EventEditorPage(
+              key: const ValueKey('existing-profile-class'),
+              kind: ScheduleKind.classSession,
+              existing: existing,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const ValueKey('event-title-field')),
+            )
+            .controller
+            ?.text,
+        'Existing class title',
+      );
+      expect(
+        find.text('Synthetic University · Synthetic program'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets('new work uses optional profile defaults without roster codes', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final personalization = PlannerPersonalizationPreferences(
+      work: WorkProfilePreferences(
+        workplace: 'Synthetic workplace',
+        occupation: 'Synthetic occupation',
+        jobTitle: 'Synthetic role',
+        usesRosterCodes: RosterCodeUsage.no,
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        appPreferencesProvider.overrideWith(
+          (ref) async =>
+              AppPreferences(personalizationJson: personalization.encode()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final workDetailsSection = find.byKey(
+      const ValueKey('work-details-section'),
+    );
+    await tester.scrollUntilVisible(
+      workDetailsSection,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(workDetailsSection);
+    await tester.pumpAndSettle();
+
+    final workplaceField = tester.widget<TextFormField>(
+      find.byKey(const ValueKey('work-employer-field')),
+    );
+    final roleField = tester.widget<TextFormField>(
+      find.byKey(const ValueKey('work-role-field')),
+    );
+    expect(workplaceField.controller?.text, 'Synthetic workplace');
+    expect(roleField.controller?.text, 'Synthetic role');
+    expect(
+      find.byKey(const ValueKey('work-code-legend-selector')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('work-code-field')), findsNothing);
+  });
+
   testWidgets('new event form does not open the keyboard automatically', (
     tester,
   ) async {
@@ -58,6 +349,131 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.testTextInput.isVisible, isFalse);
+    expect(find.text('Shift title'), findsOneWidget);
+    expect(find.byKey(const ValueKey('event-save-button')), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('event-save-button')),
+        matching: find.byType(ListView),
+      ),
+      findsNothing,
+      reason: 'The primary save action stays anchored outside the form scroll.',
+    );
+    await tester.tap(find.byKey(const ValueKey('event-save-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a shift title.'), findsOneWidget);
+  });
+
+  testWidgets('choosing call-out on an entry activates its 1.5x rule', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final category = find.byType(DropdownButtonFormField<WorkCategory>);
+    await tester.ensureVisible(category);
+    await tester.tap(category);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Call-out').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Call-out'), findsOneWidget);
+    expect(find.text('Add call-out'), findsOneWidget);
+    expect(find.text('Repeat weekly'), findsNothing);
+    expect(
+      find.text('This call-out entry is credited at time-and-a-half (1.5×).'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a day-off form identifies the entry being added', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(
+            kind: ScheduleKind.work,
+            initialWorkCategory: WorkCategory.dayOff,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Add day off'), findsOneWidget);
+    expect(find.text('Add shift'), findsNothing);
+  });
+
+  testWidgets('editing an event labels the primary action Save changes', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(
+            kind: ScheduleKind.work,
+            existing: ScheduleItem(
+              id: 'synthetic-edit-label',
+              kind: ScheduleKind.work,
+              title: 'Synthetic shift',
+              workCategory: WorkCategory.shift,
+              startDate: CivilDate(2026, 11, 25),
+              intervals: [
+                EventInterval.sameDay(startMinute: 600, endMinute: 660),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Save changes'), findsOneWidget);
+    expect(find.text('Save event'), findsNothing);
   });
 
   testWidgets('date buttons keep the full date available on a narrow phone', (
@@ -102,6 +518,41 @@ void main() {
     expect(startDate.overflow, isNull);
     expect(endDate.maxLines, 2);
     expect(endDate.overflow, isNull);
+  });
+
+  testWidgets('new work shift date picker allows future dates', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(
+            kind: ScheduleKind.work,
+            initialDate: CivilDate(2026, 11, 30),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start date'));
+    await tester.pumpAndSettle();
+
+    final datePicker = tester.widget<CalendarDatePicker>(
+      find.byType(CalendarDatePicker),
+    );
+    expect(datePicker.lastDate, DateTime(2100, 12, 31));
   });
 
   testWidgets('work editor explains where to manage saved roster references', (
@@ -179,6 +630,50 @@ void main() {
       find.ancestor(of: find.text('Starts'), matching: find.byType(Card)),
       findsNothing,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('new split interval starts after the existing interval', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final addSplit = find.text('Add split interval');
+    await tester.scrollUntilVisible(
+      addSplit,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(addSplit);
+    await tester.pumpAndSettle();
+
+    expect(find.text('9:00 AM'), findsOneWidget);
+    expect(find.text('5:00 PM'), findsOneWidget);
+    expect(find.text('6:00 PM'), findsOneWidget);
+    expect(find.text('10:00 PM'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -261,6 +756,8 @@ void main() {
       300,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.ensureVisible(timeZoneHeading);
+    await tester.pumpAndSettle();
     await tester.tap(timeZoneHeading);
     await tester.pumpAndSettle();
 
@@ -385,6 +882,45 @@ void main() {
     }
   });
 
+  testWidgets('work form orders time, reminder, and color by importance', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final starts = tester.getRect(find.text('Starts'));
+    final ends = tester.getRect(find.text('Ends'));
+    final reminder = tester.getRect(find.text('Reminder'));
+    final color = tester.getRect(find.text('Work color'));
+    expect(reminder.top, greaterThan(ends.bottom));
+    expect(color.top, greaterThan(reminder.bottom));
+    expect(starts.top, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('work form can select a saved supervisor profile', (
     tester,
   ) async {
@@ -432,11 +968,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final selector = find.byKey(const ValueKey('saved-supervisor-selector'));
-    await tester.scrollUntilVisible(
-      selector,
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
+    await tester.drag(find.byType(ListView).first, const Offset(0, -260));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(selector);
+    await tester.pumpAndSettle();
     await tester.tap(selector);
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Synthetic Acting Supervisor'));
@@ -456,6 +991,76 @@ void main() {
           ?.text,
       '+1 246 555 0100',
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('supervisor dropdown stays within a landscape form viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(854, 393);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    for (var index = 1; index <= 8; index++) {
+      await container
+          .read(supervisorRepositoryProvider)
+          .save(
+            SupervisorProfile(
+              id: 'synthetic-landscape-supervisor-$index',
+              name: 'Synthetic Supervisor $index',
+              type: SupervisorType.acting,
+            ),
+          );
+    }
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Additional details'),
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Additional details'));
+    await tester.pumpAndSettle();
+    final selector = find.byKey(const ValueKey('saved-supervisor-selector'));
+    await tester.scrollUntilVisible(
+      selector,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(selector), alignment: 0.4);
+    await tester.pumpAndSettle();
+
+    final dropdown = tester.widget<DropdownButton<String?>>(
+      find.descendant(
+        of: selector,
+        matching: find.byType(DropdownButton<String?>),
+      ),
+    );
+    expect(dropdown.menuMaxHeight, isNotNull);
+    expect(dropdown.menuMaxHeight, lessThanOrEqualTo(221));
+    expect(tester.getRect(selector).bottom, lessThanOrEqualTo(393));
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Synthetic Supervisor 1'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -536,7 +1141,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pumpAndSettle();
       await _saveEvent(tester);
-      expect(find.text('Enter a name.'), findsNothing);
+      expect(find.text('Enter a shift title.'), findsNothing);
       expect(find.text('Enter a time zone.'), findsNothing);
       expect(find.text('Choose at least one weekday.'), findsNothing);
       final saved =
@@ -554,6 +1159,10 @@ void main() {
   testWidgets('work form offers saved roster codes for direct selection', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
       overrides: [
@@ -573,6 +1182,7 @@ void main() {
             employer: 'Synthetic Air',
             code: 'R2',
             assignmentDetails: 'Synthetic evening operations',
+            flightIds: ['SYN-FLT-1'],
             timeWindows: [
               WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
               WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
@@ -613,6 +1223,9 @@ void main() {
       300,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.ensureVisible(selector);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -180));
+    await tester.pumpAndSettle();
     await tester.tap(selector);
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Synthetic Air · R2'));
@@ -630,8 +1243,35 @@ void main() {
           )
           .controller
           ?.text,
-      'Synthetic evening operations',
+      'Synthetic evening operations\nReferences: SYN-FLT-1',
     );
+    expect(find.text('Work details · optional'), findsOneWidget);
+    expect(
+      find.textContaining(RegExp('flight|airline|duty', caseSensitive: false)),
+      findsNothing,
+    );
+    final startsButton = find.byKey(const ValueKey('event-start-time-0'));
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 1400));
+    await tester.pumpAndSettle();
+    expect(startsButton, findsOneWidget);
+    await Scrollable.ensureVisible(
+      tester.element(startsButton),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(startsButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.keyboard_outlined));
+    await tester.pumpAndSettle();
+    final timeFields = find.descendant(
+      of: find.byType(TimePickerDialog),
+      matching: find.byType(TextField),
+    );
+    expect(timeFields, findsNWidgets(2));
+    await tester.enterText(timeFields.first, '7');
+    await tester.enterText(timeFields.last, '30');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
     await _saveEvent(tester);
 
     final savedItems = await container
@@ -648,11 +1288,269 @@ void main() {
     );
     final saved = savedItems.single;
     expect(saved.code, 'R2');
-    expect(saved.codeMeaning, 'Synthetic evening operations');
+    expect(
+      saved.codeMeaning,
+      'Synthetic evening operations\nReferences: SYN-FLT-1',
+    );
     expect(saved.intervals, [
-      EventInterval.sameDay(startMinute: 360, endMinute: 540),
+      EventInterval.sameDay(startMinute: 450, endMinute: 540),
       EventInterval.sameDay(startMinute: 720, endMinute: 960),
     ]);
+  });
+  testWidgets('saved seasonal code is chosen for the shift date', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final repository = container.read(workCodeLegendRepositoryProvider);
+    await repository.save(
+      const WorkCodeLegend(
+        id: 'seasonal-code-summer',
+        employer: 'Synthetic Air',
+        code: 'R3',
+        assignmentDetails: 'Synthetic summer operation',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 360, endMinute: 840)],
+        effectiveEndDate: CivilDate(2026, 11, 30),
+      ),
+    );
+    await repository.save(
+      const WorkCodeLegend(
+        id: 'seasonal-code-winter',
+        employer: 'Synthetic Air',
+        code: 'R3',
+        assignmentDetails: 'Synthetic winter operation',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 720, endMinute: 1200)],
+        effectiveStartDate: CivilDate(2026, 12, 1),
+      ),
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(
+            kind: ScheduleKind.work,
+            initialDate: CivilDate(2026, 12, 3),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Synthetic winter shift',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Work details'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Work details'));
+    await tester.pumpAndSettle();
+    final selector = find.byKey(const ValueKey('work-code-legend-selector'));
+    await tester.scrollUntilVisible(
+      selector,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Synthetic winter operation'), findsOneWidget);
+    expect(find.textContaining('Synthetic summer operation'), findsNothing);
+    await tester.tap(find.textContaining('Synthetic winter operation'));
+    await tester.pumpAndSettle();
+    await _saveEvent(tester);
+    final saved =
+        (await container.read(scheduleRepositoryProvider).getItems()).single;
+    expect(saved.code, 'R3');
+    expect(saved.codeMeaning, 'Synthetic winter operation');
+    expect(saved.intervals.single.startMinute, 720);
+  });
+  testWidgets('overlapping same-code variants require an explicit choice', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final repository = container.read(workCodeLegendRepositoryProvider);
+    await repository.save(
+      const WorkCodeLegend(
+        id: 'overlap-variant-one',
+        employer: 'Synthetic Air North',
+        code: 'R4',
+        assignmentDetails: 'Synthetic early variant',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 360, endMinute: 540)],
+        effectiveStartDate: CivilDate(2026, 11, 1),
+        effectiveEndDate: CivilDate(2026, 12, 1),
+      ),
+    );
+    await repository.save(
+      const WorkCodeLegend(
+        id: 'overlap-variant-two',
+        employer: 'Synthetic Air South',
+        code: 'R4',
+        assignmentDetails: 'Synthetic late variant',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 720, endMinute: 960)],
+        effectiveStartDate: CivilDate(2026, 11, 20),
+        effectiveEndDate: CivilDate(2026, 12, 15),
+      ),
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(
+            kind: ScheduleKind.work,
+            initialDate: CivilDate(2026, 11, 25),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Synthetic ambiguous shift',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Work details'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Work details'));
+    await tester.pumpAndSettle();
+    final selector = find.byKey(const ValueKey('work-code-legend-selector'));
+    final dropdown = tester.widget<DropdownButtonFormField<String?>>(selector);
+    expect(dropdown.initialValue, isNull);
+    await tester.scrollUntilVisible(
+      selector,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(selector);
+    await tester.pumpAndSettle();
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Synthetic early variant'), findsOneWidget);
+    expect(find.textContaining('Synthetic late variant'), findsOneWidget);
+    await tester.tap(find.textContaining('Synthetic late variant'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextFormField>(
+            find.byKey(const ValueKey('work-code-assignment-field')),
+          )
+          .controller
+          ?.text,
+      'Synthetic late variant',
+    );
+    await _saveEvent(tester);
+    final saved =
+        (await container.read(scheduleRepositoryProvider).getItems()).single;
+    expect(saved.code, 'R4');
+    expect(saved.intervals.single.startMinute, 720);
+    expect(saved.codeMeaning, 'Synthetic late variant');
+  });
+  testWidgets('work form allows manual code entry with no matching legend', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container
+        .read(workCodeLegendRepositoryProvider)
+        .save(
+          const WorkCodeLegend(
+            id: 'synthetic-unrelated-legend',
+            employer: 'Synthetic Air',
+            code: 'SAVED',
+            assignmentDetails: 'Synthetic saved definition',
+            startMinute: 360,
+            endMinute: 840,
+          ),
+        );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Synthetic manual-code shift',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Work details'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Work details'));
+    await tester.pumpAndSettle();
+    final manualToggle = find.byKey(
+      const ValueKey('manual-roster-code-toggle'),
+    );
+    await tester.scrollUntilVisible(
+      manualToggle,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(manualToggle);
+    await tester.pumpAndSettle();
+    final codeField = find.byKey(const ValueKey('work-code-field'));
+    await tester.scrollUntilVisible(
+      codeField,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(codeField, 'CUSTOM');
+    await _saveEvent(tester);
+    final saved =
+        (await container.read(scheduleRepositoryProvider).getItems()).single;
+    expect(saved.code, 'CUSTOM');
   });
 
   testWidgets('editing split overnight work preserves end-day offsets', (
@@ -703,7 +1601,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
-      find.text('Save event'),
+      _saveButton(tester),
       400,
       scrollable: find.byType(Scrollable).first,
     );
@@ -712,6 +1610,62 @@ void main() {
     final saved = (await repository.getItems()).single;
     expect(saved.intervals, item.intervals);
     expect(saved.intervals.last.endDayOffset, 1);
+  });
+
+  testWidgets('editing a completed shift preserves its completion record', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final repository = ScheduleRepository(database);
+    const actual = EventInterval(
+      startDayOffset: 0,
+      startMinute: 720,
+      endDayOffset: 0,
+      endMinute: 1020,
+    );
+    final item = ScheduleItem(
+      id: 'synthetic-completed-shift',
+      kind: ScheduleKind.work,
+      title: 'Completed shift',
+      startDate: CivilDate(2026, 11, 18),
+      timeZoneId: 'America/Barbados',
+      intervals: const [
+        EventInterval(
+          startDayOffset: 0,
+          startMinute: 720,
+          endDayOffset: 0,
+          endMinute: 960,
+        ),
+      ],
+      actualIntervals: const [actual],
+      isCompleted: true,
+    );
+    await repository.save(item);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work, existing: item),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _saveEvent(tester);
+
+    final saved = (await repository.getItems()).single;
+    expect(saved.isCompleted, isTrue);
+    expect(saved.actualIntervals, const [actual]);
   });
 
   testWidgets('study color can be changed from the class add form', (
@@ -791,6 +1745,8 @@ void main() {
     await tester.pumpAndSettle();
 
     final timeHeading = find.text('Time');
+    final startsLabel = find.text('Starts');
+    final endsLabel = find.text('Ends');
     final daylightSavingLabel = find.text('If the clock time repeats');
     await tester.ensureVisible(daylightSavingLabel);
     await tester.pumpAndSettle();
@@ -798,6 +1754,15 @@ void main() {
     expect(
       tester.getTopLeft(daylightSavingLabel).dy,
       greaterThan(tester.getBottomRight(timeHeading).dy),
+    );
+    await tester.ensureVisible(startsLabel);
+    await tester.pumpAndSettle();
+    final startsRect = tester.getRect(startsLabel);
+    final endsRect = tester.getRect(endsLabel);
+    expect(
+      endsRect.top,
+      greaterThanOrEqualTo(startsRect.bottom),
+      reason: 'Large text should stack start and end time controls.',
     );
     expect(tester.takeException(), isNull);
   });
@@ -941,16 +1906,69 @@ void main() {
     await tester.pumpAndSettle();
     tester.testTextInput.hide();
     await tester.scrollUntilVisible(
-      find.text('Save event'),
+      _saveButton(tester),
       400,
       scrollable: find.byType(Scrollable).first,
     );
-    await tester.ensureVisible(find.text('Save event'));
+    await tester.ensureVisible(_saveButton(tester));
     await _saveEvent(tester);
 
     final saved =
         (await container.read(scheduleRepositoryProvider).getItems()).single;
     expect(saved.reminderMinutesBefore, 15);
+  });
+
+  testWidgets('denied reminder permission does not discard a saved event', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final reminders = _DeniedReminderService();
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        localReminderServiceProvider.overrideWithValue(reminders),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, 'QA shift');
+    await tester.scrollUntilVisible(
+      find.text('Reminder'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byType(DropdownButtonFormField<int?>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15 minutes before').last);
+    await tester.pumpAndSettle();
+    tester.testTextInput.hide();
+    await tester.scrollUntilVisible(
+      _saveButton(tester),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(_saveButton(tester));
+    await _saveEvent(tester);
+
+    final saved =
+        (await container.read(scheduleRepositoryProvider).getItems()).single;
+    expect(saved.title, 'QA shift');
+    expect(saved.reminderMinutesBefore, 15);
+    expect(reminders.permissionRequests, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('legacy event needs explicit time-zone review before saving', (
@@ -997,7 +2015,7 @@ void main() {
     );
     expect(timeZoneField.controller!.text, isEmpty);
 
-    await tester.ensureVisible(find.text('Save event'));
+    await tester.ensureVisible(_saveButton(tester));
     await _saveEvent(tester);
     expect(find.text('Enter a time zone.'), findsOneWidget);
     expect((await repository.getItems()).single.timeZoneId, isNull);
@@ -1006,7 +2024,7 @@ void main() {
     await tester.ensureVisible(confirmZone);
     await tester.tap(confirmZone);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Save event'));
+    await tester.ensureVisible(_saveButton(tester));
     await _saveEvent(tester);
 
     expect((await repository.getItems()).single.timeZoneId, 'America/Barbados');
@@ -1050,7 +2068,7 @@ void main() {
     await tester.pumpAndSettle();
     final meaningField = find.widgetWithText(
       TextFormField,
-      'Code assignment details · optional',
+      'Work details · optional',
     );
     await tester.scrollUntilVisible(
       meaningField,
@@ -1113,7 +2131,9 @@ void main() {
     expect(saved.single.contactPhone, '+1 246 555 0101');
   });
 
-  testWidgets('work form can save a timed overtime entry', (tester) async {
+  testWidgets('new work form does not offer a standalone overtime entry', (
+    tester,
+  ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
       overrides: [
@@ -1142,14 +2162,212 @@ void main() {
     await tester.ensureVisible(categoryField);
     await tester.tap(categoryField);
     await tester.pumpAndSettle();
+    expect(find.text('Overtime'), findsNothing);
+  });
+
+  testWidgets('call-out saves separately from an existing day off', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final repository = ScheduleRepository(database);
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final dayOff = ScheduleItem(
+      id: 'synthetic-existing-day-off',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.dayOff,
+      title: 'Scheduled day off',
+      startDate: today,
+      intervals: const [],
+    );
+    await repository.save(dayOff);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Extra cover',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    final categoryField = find.byType(DropdownButtonFormField<WorkCategory>);
+    await tester.ensureVisible(categoryField);
+    await tester.tap(categoryField);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Call-out').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Add call-out'), findsOneWidget);
+    expect(
+      find.text('This call-out entry is credited at time-and-a-half (1.5×).'),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byType(EventEditorPage), findsOneWidget);
+    expect(find.text('Work type'), findsOneWidget);
+    expect(find.text('Roster entry'), findsNothing);
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1000));
+    await tester.pumpAndSettle();
+    expect(_fieldLabel(tester, 'event-title-field'), 'Shift title');
+    await tester.enterText(find.byKey(const ValueKey('event-title-field')), '');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await _saveEvent(tester);
+    expect(find.text('Enter a shift title.'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Extra cover',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await _saveEvent(tester);
+
+    final saved = await repository.getItems();
+    expect(saved, hasLength(2));
+    expect(
+      saved.firstWhere((item) => item.id == dayOff.id).title,
+      dayOff.title,
+    );
+    final callOut = saved.singleWhere(
+      (item) => item.workCategory == WorkCategory.callOut,
+    );
+    expect(callOut.title, 'Extra cover');
+    expect(callOut.hasNoTime, isFalse);
+    expect(callOut.intervals, hasLength(1));
+  });
+
+  testWidgets('converting all-day work entries to timed types stays editable', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final repository = ScheduleRepository(database);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final cases = <(WorkCategory, WorkCategory, String)>[
+      (WorkCategory.dayOff, WorkCategory.shift, 'Shift'),
+      (WorkCategory.restDay, WorkCategory.training, 'Training'),
+      (WorkCategory.leave, WorkCategory.callOut, 'Call-out'),
+    ];
+
+    for (final (sourceCategory, targetCategory, targetLabel) in cases) {
+      final item = ScheduleItem(
+        id: 'synthetic-empty-$sourceCategory-to-$targetCategory',
+        kind: ScheduleKind.work,
+        workCategory: sourceCategory,
+        title: 'Synthetic all-day work entry',
+        startDate: CivilDate.fromDateTime(DateTime.now()),
+        timeZoneId: 'America/Barbados',
+        intervals: const [],
+      );
+      await repository.save(item);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: EventEditorPage(
+              key: ValueKey(item.id),
+              kind: ScheduleKind.work,
+              existing: item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final categoryField = find.byType(DropdownButtonFormField<WorkCategory>);
+      await tester.ensureVisible(categoryField);
+      await tester.tap(categoryField);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(targetLabel).last);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('event-start-time-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('event-end-time-0')), findsOneWidget);
+    }
+  });
+
+  testWidgets('legacy overtime entry remains editable without conversion', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final repository = ScheduleRepository(database);
+    final legacyOvertime = ScheduleItem(
+      id: 'legacy-standalone-overtime',
+      kind: ScheduleKind.work,
+      title: 'Legacy overtime cover',
+      startDate: CivilDate(2026, 11, 12),
+      timeZoneId: 'America/Barbados',
+      intervals: [EventInterval.sameDay(startMinute: 1080, endMinute: 1200)],
+      workCategory: WorkCategory.overtime,
+    );
+    await repository.save(legacyOvertime);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: EventEditorPage(
+            kind: ScheduleKind.work,
+            existing: legacyOvertime,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final categoryField = find.byType(DropdownButtonFormField<WorkCategory>);
+    expect(find.text('Overtime'), findsOneWidget);
+    await tester.ensureVisible(categoryField);
+    await tester.tap(categoryField);
+    await tester.pumpAndSettle();
+    expect(find.text('Overtime'), findsWidgets);
     await tester.tap(find.text('Overtime').last);
     await tester.pumpAndSettle();
     await _saveEvent(tester);
 
-    final saved =
-        (await container.read(scheduleRepositoryProvider).getItems()).single;
+    final saved = (await repository.getItems()).single;
+    expect(saved.id, legacyOvertime.id);
     expect(saved.workCategory, WorkCategory.overtime);
-    expect(saved.intervals.single.isValid, isTrue);
+    expect(saved.intervals, legacyOvertime.intervals);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('work editor saves an all-day rest day without fake hours', (
@@ -1227,6 +2445,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Assignment · due this day'), findsOneWidget);
+    expect(find.text('Due date'), findsOneWidget);
+    expect(find.text('Start date'), findsNothing);
     expect(find.text('Starts'), findsNothing);
     tester.testTextInput.hide();
     await tester.drag(find.byType(ListView), const Offset(0, -1600));
@@ -1398,6 +2618,8 @@ void main() {
     }
     expect(find.text('Repeat weekly'), findsOneWidget);
     await tester.ensureVisible(find.text('Repeat weekly'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -120));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(SwitchListTile).first);
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
@@ -1411,10 +2633,7 @@ void main() {
     final tuesday = find.byType(FilterChip).at(1);
     await tester.tap(tuesday);
     final endDate = find.text('End date · optional');
-    await Scrollable.ensureVisible(
-      tester.element(endDate),
-      alignment: 0.5,
-    );
+    await Scrollable.ensureVisible(tester.element(endDate), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(endDate);
     await tester.pumpAndSettle();
@@ -1481,6 +2700,8 @@ void main() {
       400,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.drag(find.byType(ListView).first, const Offset(0, -120));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Repeat weekly'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -180));
@@ -1527,8 +2748,18 @@ String _dateButtonValue(WidgetTester tester, String label) {
   return texts[texts.indexOf(label) + 1]!;
 }
 
+String? _fieldLabel(WidgetTester tester, String key) {
+  final decorator = tester.widget<InputDecorator>(
+    find.descendant(
+      of: find.byKey(ValueKey(key)),
+      matching: find.byType(InputDecorator),
+    ),
+  );
+  return decorator.decoration.labelText;
+}
+
 Future<void> _saveEvent(WidgetTester tester) async {
-  final button = find.text('Save event');
+  final button = _saveButton(tester);
   final scrollable = find.byType(Scrollable).first;
   await tester.scrollUntilVisible(button, 400, scrollable: scrollable);
   // Give the bottom form action enough inset from the test viewport edge.
@@ -1536,4 +2767,11 @@ Future<void> _saveEvent(WidgetTester tester) async {
   await tester.pumpAndSettle();
   await tester.tap(button, warnIfMissed: false);
   await tester.pumpAndSettle();
+}
+
+Finder _saveButton(WidgetTester tester) {
+  final saveChanges = find.text('Save changes');
+  return saveChanges.evaluate().isNotEmpty
+      ? saveChanges
+      : find.text('Save event');
 }

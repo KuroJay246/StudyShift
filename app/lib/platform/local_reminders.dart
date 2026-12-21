@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,8 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../domain/schedule.dart';
 import '../domain/schedule_engine.dart';
+import '../domain/work_details_text.dart';
+import 'notification_settings_bridge.dart';
 
 const reminderOffsets = <int?>[null, 0, 5, 15, 30, 60, 1440];
 
@@ -153,14 +156,23 @@ class ReminderDestination {
 }
 
 class LocalReminderService {
-  LocalReminderService({FlutterLocalNotificationsPlugin? plugin})
-    : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+  LocalReminderService({
+    FlutterLocalNotificationsPlugin? plugin,
+    this.settingsBridge = const NotificationSettingsBridge(),
+    this.hideSensitiveContent = false,
+    this.use24HourTime,
+    this.defaultEmployerName,
+  }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
   static const _payloadPrefix = ReminderDestination.payloadPrefix;
   static const _channelId = 'schedule_reminders';
   static const _channelName = 'Schedule reminders';
 
   final FlutterLocalNotificationsPlugin _plugin;
+  final NotificationSettingsBridge settingsBridge;
+  bool hideSensitiveContent;
+  bool? use24HourTime;
+  String? defaultEmployerName;
   final StreamController<ReminderDestination> _destinations =
       StreamController<ReminderDestination>.broadcast();
   Future<void>? _initialized;
@@ -219,10 +231,7 @@ class LocalReminderService {
         exactTimingAllowed: false,
       );
     }
-    final notificationsAllowed =
-        await android.requestNotificationsPermission() ??
-        await android.areNotificationsEnabled() ??
-        false;
+    final notificationsAllowed = await _requestNotificationAccess(android);
     if (!notificationsAllowed) {
       return const ReminderPermissionResult(
         notificationsAllowed: false,
@@ -243,9 +252,23 @@ class LocalReminderService {
           AndroidFlutterLocalNotificationsPlugin
         >();
     if (android == null) return false;
-    return await android.requestNotificationsPermission() ??
+    return _requestNotificationAccess(android);
+  }
+
+  Future<bool> _requestNotificationAccess(
+    AndroidFlutterLocalNotificationsPlugin android,
+  ) async {
+    final allowed =
+        await android.requestNotificationsPermission() ??
         await android.areNotificationsEnabled() ??
         false;
+    // Keep the troubleshooting screen's request history accurate regardless
+    // of whether access was requested from Settings, Smart Import or an editor.
+    // This history is diagnostic only and must never make reminder setup fail.
+    try {
+      await settingsBridge.recordNotificationPermissionRequest();
+    } on Object catch (_) {}
+    return allowed;
   }
 
   /// Reads Android reminder capabilities without displaying any permission UI.
@@ -272,10 +295,7 @@ class LocalReminderService {
       (_) => _reconcileItems(items, now: now),
       onError: (_, _) => _reconcileItems(items, now: now),
     );
-    _reconcileQueue = operation.then<void>(
-      (_) {},
-      onError: (_, _) {},
-    );
+    _reconcileQueue = operation.then<void>((_) {}, onError: (_, _) {});
     return operation;
   }
 
@@ -333,7 +353,7 @@ class LocalReminderService {
       }
       expectedIds[id] = reminder.key;
       final old = requestsByPayload[payload];
-      final title = reminder.item.title;
+      final title = _title(reminder.item);
       final body = _body(reminder);
       if (old != null && old.title == title && old.body == body) continue;
       if (old != null) await _plugin.cancel(id: old.id);
@@ -371,7 +391,7 @@ class LocalReminderService {
     final item = matches.first;
     if (item.reminderMinutesBefore == null ||
         item.hasNoTime ||
-        notification.title != item.title) {
+        notification.title != _title(item)) {
       return false;
     }
     final dateParts = parts[1].split('-');
@@ -392,7 +412,18 @@ class LocalReminderService {
     final currentKey =
         '${item.id}|$date|${start.toUtc().millisecondsSinceEpoch}|${item.reminderMinutesBefore}';
     return key == currentKey &&
-        notification.body == _bodyForOffset(item.reminderMinutesBefore!);
+        notification.body == _bodyForOffset(item.reminderMinutesBefore!, start);
+  }
+
+  String _title(ScheduleItem item) {
+    if (hideSensitiveContent) return 'StudyShift reminder';
+    if (item.kind != ScheduleKind.work) return item.title;
+    return displayWorkShiftTitle(
+      title: item.title,
+      code: item.code,
+      employer: item.employerName ?? defaultEmployerName,
+      codeMeaning: item.codeMeaning,
+    );
   }
 
   Future<bool> _exactAllowed(
@@ -455,14 +486,25 @@ class LocalReminderService {
   }
 
   String _body(PlannedReminder reminder) {
-    return _bodyForOffset(reminder.item.reminderMinutesBefore!);
+    if (hideSensitiveContent) return 'A scheduled item is coming up.';
+    return _bodyForOffset(
+      reminder.item.reminderMinutesBefore!,
+      reminder.eventStart,
+    );
   }
 
-  String _bodyForOffset(int offset) {
-    if (offset == 0) return 'Starting now';
-    if (offset == 60) return 'Starts in 1 hour';
-    if (offset == 1440) return 'Starts in 1 day';
-    return 'Starts in $offset minutes';
+  String _bodyForOffset(int offset, DateTime eventStart) {
+    if (hideSensitiveContent) return 'A scheduled item is coming up.';
+    final minute = eventStart.minute.toString().padLeft(2, '0');
+    final twentyFourHour =
+        use24HourTime ?? ui.PlatformDispatcher.instance.alwaysUse24HourFormat;
+    final startTime = twentyFourHour
+        ? '${eventStart.hour.toString().padLeft(2, '0')}:$minute'
+        : '${eventStart.hour % 12 == 0 ? 12 : eventStart.hour % 12}:$minute ${eventStart.hour < 12 ? 'AM' : 'PM'}';
+    if (offset == 0) return 'Starts now · $startTime';
+    if (offset == 60) return 'Starts at $startTime · in 1 hour';
+    if (offset == 1440) return 'Starts tomorrow at $startTime';
+    return 'Starts at $startTime · in $offset minutes';
   }
 
   int _notificationId(String value) {

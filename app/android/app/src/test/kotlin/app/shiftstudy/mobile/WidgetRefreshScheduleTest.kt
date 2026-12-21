@@ -7,8 +7,29 @@ import org.junit.Test
 
 class WidgetRefreshScheduleTest {
     @Test
+    fun countdownRefreshRequirementTracksWidgetLayoutChanges() {
+        assertEquals(false, hasCountdownWidget(emptyList()))
+        assertEquals(false, hasCountdownWidget(listOf(
+            ScheduleWidgetConfigureActivity.TYPE_TODAY,
+            ScheduleWidgetConfigureActivity.TYPE_WEEK,
+        )))
+        assertEquals(true, hasCountdownWidget(listOf(
+            ScheduleWidgetConfigureActivity.TYPE_TODAY,
+            ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT,
+        )))
+    }
+
+    @Test
     fun requestsWidgetRefreshAfterTheAppPackageIsReplaced() {
-        assertEquals(true, shouldRefreshWidgetProvider(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_MY_PACKAGE_REPLACED))
+    }
+
+    @Test
+    fun refreshesAllWidgetsOnceForSystemTimeAndConfigurationChanges() {
+        assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_DATE_CHANGED))
+        assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_TIME_CHANGED))
+        assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_TIMEZONE_CHANGED))
+        assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_CONFIGURATION_CHANGED))
     }
 
     @Test

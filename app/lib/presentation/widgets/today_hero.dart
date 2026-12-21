@@ -36,7 +36,7 @@ class TodayHero extends StatefulWidget {
   final ValueChanged<int>? onWeatherSwipe;
   final bool compact;
 
-  static bool isNightForHour(int hour) => hour >= 21 || hour < 6;
+  static bool isNightForHour(int hour) => hour >= 19 || hour < 6;
 
   static List<Color> sunColorsForHour(int hour) => hour >= 17 && hour < 18
       ? const [Color(0xFFFFF1D0), Color(0xFFFFBE61), Color(0xFFF27A52)]
@@ -64,7 +64,9 @@ class TodayHero extends StatefulWidget {
   static Color moonOutlineColorForAppearance({required bool isDark}) =>
       isDark ? const Color(0xFF9AA8BF) : const Color(0xFF786038);
 
-  static bool showsHorizonForTheme({required bool isDark}) => !isDark;
+  /// Keep the greeting and date on calm space; the horizon ribbons crossed
+  /// the date controls on compact Galaxy-sized layouts.
+  static bool showsHorizonForTheme({required bool isDark}) => false;
 
   /// The live weather summary supplies its own condition icon. Keep the
   /// illustrated horizon off in that layout so it cannot visually collide

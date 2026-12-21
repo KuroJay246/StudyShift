@@ -35,11 +35,22 @@ class NavigationPageTrack extends StatelessWidget {
                 ),
               ),
             ),
-            builder: (context, child) => Transform.translate(
-              key: Key('navigation-page-transform-$index'),
-              offset: Offset((index - pagePosition.value) * pageWidth, 0),
-              child: child,
-            ),
+            builder: (context, child) {
+              final pageCount = pages.length;
+              final virtualIndex = pageCount == 0
+                  ? index.toDouble()
+                  : index +
+                        ((pagePosition.value - index) / pageCount).round() *
+                            pageCount;
+              return Transform.translate(
+                key: Key('navigation-page-transform-$index'),
+                offset: Offset(
+                  (virtualIndex - pagePosition.value) * pageWidth,
+                  0,
+                ),
+                child: child,
+              );
+            },
           ),
         ),
     ],

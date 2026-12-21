@@ -4,6 +4,12 @@ import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/presentation/schedule_format.dart';
 
 void main() {
+  test('overtime hour labels match the configured rate', () {
+    expect(overtimeRateHoursLabel(1.5), 'Time-and-a-half hours');
+    expect(overtimeRateHoursLabel(2), 'Premium hours (2×)');
+    expect(overtimeRateHoursLabel(1), 'Hours above threshold (1×)');
+  });
+
   group('deadline countdown labels', () {
     const today = CivilDate(2026, 11, 13);
 

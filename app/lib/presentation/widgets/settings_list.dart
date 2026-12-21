@@ -1,0 +1,170 @@
+import 'package:flutter/material.dart';
+
+import '../design/studyshift_spacing.dart';
+
+/// A page-surface settings list with shared spacing, alignment and dividers.
+/// Cards are reserved for summaries, warnings and previews.
+class SettingsList extends StatelessWidget {
+  const SettingsList({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).scaffoldBackgroundColor,
+    child: ListView(
+      padding: const EdgeInsets.fromLTRB(
+        StudyShiftSpacing.pageMargin,
+        StudyShiftSpacing.x2,
+        StudyShiftSpacing.pageMargin,
+        StudyShiftSpacing.x8,
+      ),
+      children: children,
+    ),
+  );
+}
+
+class SettingsSection extends StatelessWidget {
+  const SettingsSection({
+    super.key,
+    required this.title,
+    required this.children,
+  });
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: StudyShiftSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(
+              left: StudyShiftSpacing.x1,
+              top: StudyShiftSpacing.x2,
+              bottom: StudyShiftSpacing.x1,
+            ),
+            child: Text(
+              title,
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          for (var index = 0; index < children.length; index++) ...[
+            if (index > 0)
+              Divider(
+                height: 1,
+                indent: 56,
+                color: theme.colorScheme.outlineVariant,
+              ),
+            children[index],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class SettingsNavigationRow extends StatelessWidget {
+  const SettingsNavigationRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ListTile(
+      minTileHeight: 56,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: StudyShiftSpacing.x1,
+      ),
+      leading: Icon(icon, size: 24, color: colors.primary),
+      title: Text(title),
+      subtitle: subtitle == null ? null : Text(subtitle!),
+      trailing: Icon(
+        Icons.chevron_right_rounded,
+        color: colors.onSurfaceVariant,
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+class SettingsValueRow extends StatelessWidget {
+  const SettingsValueRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ListTile(
+      minTileHeight: 64,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: StudyShiftSpacing.x1,
+      ),
+      leading: Icon(icon, size: 24, color: colors.primary),
+      title: Text(title),
+      subtitle: Text(value),
+      trailing: Icon(
+        Icons.chevron_right_rounded,
+        color: colors.onSurfaceVariant,
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+class SettingsActionRow extends StatelessWidget {
+  const SettingsActionRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ListTile(
+      minTileHeight: 56,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: StudyShiftSpacing.x1,
+      ),
+      leading: Icon(icon, size: 24, color: colors.primary),
+      title: Text(title),
+      subtitle: subtitle == null ? null : Text(subtitle!),
+      onTap: onTap,
+    );
+  }
+}

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 
 import '../../application/dependencies.dart';
 import '../../data/csv_schedule_import.dart';
@@ -12,16 +14,20 @@ import '../../data/ocr_schedule_import.dart';
 import '../../data/roster_grid_import.dart';
 import '../../data/roster_grid_selection_resolver.dart';
 import '../../data/roster_legend_import.dart';
+import '../../data/roster_supervisor_import.dart';
 import '../../data/xlsx_schedule_import.dart';
 import '../../data/schedule_import_models.dart';
 import '../../data/schedule_import_history_repository.dart';
+import '../../data/schedule_import_draft_store.dart';
 import '../../domain/civil_time_resolver.dart';
 import '../../domain/schedule.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/supervisor_roster_parser.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../../domain/work_code_legend.dart';
+import '../../domain/work_details_text.dart';
 import '../../platform/schedule_import_file_bridge.dart';
+import '../../platform/local_pdf_text_extractor.dart';
 import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
 import 'schedule_import_history_page.dart';
@@ -31,6 +37,7 @@ enum _ImportCategory {
   personal,
   shift,
   overtime,
+  callOut,
   training,
   classSession,
   examination,
@@ -40,29 +47,353 @@ enum _ImportCategory {
   dayOff,
 }
 
-String _rosterEventTitle(WorkCodeLegend legend) {
-  var title = legend.assignmentDetails;
-  for (final flightId in legend.flightIds) {
-    title = title.replaceAll(
-      RegExp(RegExp.escape(flightId), caseSensitive: false),
-      ' ',
-    );
-  }
-  title = title.replaceAll(
-    RegExp(r'\b[A-Z]{1,3}\s*\d{2,5}(?:/\d{1,4})?\b', caseSensitive: false),
-    ' ',
+const _createNewSupervisorChoice = '__create_new_supervisor__';
+
+class _RosterSupervisorCandidate {
+  const _RosterSupervisorCandidate({
+    required this.key,
+    required this.name,
+    required this.rowIndex,
+    required this.duplicateName,
+  });
+
+  final String key;
+  final String name;
+  final int rowIndex;
+  final bool duplicateName;
+}
+
+class _RosterCellReview {
+  const _RosterCellReview({
+    required this.date,
+    required this.rawCode,
+    this.columnIndex,
+    this.candidateIndex,
+    this.rowIndex,
+    this.correctedCode,
+    this.excluded = false,
+    this.visualReviewRequired = false,
+    this.visualReviewConfirmed = false,
+    this.alternatives = const [],
+  });
+
+  final DateTime? date;
+  final String rawCode;
+  final int? columnIndex;
+  final int? candidateIndex;
+  final int? rowIndex;
+  final String? correctedCode;
+  final bool excluded;
+  final bool visualReviewRequired;
+  final bool visualReviewConfirmed;
+  final List<RosterReadingAlternative> alternatives;
+
+  bool get isResolved => canResolveRosterCellReview(
+    correctedCode: correctedCode,
+    excluded: excluded,
+    requiresVisualReview: visualReviewRequired,
+    visualReviewConfirmed: visualReviewConfirmed,
   );
-  if (legend.code.trim().isNotEmpty) {
-    title = title.replaceAll(
-      RegExp(
-        '\\b${RegExp.escape(legend.code.trim())}\\b',
-        caseSensitive: false,
-      ),
-      ' ',
+
+  _RosterCellReview copyWith({
+    String? correctedCode,
+    bool? excluded,
+    bool? visualReviewConfirmed,
+  }) => _RosterCellReview(
+    date: date,
+    rawCode: rawCode,
+    columnIndex: columnIndex,
+    candidateIndex: candidateIndex,
+    rowIndex: rowIndex,
+    correctedCode: correctedCode ?? this.correctedCode,
+    excluded: excluded ?? this.excluded,
+    visualReviewRequired: visualReviewRequired,
+    visualReviewConfirmed: visualReviewConfirmed ?? this.visualReviewConfirmed,
+    alternatives: alternatives,
+  );
+
+  Map<String, Object?> toJson() => {
+    'date': date?.toIso8601String(),
+    'rawCode': rawCode,
+    'columnIndex': columnIndex,
+    'candidateIndex': candidateIndex,
+    'rowIndex': rowIndex,
+    'correctedCode': correctedCode,
+    'excluded': excluded,
+    'visualReviewRequired': visualReviewRequired,
+    'visualReviewConfirmed': visualReviewConfirmed,
+    'alternatives': alternatives
+        .map((alternative) => alternative.toJson())
+        .toList(),
+  };
+
+  static _RosterCellReview? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final dateValue = value['date'];
+    return _RosterCellReview(
+      date: dateValue is String ? DateTime.tryParse(dateValue) : null,
+      rawCode: value['rawCode'] is String ? value['rawCode'] as String : '',
+      columnIndex: value['columnIndex'] is int
+          ? value['columnIndex'] as int
+          : null,
+      candidateIndex: value['candidateIndex'] is int
+          ? value['candidateIndex'] as int
+          : null,
+      rowIndex: value['rowIndex'] is int ? value['rowIndex'] as int : null,
+      correctedCode: value['correctedCode'] is String
+          ? value['correctedCode'] as String
+          : null,
+      excluded: value['excluded'] == true,
+      visualReviewRequired: value['visualReviewRequired'] == true,
+      visualReviewConfirmed: value['visualReviewConfirmed'] == true,
+      alternatives: value['alternatives'] is List
+          ? [
+              for (final alternative in value['alternatives'] as List)
+                ?RosterReadingAlternative.fromJson(alternative),
+            ]
+          : const [],
     );
   }
-  title = title.replaceAll(RegExp(r'[\s,;|/·–—-]+'), ' ').trim();
-  return title.isEmpty ? 'Work shift' : title;
+}
+
+class _RosterCellCorrectionDialog extends StatefulWidget {
+  const _RosterCellCorrectionDialog({
+    required this.dateLabel,
+    required this.review,
+  });
+
+  final String dateLabel;
+  final _RosterCellReview review;
+
+  @override
+  State<_RosterCellCorrectionDialog> createState() =>
+      _RosterCellCorrectionDialogState();
+}
+
+class _RosterCellVisualConfirmationDialog extends StatelessWidget {
+  const _RosterCellVisualConfirmationDialog({
+    required this.review,
+    required this.dateLabel,
+  });
+
+  final _RosterCellReview review;
+  final String dateLabel;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Check this cell colour'),
+    content: Text(
+      '$dateLabel: no confirmed legend entry explains this fill. The recognized code is '
+      '“${review.correctedCode ?? review.rawCode}”. If you checked the roster '
+      'legend and confirmed the colour does not change this shift, keep the '
+      'code. Otherwise correct the code or exclude this cell.',
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(false),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        key: const ValueKey('confirm-roster-cell-visual-meaning'),
+        onPressed: () => Navigator.of(context).pop(true),
+        child: const Text('Keep this code'),
+      ),
+    ],
+  );
+}
+
+class _RosterCellCorrectionDialogState
+    extends State<_RosterCellCorrectionDialog> {
+  late final TextEditingController _codeController = TextEditingController(
+    text: widget.review.rawCode.trim(),
+  );
+
+  String get _enteredCode => _codeController.text;
+
+  @override
+  void dispose() {
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final review = widget.review;
+    return AlertDialog(
+      title: Text('Correct ${widget.dateLabel}'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              review.rawCode.trim().isEmpty
+                  ? 'No shift code was detected. Enter it only if you can verify it.'
+                  : review.alternatives.length > 1
+                  ? 'The scan found more than one reading. Choose one below or enter a correction.'
+                  : review.alternatives.length == 1
+                  ? 'The scan found “${review.rawCode}”. Confirm it or choose the suggested reading below.'
+                  : 'The scan found “${review.rawCode}”. Confirm it or enter one shift code you can verify.',
+            ),
+            if (review.alternatives.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              const Text('Possible readings'),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final alternative in review.alternatives)
+                    ChoiceChip(
+                      key: ValueKey(
+                        'roster-reading-${alternative.text.toUpperCase()}',
+                      ),
+                      label: Text(alternative.text),
+                      selected:
+                          _enteredCode.trim().toUpperCase() ==
+                          alternative.text.trim().toUpperCase(),
+                      onSelected: (selected) {
+                        if (!selected) return;
+                        _codeController.value = TextEditingValue(
+                          text: alternative.text,
+                          selection: TextSelection.collapsed(
+                            offset: alternative.text.length,
+                          ),
+                        );
+                        setState(() {});
+                      },
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextFormField(
+              key: const ValueKey('roster-cell-correction-code'),
+              controller: _codeController,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(
+                labelText: 'Shift code',
+                hintText: 'Enter one saved or detected code',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('confirm-roster-cell-correction'),
+          onPressed: () => Navigator.of(context).pop(_enteredCode),
+          child: const Text('Check code'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RosterNameCorrectionDialog extends StatefulWidget {
+  const _RosterNameCorrectionDialog({
+    required this.initialName,
+    required this.alternatives,
+  });
+
+  final String initialName;
+  final List<String> alternatives;
+
+  @override
+  State<_RosterNameCorrectionDialog> createState() =>
+      _RosterNameCorrectionDialogState();
+}
+
+class _RosterNameCorrectionDialogState
+    extends State<_RosterNameCorrectionDialog> {
+  late final TextEditingController _nameController = TextEditingController(
+    text: widget.initialName,
+  );
+
+  String get _enteredName => _nameController.text;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Correct roster name'),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.alternatives.isNotEmpty) ...[
+            const Text('Possible readings'),
+            const SizedBox(height: StudyShiftSpacing.x1),
+            Wrap(
+              spacing: StudyShiftSpacing.x1,
+              runSpacing: StudyShiftSpacing.x1,
+              children: [
+                for (var index = 0; index < widget.alternatives.length; index++)
+                  ActionChip(
+                    key: ValueKey('roster-name-alternative-$index'),
+                    label: Text(widget.alternatives[index]),
+                    onPressed: () {
+                      final value = widget.alternatives[index];
+                      _nameController.value = TextEditingValue(
+                        text: value,
+                        selection: TextSelection.collapsed(
+                          offset: value.length,
+                        ),
+                      );
+                      setState(() {});
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: StudyShiftSpacing.x2),
+          ],
+          TextFormField(
+            key: const ValueKey('roster-staff-name-correction'),
+            controller: _nameController,
+            autofocus: widget.alternatives.isEmpty,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Name as shown on the roster',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        key: const ValueKey('save-roster-staff-name-correction'),
+        onPressed: _enteredName.trim().isEmpty
+            ? null
+            : () => Navigator.of(context).pop(_enteredName.trim()),
+        child: const Text('Save name'),
+      ),
+    ],
+  );
+}
+
+String _rosterEventTitle(WorkCodeLegend legend, {String? workplace}) {
+  return suggestWorkShiftTitle(
+    code: legend.code,
+    confirmedDescription: legend.assignmentDetails,
+    employer: legend.employer.trim().isNotEmpty ? legend.employer : workplace,
+    references: legend.flightIds,
+  );
 }
 
 class ScheduleImportPage extends ConsumerStatefulWidget {
@@ -79,6 +410,7 @@ class _ImportRow {
     this.existing,
     this.ambiguousMatch = false,
     this.coworkerOnly = false,
+    this.requiresCoworkerReplacementConfirmation = false,
     this.rosterOccurrenceDate,
     this.sourceName,
   });
@@ -88,6 +420,7 @@ class _ImportRow {
   final ScheduleItem? existing;
   final bool ambiguousMatch;
   final bool coworkerOnly;
+  final bool requiresCoworkerReplacementConfirmation;
   final CivilDate? rosterOccurrenceDate;
   final String? sourceName;
 
@@ -98,6 +431,7 @@ class _ImportRow {
     ScheduleImportProposal? proposal,
     bool? included,
     bool? coworkerOnly,
+    bool? requiresCoworkerReplacementConfirmation,
     CivilDate? rosterOccurrenceDate,
     String? sourceName,
   }) => _ImportRow(
@@ -106,6 +440,9 @@ class _ImportRow {
     existing: existing,
     ambiguousMatch: ambiguousMatch,
     coworkerOnly: coworkerOnly ?? this.coworkerOnly,
+    requiresCoworkerReplacementConfirmation:
+        requiresCoworkerReplacementConfirmation ??
+        this.requiresCoworkerReplacementConfirmation,
     rosterOccurrenceDate: rosterOccurrenceDate ?? this.rosterOccurrenceDate,
     sourceName: sourceName ?? this.sourceName,
   );
@@ -118,6 +455,14 @@ class _OcrMatchResult {
   final bool ambiguous;
 }
 
+enum _SmartImportStep {
+  chooseFile,
+  confirmDates,
+  mapColumns,
+  chooseStaff,
+  review,
+}
+
 class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   final _parser = const IcsScheduleImportParser();
   final _csvParser = const CsvScheduleImportParser();
@@ -125,12 +470,29 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   final _ocrParser = const OcrScheduleImportParser();
   final _rosterLegendParser = const RosterLegendImportParser();
   final _supervisorRosterParser = const SupervisorRosterParser();
+  final _positionedSupervisorParser = const RosterSupervisorImportParser();
   final _fileBridge = const ScheduleImportFileBridge();
   List<_ImportRow> _rows = const [];
   List<ScheduleImportNotice> _notices = const [];
+  bool _visualVerificationIncomplete = false;
   String? _sourceName;
   String? _recognizedText;
   bool _loading = false;
+  final Stopwatch _processingStopwatch = Stopwatch();
+  Timer? _processingTimer;
+  int _processingStepIndex = 0;
+  bool _processingCancelRequested = false;
+  final Set<int> _completedProcessingSteps = {};
+  final Set<int> _skippedProcessingSteps = {};
+
+  static const List<String> _processingSteps = [
+    'Opening file',
+    'Checking selectable text',
+    'Reading image regions',
+    'Identifying tables and columns',
+    'Verifying rows and cells',
+    'Preparing review',
+  ];
   bool _saving = false;
   bool _replaceMatches = false;
   ScheduleImportSourceType? _sourceType;
@@ -138,29 +500,397 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   Uint8List? _pendingTableBytes;
   String? _pendingTableName;
   ScheduleImportSourceType? _pendingTableType;
+  String? _pendingTableSourceUri;
+  String? _pendingTableSourceDigest;
   List<String> _tableHeaders = const [];
   Map<String, String> _columnSelections = const {};
+  Map<String, String> _pendingHeaderMapping = const {};
+  List<EmployeeImportChoice> _pendingEmployees = const [];
+  String? _selectedEmployeeKey;
   RosterGridDetection? _rosterDetection;
+  ScheduleImportPreview? _supplementalTimetablePreview;
   RosterLegendDetection? _rosterLegendDetection;
   List<WorkCodeLegend> _rosterLegendProposals = const [];
   List<WorkCodeLegend> _rosterLegendConflicts = const [];
   Set<String> _selectedRosterLegendIds = const {};
+  final Map<String, List<WorkCodeLegend>> _rosterLegendProposalsBySource = {};
+  final Map<String, List<WorkCodeLegend>> _rosterLegendConflictsBySource = {};
+  final Map<String, Map<String, List<WorkCodeLegend>>>
+  _rosterLegendConflictPeersBySource = {};
   List<SupervisorProfile> _supervisorProposals = const [];
+  List<SupervisorProfile> _savedSupervisorProfiles = const [];
+  final Set<String> _directoryMatchedSavedSupervisorIds = {};
   Set<String> _selectedSupervisorIds = const {};
   final Map<String, SupervisorProfile> _manualRosterSupervisorProfiles = {};
-  String? _selectedRosterSupervisorName;
-  SupervisorType? _selectedRosterSupervisorType;
+  final Map<String, String> _rosterSupervisorProfileChoices = {};
+  final Set<String> _selectedManualRosterSupervisorCandidateKeys = {};
+  String _rosterSupervisorSearch = '';
   int _selectedRosterTable = 0;
   int? _selectedRosterRow;
+  String _rosterStaffSearch = '';
+  final GlobalKey _rosterDateCoverageKey = GlobalKey();
+  final GlobalKey _unresolvedReviewKey = GlobalKey();
+  final ScrollController _reviewScrollController = ScrollController();
+  final ExpansibleController _issuesReviewController = ExpansibleController();
+  final ExpansibleController _rosterDateReviewController =
+      ExpansibleController();
+  final TextEditingController _rosterStaffSearchController =
+      TextEditingController();
+  bool _showAllRosterStaffRows = false;
   DateTime? _rosterFirstDate;
   Map<int, DateTime> _rosterDateOverrides = const {};
   bool _rosterDatesConfirmed = false;
+  bool _partialRosterDatesAcknowledged = false;
+  String? _rosterDateCoverageNotice;
   bool _appendIncoming = false;
+  _SmartImportStep _step = _SmartImportStep.chooseFile;
   bool _coworkerRosterDetected = false;
   RosterCoworkerScope _rosterCoworkerScope = RosterCoworkerScope.sameRosterCode;
   String? _rosterTimeZoneId;
-  int _rosterTimeZoneRevision = 0;
-  List<String> _unresolvedRosterCells = const [];
+  List<_RosterCellReview> _unresolvedRosterCells = const [];
+  final _draftStore = const ScheduleImportDraftStore();
+  Timer? _draftSaveTimer;
+  bool _draftReady = false;
+  bool _draftStoreAvailable = false;
+  bool _restoringDraft = false;
+  bool _discardingDraft = false;
+  bool _draftRecoveryPending = false;
+  String? _draftNotice;
+  String? _savedWorkplace;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _offerDraftResume());
+  }
+
+  Future<void> _loadSavedWorkplace() async {
+    try {
+      final preferences = await ref.read(preferencesRepositoryProvider).load();
+      if (!mounted) return;
+      _savedWorkplace = preferences.personalization.work.workplace;
+    } on Object {
+      // Import remains usable when optional profile information is unavailable.
+    }
+  }
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    if (_loading || _saving) {
+      _draftSaveTimer?.cancel();
+      return;
+    }
+    _scheduleDraftSave();
+  }
+
+  void _scheduleDraftSave() {
+    if (!_draftReady || _restoringDraft || !mounted) return;
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = Timer(const Duration(milliseconds: 450), () {
+      unawaited(_persistDraft());
+    });
+  }
+
+  Future<void> _persistDraft() async {
+    if (!_draftReady ||
+        !_draftStoreAvailable ||
+        !mounted ||
+        !_hasStagedImport ||
+        _discardingDraft) {
+      return;
+    }
+    if (_pendingTableBytes != null && _pendingTableSourceUri == null) {
+      // Non-Android pickers may not grant a durable document URI. Do not copy
+      // private roster contents into preferences as a workaround.
+      await _clearDraft();
+      if (mounted && _draftNotice == null) {
+        setState(
+          () => _draftNotice = 'This file source can’t be saved for later. Keep this import open until you continue or choose it again.',
+        );
+      }
+      return;
+    }
+    try {
+      await _draftStore.save(_encodeDraftState());
+      if (mounted && _draftNotice != null) {
+        setState(() => _draftNotice = null);
+      }
+    } on Object catch (_) {
+      if (mounted && _draftNotice == null) {
+        setState(
+          () => _draftNotice = 'This import is too large to save for later. Keep it open until you save or discard it.',
+        );
+      }
+    }
+  }
+
+  Future<bool> _clearDraft() async {
+    if (!_draftStoreAvailable) return true;
+    try {
+      await _draftStore.clear();
+      return true;
+    } on Object catch (_) {
+      // The import itself remains usable in older/non-Android builds where
+      // the native app-private store channel is not registered.
+      return false;
+    }
+  }
+
+  Future<void> _offerDraftResume() async {
+    if (!mounted) return;
+    try {
+      _savedSupervisorProfiles = await ref
+          .read(supervisorRepositoryProvider)
+          .getItems();
+      final result = await _draftStore.load();
+      _draftStoreAvailable = true;
+      if (!mounted) return;
+      if (result.status == ScheduleImportDraftLoadStatus.available &&
+          result.state != null) {
+        final resume = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Resume Smart Import?'),
+            content: const Text(
+              'A local review draft is available. Resume it to continue, or discard it and start a new import.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Discard draft'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Resume import'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (resume == true) {
+          _restoringDraft = true;
+          try {
+            var restored = false;
+            try {
+              setState(() => _decodeDraftState(result.state!));
+              restored = true;
+            } on Object catch (_) {
+              if (mounted) {
+                setState(() {
+                  _clearStagedImportFields();
+                  _draftRecoveryPending = true;
+                  _draftNotice = 'The saved import could not be opened. It is still saved on this device. Discard it to start a new import.';
+                });
+              }
+            }
+            if (restored && mounted) {
+              final sourceUri = _pendingTableSourceUri;
+              if (sourceUri != null) {
+                try {
+                  final expectedName = _pendingTableName;
+                  final expectedDigest = _pendingTableSourceDigest;
+                  final source = await _fileBridge.readDraftSource(sourceUri);
+                  if (source.name != expectedName ||
+                      source.bytes == null ||
+                      expectedDigest == null ||
+                      sha256.convert(source.bytes!).toString() !=
+                          expectedDigest) {
+                    throw const FormatException(
+                      'The selected file changed since this import was paused.',
+                    );
+                  }
+                  if (!mounted) return;
+                  setState(() => _pendingTableBytes = source.bytes);
+                } on Object catch (_) {
+                  if (mounted) {
+                    setState(() {
+                      _draftNotice = 'The original file is unavailable, but your saved review is still here. Choose another file only if you need to add one.';
+                    });
+                  }
+                }
+              }
+            }
+          } finally {
+            _restoringDraft = false;
+          }
+        } else {
+          _discardingDraft = true;
+          await _clearDraft();
+          _discardingDraft = false;
+        }
+      } else if (result.status != ScheduleImportDraftLoadStatus.none) {
+        setState(() {
+          _draftRecoveryPending = true;
+          _draftNotice = switch (result.status) {
+            ScheduleImportDraftLoadStatus.unsupportedRetained => 'This saved import is from a different app version. It is still saved on this device. Discard it to start a new import.',
+            ScheduleImportDraftLoadStatus.invalidRetained => 'The saved import could not be read. It is still saved on this device. Discard it to start a new import.',
+            _ => 'The saved import could not be opened. It is still saved on this device. Discard it to start a new import.',
+          };
+        });
+      }
+    } on Object catch (_) {
+      // Non-Android test targets or older builds may not provide the native
+      // store channel. The in-memory import flow remains usable.
+      _draftStoreAvailable = false;
+    } finally {
+      _draftReady = true;
+      _scheduleDraftSave();
+    }
+  }
+
+  bool get _hasStagedImport =>
+      _sourceName != null ||
+      _rows.isNotEmpty ||
+      _pendingTableBytes != null ||
+      _rosterDetection != null;
+
+  Widget _draftNoticeCard() {
+    final message = _draftNotice;
+    if (message == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _NoticeCard(icon: Icons.info_outline, message: message),
+          if (_draftRecoveryPending)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: _loading || _saving ? null : _discardUnreadableDraft,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Discard saved draft'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _discardUnreadableDraft() async {
+    if (!_draftRecoveryPending || _loading || _saving) return;
+    _discardingDraft = true;
+    final cleared = await _clearDraft();
+    _discardingDraft = false;
+    if (!mounted) return;
+    setState(() {
+      if (cleared) {
+        _clearStagedImportFields();
+        _draftRecoveryPending = false;
+        _draftNotice = null;
+      } else {
+        _draftNotice = 'The saved import could not be removed. Your schedule is unchanged.';
+      }
+    });
+  }
+
+  void _clearStagedImportFields() {
+    _step = _SmartImportStep.chooseFile;
+    _rows = const [];
+    _notices = const [];
+    _visualVerificationIncomplete = false;
+    _sourceName = null;
+    _recognizedText = null;
+    _sourceType = null;
+    _rosterDetection = null;
+    _supplementalTimetablePreview = null;
+    _rosterLegendDetection = null;
+    _rosterLegendProposals = const [];
+    _rosterLegendConflicts = const [];
+    _selectedRosterLegendIds = const {};
+    _rosterLegendProposalsBySource.clear();
+    _rosterLegendConflictsBySource.clear();
+    _rosterLegendConflictPeersBySource.clear();
+    _supervisorProposals = const [];
+    _selectedSupervisorIds = const {};
+    _manualRosterSupervisorProfiles.clear();
+    _rosterSupervisorProfileChoices.clear();
+    _selectedManualRosterSupervisorCandidateKeys.clear();
+    _rosterSupervisorSearch = '';
+    _selectedRosterTable = 0;
+    _selectedRosterRow = null;
+    _rosterFirstDate = null;
+    _rosterTimeZoneId = null;
+    _rosterDateOverrides = const {};
+    _rosterDatesConfirmed = false;
+    _partialRosterDatesAcknowledged = false;
+    _rosterDateCoverageNotice = null;
+    _unresolvedRosterCells = const [];
+    _coworkerRosterDetected = false;
+    _rosterCoworkerScope = RosterCoworkerScope.sameRosterCode;
+    _pendingHeaderMapping = const {};
+    _pendingEmployees = const [];
+    _selectedEmployeeKey = null;
+    _pendingTableBytes = null;
+    _pendingTableName = null;
+    _pendingTableType = null;
+    _pendingTableSourceUri = null;
+    _pendingTableSourceDigest = null;
+    _tableHeaders = const [];
+    _columnSelections = const {};
+  }
+
+  void _goBackOneStep() {
+    if (_loading || _saving) return;
+    switch (_step) {
+      case _SmartImportStep.review:
+        setState(() {
+          _step = _rosterDetection != null || _pendingEmployees.isNotEmpty
+              ? _SmartImportStep.chooseStaff
+              : _SmartImportStep.chooseFile;
+        });
+      case _SmartImportStep.chooseStaff:
+        setState(() {
+          _step = _rosterDetection != null
+              ? _SmartImportStep.confirmDates
+              : _pendingTableBytes != null
+              ? _SmartImportStep.mapColumns
+              : _SmartImportStep.chooseFile;
+        });
+      case _SmartImportStep.mapColumns:
+        setState(() => _step = _SmartImportStep.chooseFile);
+      case _SmartImportStep.confirmDates:
+        setState(() => _step = _SmartImportStep.chooseFile);
+      case _SmartImportStep.chooseFile:
+        if (_hasStagedImport) {
+          _confirmLeavingImport();
+        } else {
+          Navigator.of(context).maybePop();
+        }
+    }
+  }
+
+  Future<void> _confirmLeavingImport() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Leave Smart Import?'),
+        content: Text(
+          _pendingTableBytes != null && _pendingTableSourceUri == null
+              ? 'For privacy, the spreadsheet is not copied into recovery storage. If you leave, choose the file again to continue. Discard removes this import from the app.'
+              : 'Your unfinished review is saved privately on this device. You can resume it from Smart Import, or discard it now.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep reviewing'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Discard import'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      _discardingDraft = true;
+      await _clearDraft();
+      if (!mounted) return;
+      Navigator.of(context).pop();
+    }
+  }
 
   Future<void> _reviewRosterLegend(WorkCodeLegend definition) async {
     final corrected = await showDialog<WorkCodeLegend>(
@@ -172,9 +902,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     if (!mounted || corrected == null) return;
     setState(() {
+      for (final entry in _rosterLegendProposalsBySource.entries) {
+        if (entry.value.any((proposal) => proposal.id == definition.id)) {
+          _rosterLegendProposalsBySource[entry.key] = [
+            for (final proposal in entry.value)
+              if (proposal.id == definition.id) corrected else proposal,
+          ];
+          break;
+        }
+      }
       _rosterLegendProposals = [
-        for (final proposal in _rosterLegendProposals)
-          if (proposal.id == definition.id) corrected else proposal,
+        for (final proposals in _rosterLegendProposalsBySource.values)
+          ...proposals,
       ];
       _selectedRosterLegendIds = {..._selectedRosterLegendIds, corrected.id};
       _rows = [
@@ -186,7 +925,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             row.copyWith(
               proposal: ScheduleImportProposal(
                 item: row.proposal.item.copyWith(
-                  title: _rosterEventTitle(corrected),
+                  title: _rosterEventTitle(
+                    corrected,
+                    workplace: _savedWorkplace,
+                  ),
                   codeMeaning: corrected.assignmentDetails,
                 ),
                 sourceText: row.proposal.sourceText,
@@ -198,6 +940,111 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     });
   }
 
+  Future<void> _reviewRosterLegendConflict(WorkCodeLegend definition) async {
+    final corrected = await showDialog<WorkCodeLegend>(
+      context: context,
+      builder: (_) => WorkCodeLegendEditorDialog(
+        suggestion: definition,
+        persistOnSave: false,
+      ),
+    );
+    if (!mounted || corrected == null) return;
+
+    final savedDefinitions = await ref
+        .read(workCodeLegendRepositoryProvider)
+        .getItems();
+    if (!mounted) return;
+    final correctedMatchesSaved = savedDefinitions.any(
+      (saved) =>
+          saved.code.trim().toUpperCase() ==
+              corrected.code.trim().toUpperCase() &&
+          (saved.employer.trim().isEmpty ||
+              corrected.employer.trim().isEmpty ||
+              saved.employer.trim().toLowerCase() ==
+                  corrected.employer.trim().toLowerCase()) &&
+          _sameLegendWindows(saved.timeWindows, corrected.timeWindows) &&
+          saved.effectiveStartDate == corrected.effectiveStartDate &&
+          saved.effectiveEndDate == corrected.effectiveEndDate,
+    );
+
+    setState(() {
+      for (final entry in _rosterLegendConflictsBySource.entries) {
+        if (!entry.value.any((conflict) => conflict.id == definition.id)) {
+          continue;
+        }
+        final updated = correctedMatchesSaved
+            ? [
+                for (final conflict in entry.value)
+                  if (conflict.id != definition.id) conflict,
+              ]
+            : [
+                for (final conflict in entry.value)
+                  if (conflict.id == definition.id) corrected else conflict,
+              ];
+        _rosterLegendConflictsBySource[entry.key] = updated;
+        final peerMap = _rosterLegendConflictPeersBySource[entry.key];
+        if (peerMap != null) {
+          if (correctedMatchesSaved) {
+            peerMap.remove(definition.id);
+          } else {
+            peerMap[definition.id] = [
+              for (final peer in peerMap[definition.id] ?? const [])
+                if (peer.id != definition.id) peer,
+            ];
+          }
+        }
+        break;
+      }
+      _rosterLegendConflicts = [
+        for (final conflicts in _rosterLegendConflictsBySource.values)
+          ...conflicts,
+      ];
+      if (correctedMatchesSaved) {
+        _error = null;
+      }
+    });
+  }
+
+  List<WorkCodeLegend> _conflictingLegendPeers(WorkCodeLegend definition) {
+    for (final entry in _rosterLegendConflictsBySource.entries) {
+      if (entry.value.any((conflict) => conflict.id == definition.id)) {
+        return _rosterLegendConflictPeersBySource[entry.key]?[definition.id] ??
+            const [];
+      }
+    }
+    return const [];
+  }
+
+  Widget _rosterLegendConflictTile(WorkCodeLegend definition) {
+    final windows = definition.timeWindows
+        .map((window) => _formatLegendWindow(context, window))
+        .join(' / ');
+    final peers = _conflictingLegendPeers(definition);
+    return ListTile(
+      key: ValueKey('roster-legend-conflict-${definition.id}'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      leading: const Icon(Icons.sync_problem_outlined),
+      title: Text('${definition.code} · $windows'),
+      subtitle: Text(
+        [
+          'Detected in this roster',
+          'Applies ${definition.effectiveStartDate ?? 'any date'} – ${definition.effectiveEndDate ?? 'any date'}',
+          for (final peer in peers)
+            '${_rosterLegendConflicts.any((candidate) => candidate.id == peer.id) ? 'Other detected time' : 'Saved time'}: ${peer.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
+          'This roster shows more than one time pattern for this code. Review the detected times and choose the right pattern for each affected date.',
+        ].join('\n'),
+      ),
+      isThreeLine: true,
+      trailing: IconButton(
+        tooltip: 'Review conflict for ${definition.code}',
+        onPressed: _saving || _loading
+            ? null
+            : () => _reviewRosterLegendConflict(definition),
+        icon: const Icon(Icons.edit_outlined),
+      ),
+    );
+  }
+
   static const _tableFields = <String, String>{
     'date': 'Event date *',
     'title': 'Event or shift name *',
@@ -207,6 +1054,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'end_date': 'End date',
     'time_zone': 'Time zone',
     'source_id': 'Source ID',
+    'employee': 'Employee / staff row',
+    'employee_identity': 'Staff ID or unique staff context',
     'employer': 'Employer',
     'department': 'Department or team',
     'job_role': 'Job role',
@@ -223,44 +1072,79 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   };
 
   Future<void> _selectFile({bool appendToBatch = false}) async {
+    if (_draftRecoveryPending) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Start a new import?'),
+          content: const Text(
+            'The saved import cannot be reopened. Discard that draft before choosing a new file? Your saved schedule will stay unchanged.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Keep saved draft'),
+            ),
+            FilledButton.tonal(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Discard and continue'),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+      await _discardUnreadableDraft();
+      if (!mounted || _draftRecoveryPending) return;
+    }
     final append = appendToBatch && _rows.isNotEmpty;
     setState(() {
       _loading = true;
       _error = null;
       _appendIncoming = append;
-      if (!append) {
-        _rows = const [];
-        _notices = const [];
-        _sourceName = null;
-        _recognizedText = null;
-        _sourceType = null;
-        _rosterDetection = null;
-        _rosterLegendDetection = null;
-        _rosterLegendProposals = const [];
-        _rosterLegendConflicts = const [];
-        _selectedRosterLegendIds = const {};
-        _supervisorProposals = const [];
-        _selectedSupervisorIds = const {};
-        _manualRosterSupervisorProfiles.clear();
-        _selectedRosterSupervisorName = null;
-        _selectedRosterSupervisorType = null;
-        _selectedRosterTable = 0;
-        _selectedRosterRow = null;
-        _rosterFirstDate = null;
-        _rosterTimeZoneId = null;
-        _rosterTimeZoneRevision++;
-        _rosterDateOverrides = const {};
-        _rosterDatesConfirmed = false;
-        _unresolvedRosterCells = const [];
-        _coworkerRosterDetected = false;
-        _rosterCoworkerScope = RosterCoworkerScope.sameRosterCode;
-      }
     });
     try {
+      await _loadSavedWorkplace();
       var selected = await _fileBridge.openImport();
       if (selected == null) {
         if (mounted) setState(() => _appendIncoming = false);
         return;
+      }
+      _beginProcessing('Reading the selected file');
+      if (!append) _directoryMatchedSavedSupervisorIds.clear();
+      List<OcrTextToken> selectablePdfTokens = const [];
+      var forceVisualVerification = false;
+      if (selected.name.toLowerCase().endsWith('.pdf') &&
+          selected.bytes != null) {
+        _setProcessingStage('Reading selectable text and page positions');
+        final textLayer = await extractPdfTextLayer(selected.bytes!);
+        if (_processingCancelRequested) return;
+        selectablePdfTokens = textLayer?.tokens ?? const [];
+        final completeTextOnlyRoster =
+            textLayer != null &&
+            canUseTextOnlyRosterFastPath(
+              pageCount: textLayer.pageCount,
+              textOnlyPageObjects: textLayer.textOnlyPageObjects,
+              tokens: textLayer.tokens,
+            );
+        // A PDF that fails the complete text-only gate may contain raster
+        // cells or visual fill evidence. A convincing text grid alone must
+        // not suppress its native visual cross-check.
+        forceVisualVerification = !completeTextOnlyRoster;
+        if (completeTextOnlyRoster) {
+          // The native picker retains the selected URI for OCR. Release it
+          // even when the all-text PDF needs no visual recognition pass.
+          await _fileBridge.discardSelectedOcr();
+        }
+        selected = textLayer == null
+            ? ImportedCalendarFile(name: selected.name, requiresOcr: true)
+            : ImportedCalendarFile(
+                name: selected.name,
+                extractedText: textLayer.text,
+                ocrTokens: textLayer.tokens,
+                // Selectable text may coexist with image-only table cells or
+                // pages. Keep the retained document URI for a local OCR pass.
+                requiresOcr: !completeTextOnlyRoster,
+              );
       }
       if (selected.requiresOcr) {
         if (!await _confirmOcrMetrics()) {
@@ -268,38 +1152,95 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           if (mounted) setState(() => _appendIncoming = false);
           return;
         }
-        if (selected.extractedText == null) {
-          selected = await _fileBridge.extractSelectedOcr();
+        _setProcessingStage('Checking scanned regions and page positions');
+        ImportedCalendarFile? ocrResult;
+        try {
+          ocrResult = await _fileBridge.extractSelectedOcr(
+            forceVisualVerification: forceVisualVerification,
+          );
+        } on PlatformException catch (error) {
+          final hasUsableSelectableText =
+              selected.extractedText?.trim().isNotEmpty == true &&
+              selected.ocrTokens.isNotEmpty;
+          if (error.code != 'visual_verification_timeout' ||
+              !hasUsableSelectableText) {
+            rethrow;
+          }
+          selected = ImportedCalendarFile(
+            name: selected.name,
+            extractedText: selected.extractedText,
+            ocrTokens: selected.ocrTokens,
+            visualVerificationIncomplete: true,
+          );
+        }
+        if (_processingCancelRequested) {
+          await _fileBridge.discardSelectedOcr();
+          return;
+        }
+        if (ocrResult != null && selected.extractedText == null) {
+          selected = ocrResult;
+        } else if (ocrResult != null) {
+          selected = ImportedCalendarFile(
+            name: selected.name,
+            extractedText: mergePdfRecognizedText(
+              selectableText: selected.extractedText!,
+              documentReadText: ocrResult.extractedText!,
+            ),
+            visualVerificationIncomplete:
+                ocrResult.visualVerificationIncomplete,
+            ocrTokens: mergePdfTextAndOcrTokens(
+              textLayerTokens: selected.ocrTokens,
+              ocrTokens: ocrResult.ocrTokens,
+            ),
+          );
         }
       }
+      _setProcessingStage('Finding tables, rows and date columns');
       final sourceName = _batchSourceName(selected.name, append: append);
       final zone = await ref.read(deviceTimeZoneIdProvider.future);
       final fileName = selected.name.toLowerCase();
       if (selected.extractedText case final extractedText?) {
-        final sourceType = _isExamTimetable(selected.name, extractedText)
+        final isNamedRoster = fileName.contains('roster');
+        final sourceType =
+            !isNamedRoster && _isExamTimetable(selected.name, extractedText)
             ? ScheduleImportSourceType.examTimetableOcr
             : fileName.endsWith('.pdf')
             ? ScheduleImportSourceType.pdfOcr
             : ScheduleImportSourceType.imageOcr;
-        final detection = const RosterGridImportParser().detect(
+        var detection = const RosterGridImportParser().detect(
           selected.ocrTokens,
         );
-        final legendDetection = _rosterLegendParser.detect(selected.ocrTokens);
+        if (detection.candidates.isEmpty && selected.ocrTokens.isNotEmpty) {
+          detection = const RosterGridImportParser().detectManualRecovery(
+            selected.ocrTokens,
+          );
+        }
+        final legendDetection = _rosterLegendParser
+            .detectWithSelectableFallback(
+              mergedTokens: selected.ocrTokens,
+              selectableTokens: selectablePdfTokens,
+            );
+        _setProcessingStage('Checking names, dates and schedule cells');
+        _setProcessingStage('Checking saved supervisors');
         final supervisorProposals = _mergeSupervisorProposals(
-          await _newSupervisorProfiles(extractedText),
+          await _newSupervisorProfilesFromTokens(
+            selected.ocrTokens,
+            fallbackText: extractedText,
+          ),
           append: append,
         );
+        if (_processingCancelRequested) return;
+        _setProcessingStage('Preparing the document review');
         if (detection.candidates.isNotEmpty) {
           if (!mounted) return;
           setState(() {
+            if (!append) _clearStagedImportFields();
+            _step = _SmartImportStep.confirmDates;
             _sourceName = sourceName;
             _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _recognizedText = extractedText;
             _rosterDetection = detection;
             _rosterLegendDetection = legendDetection;
-            _rosterLegendProposals = const [];
-            _rosterLegendConflicts = const [];
-            _selectedRosterLegendIds = const {};
             _supervisorProposals = supervisorProposals;
             _selectedSupervisorIds = {
               for (final profile in supervisorProposals) profile.id,
@@ -311,8 +1252,45 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             );
             _rosterDateOverrides = const {};
             _rosterDatesConfirmed = false;
+            _partialRosterDatesAcknowledged = false;
+            _rosterDateCoverageNotice = null;
             _unresolvedRosterCells = const [];
+            _visualVerificationIncomplete =
+                selected!.visualVerificationIncomplete;
+            _notices = [
+              if (append) ..._notices,
+              if (_visualVerificationIncomplete)
+                const ScheduleImportNotice(
+                  'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.',
+                ),
+            ];
           });
+          return;
+        }
+        if (isNamedRoster) {
+          if (!append && mounted) setState(_clearStagedImportFields);
+          _mergeBatchRows(const [], [
+            if (selected.visualVerificationIncomplete)
+              const ScheduleImportNotice(
+                'The visual cross-check timed out. Selectable PDF text was kept, but the roster grid was not recognized. No shifts were added; review the text manually.',
+              ),
+          ]);
+          if (mounted) {
+            setState(() {
+              _step = _SmartImportStep.review;
+              _sourceName = sourceName;
+              _sourceType = append
+                  ? ScheduleImportSourceType.batch
+                  : sourceType;
+              _recognizedText = extractedText;
+              _rosterLegendDetection = legendDetection;
+              _supervisorProposals = supervisorProposals;
+              _selectedSupervisorIds = {
+                for (final profile in supervisorProposals) profile.id,
+              };
+              _error = "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below.";
+            });
+          }
           return;
         }
         final preview = await _ocrParser.parse(
@@ -339,9 +1317,30 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               matchedOcrIds: matchedOcrIds,
             ),
         ];
-        _mergeBatchRows(incoming, preview.notices);
+        final rosterGridMissing = isNamedRoster && preview.proposals.isEmpty;
+        if (!append && mounted) {
+          setState(() {
+            _clearStagedImportFields();
+            _visualVerificationIncomplete =
+                selected!.visualVerificationIncomplete;
+          });
+        } else if (mounted) {
+          setState(() {
+            _visualVerificationIncomplete =
+                _visualVerificationIncomplete ||
+                selected!.visualVerificationIncomplete;
+          });
+        }
+        _mergeBatchRows(incoming, [
+          if (!rosterGridMissing) ...preview.notices,
+          if (selected.visualVerificationIncomplete)
+            const ScheduleImportNotice(
+              'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.',
+            ),
+        ]);
         if (mounted) {
           setState(() {
+            _step = _SmartImportStep.review;
             _sourceName = sourceName;
             _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _recognizedText = extractedText;
@@ -350,7 +1349,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               for (final profile in supervisorProposals) profile.id,
             };
             if (preview.proposals.isEmpty && supervisorProposals.isEmpty) {
-              _error = 'No clear schedule rows were found. Review the recognized text and correct uncertain entries manually.';
+              _error = rosterGridMissing
+                  ? "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below."
+                  : 'No clear schedule rows were found. Review the recognized text and correct uncertain entries manually.';
             }
           });
         }
@@ -371,6 +1372,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         final text = utf8.decode(selected.bytes!, allowMalformed: false);
         final matrix = _csvParser.detectRosterGrid(text);
         if (matrix.candidates.isNotEmpty) {
+          final supplementalPreview = await _csvParser
+              .parseSupplementalTimetableTables(
+                matrix.sourceMatrix,
+                sourceName: sourceName,
+              );
           final supervisorProposals = _mergeSupervisorProposals(
             await _newSupervisorProfiles(text),
             append: append,
@@ -381,6 +1387,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             sourceType: sourceType,
             append: append,
             supervisorProposals: supervisorProposals,
+            legendDetection: _rosterLegendParser.detect(matrix.sourceTokens),
+            supplementalPreview: supplementalPreview,
           );
           return;
         }
@@ -398,9 +1406,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (_needsColumnMapping(headers)) {
           if (!mounted) return;
           setState(() {
+            if (!append) _clearStagedImportFields();
+            _step = _SmartImportStep.mapColumns;
+            _sourceName = sourceName;
+            _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _pendingTableBytes = selected?.bytes;
             _pendingTableName = sourceName;
             _pendingTableType = sourceType;
+            _pendingTableSourceUri = selected?.sourceUri;
+            _pendingTableSourceDigest = selected?.bytes == null
+                ? null
+                : sha256.convert(selected!.bytes!).toString();
             _tableHeaders = headers;
             _columnSelections = _suggestColumns(headers);
           });
@@ -411,11 +1427,23 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         sourceType = ScheduleImportSourceType.xlsx;
         final matrix = _xlsxParser.detectRosterGrid(selected.bytes!);
         if (matrix.candidates.isNotEmpty) {
+          final supplementalPreview = await _csvParser
+              .parseSupplementalTimetableTables(
+                matrix.sourceMatrix,
+                sourceName: sourceName,
+              );
+          final supervisorProposals = _mergeSupervisorProposals(
+            await _newSupervisorProfiles(matrix.sourceText),
+            append: append,
+          );
           _stageRosterGrid(
             matrix,
             sourceName: sourceName,
             sourceType: sourceType,
             append: append,
+            supervisorProposals: supervisorProposals,
+            legendDetection: _rosterLegendParser.detect(matrix.sourceTokens),
+            supplementalPreview: supplementalPreview,
           );
           return;
         }
@@ -433,9 +1461,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (_needsColumnMapping(headers)) {
           if (!mounted) return;
           setState(() {
+            if (!append) _clearStagedImportFields();
+            _step = _SmartImportStep.mapColumns;
+            _sourceName = sourceName;
+            _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _pendingTableBytes = selected?.bytes;
             _pendingTableName = sourceName;
             _pendingTableType = sourceType;
+            _pendingTableSourceUri = selected?.sourceUri;
+            _pendingTableSourceDigest = selected?.bytes == null
+                ? null
+                : sha256.convert(selected!.bytes!).toString();
             _tableHeaders = headers;
             _columnSelections = _suggestColumns(headers);
           });
@@ -462,9 +1498,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       ];
       if (!mounted) return;
       final incoming = _matchExistingRows(reviewedProposals, existingItems);
+      if (!append && mounted) setState(_clearStagedImportFields);
       _mergeBatchRows(incoming, preview.notices);
       if (mounted) {
         setState(() {
+          _step = _SmartImportStep.review;
           _sourceName = sourceName;
           _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
         });
@@ -479,8 +1517,224 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      _endProcessing();
     }
+  }
+
+  void _beginProcessing(String stage) {
+    _processingTimer?.cancel();
+    _processingStopwatch
+      ..reset()
+      ..start();
+    _processingStepIndex = _processingStepFor(stage);
+    _processingCancelRequested = false;
+    _completedProcessingSteps.clear();
+    _skippedProcessingSteps.clear();
+    if (_processingStepIndex > 0) {
+      _completedProcessingSteps.add(0);
+      for (var index = 1; index < _processingStepIndex; index++) {
+        _skippedProcessingSteps.add(index);
+      }
+    }
+    if (mounted) setState(() => _loading = true);
+    _processingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _setProcessingStage(String stage) {
+    if (!mounted) return;
+    setState(() {
+      final nextStep = _processingStepFor(stage);
+      if (nextStep > _processingStepIndex) {
+        _completedProcessingSteps.add(_processingStepIndex);
+        for (var index = _processingStepIndex + 1; index < nextStep; index++) {
+          _skippedProcessingSteps.add(index);
+        }
+        _processingStepIndex = nextStep;
+      }
+    });
+  }
+
+  int _processingStepFor(String stage) {
+    if (stage.startsWith('Reading selectable text')) return 1;
+    if (stage.startsWith('Checking scanned regions')) return 2;
+    if (stage.startsWith('Finding tables') ||
+        stage.startsWith('Reading table rows')) {
+      return 3;
+    }
+    if (stage.startsWith('Checking names') ||
+        stage.startsWith('Checking saved supervisors') ||
+        stage.startsWith('Matching rows')) {
+      return 4;
+    }
+    if (stage.startsWith('Preparing the document review')) return 5;
+    return 0;
+  }
+
+  String _processingStepStatus(int index) {
+    if (_completedProcessingSteps.contains(index)) return 'Complete';
+    if (_skippedProcessingSteps.contains(index)) return 'Not needed';
+    if (index == _processingStepIndex) {
+      return _processingCancelRequested ? 'Stopping' : 'Processing';
+    }
+    return 'Pending';
+  }
+
+  Widget _processingStepRow(BuildContext context, int index) {
+    final status = _processingStepStatus(index);
+    final colors = Theme.of(context).colorScheme;
+    final icon = switch (status) {
+      'Complete' => Icons.check_circle,
+      'Processing' || 'Stopping' => Icons.radio_button_checked,
+      'Not needed' => Icons.remove_circle_outline,
+      _ => Icons.radio_button_unchecked,
+    };
+    final color = switch (status) {
+      'Complete' => colors.primary,
+      'Processing' || 'Stopping' => colors.tertiary,
+      'Not needed' => colors.onSurfaceVariant,
+      _ => colors.outline,
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        key: ValueKey('smart-import-processing-step-$index'),
+        children: [
+          Icon(icon, size: 20, color: color),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              _processingSteps[index],
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: index == _processingStepIndex
+                    ? colors.onSurface
+                    : colors.onSurfaceVariant,
+                fontWeight: index == _processingStepIndex
+                    ? FontWeight.w600
+                    : FontWeight.normal,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            status,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _requestProcessingCancel() {
+    if (_processingCancelRequested) return;
+    setState(() => _processingCancelRequested = true);
+  }
+
+  void _endProcessing() {
+    _processingTimer?.cancel();
+    _processingTimer = null;
+    _processingStopwatch.stop();
+    if (mounted) setState(() => _loading = false);
+  }
+
+  String get _processingElapsed {
+    final seconds = _processingStopwatch.elapsed.inSeconds;
+    final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
+    final remainder = (seconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$remainder elapsed';
+  }
+
+  Widget _processingOverlay(BuildContext context) {
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surface,
+      child: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 40).clamp(
+                  0,
+                  double.infinity,
+                ),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.document_scanner_outlined,
+                              size: 24,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Reading your document',
+                                key: const ValueKey(
+                                  'smart-import-processing-title',
+                                ),
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+                        for (
+                          var index = 0;
+                          index < _processingSteps.length;
+                          index++
+                        )
+                          _processingStepRow(context, index),
+                        const SizedBox(height: 16),
+                        const LinearProgressIndicator(),
+                        const SizedBox(height: 10),
+                        Text(
+                          _processingCancelRequested
+                              ? 'Stopping after the current document read.'
+                              : 'Processing stays on this device. Larger files can take longer.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _processingElapsed,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _processingCancelRequested
+                                  ? null
+                                  : _requestProcessingCancel,
+                              child: Text(
+                                _processingCancelRequested
+                                    ? 'Stopping…'
+                                    : 'Cancel processing',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   bool _needsColumnMapping(List<String> headers) {
@@ -493,6 +1747,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       'end',
       'time_zone',
       'source_id',
+      'employee',
+      'employee_identity',
       'employer',
       'department',
       'job_role',
@@ -512,7 +1768,47 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .map((header) => header.trim().toLowerCase())
         .toSet();
     return !{'date', 'title', 'category'}.every(normalized.contains) ||
-        normalized.any((header) => !canonical.contains(header));
+        normalized.any((header) => !canonical.contains(header)) ||
+        headers.any(_looksLikeEmployeeHeader);
+  }
+
+  bool _looksLikeEmployeeHeader(String header) {
+    final normalized = header
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
+    return const {
+      'employee',
+      'employee_name',
+      'employee_full_name',
+      'staff',
+      'staff_name',
+      'staff_full_name',
+      'person',
+      'person_name',
+      'worker',
+      'worker_name',
+      'associate',
+      'associate_name',
+    }.contains(normalized);
+  }
+
+  bool _looksLikeEmployeeIdHeader(String header) {
+    final normalized = header
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
+    return const {
+      'employee_id',
+      'staff_id',
+      'person_id',
+      'worker_id',
+      'employee_number',
+      'staff_number',
+      'person_number',
+    }.contains(normalized);
   }
 
   bool _isCoworkerRosterHeaders(List<String> headers) {
@@ -532,21 +1828,45 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   Future<List<SupervisorProfile>> _newSupervisorProfiles(String text) async {
-    final entries = _supervisorRosterParser.parse(text);
+    return _profilesFromEntries(_supervisorRosterParser.parse(text));
+  }
+
+  Future<List<SupervisorProfile>> _newSupervisorProfilesFromTokens(
+    List<OcrTextToken> tokens, {
+    required String fallbackText,
+  }) async {
+    if (tokens.isEmpty) return _newSupervisorProfiles(fallbackText);
+    return _profilesFromEntries(_positionedSupervisorParser.parse(tokens));
+  }
+
+  Future<List<SupervisorProfile>> _profilesFromEntries(
+    Iterable<ParsedSupervisorRosterEntry> entries,
+  ) async {
     if (entries.isEmpty) return const [];
     final existing = await ref.read(supervisorRepositoryProvider).getItems();
+    _savedSupervisorProfiles = existing;
     final existingNames = {
       for (final profile in existing) _normalizeStaffName(profile.name),
     };
-    return [
-      for (final entry in entries)
-        if (existingNames.add(_normalizeStaffName(entry.name)))
+    final proposals = <SupervisorProfile>[];
+    for (final entry in entries) {
+      final key = _normalizeStaffName(entry.name);
+      final matches = existing
+          .where((profile) => _normalizeStaffName(profile.name) == key)
+          .toList(growable: false);
+      if (matches.length == 1) {
+        _directoryMatchedSavedSupervisorIds.add(matches.single.id);
+      } else if (existingNames.add(key)) {
+        proposals.add(
           SupervisorProfile(
-            id: 'roster-supervisor-${sha256.convert(utf8.encode(_normalizeStaffName(entry.name))).toString().substring(0, 24)}',
+            id: 'roster-supervisor-${sha256.convert(utf8.encode(key)).toString().substring(0, 24)}',
             name: entry.name,
             type: entry.type,
           ),
-    ];
+        );
+      }
+    }
+    return proposals;
   }
 
   List<SupervisorProfile> _mergeSupervisorProposals(
@@ -564,10 +1884,48 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return List.unmodifiable(merged);
   }
 
-  String _normalizeStaffName(String name) =>
-      name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+  String _normalizeStaffName(String name) => name
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .trim()
+      .replaceAll(RegExp(r'\s+'), ' ');
 
-  List<String> _availableRosterStaffNames() {
+  String _supervisorReviewSummary() {
+    final savedMatches = _matchedSavedSupervisorProfileCount();
+    final newSelections = _newlySelectedSupervisorCount();
+    final savedLabel = savedMatches == 1
+        ? 'saved supervisor matched'
+        : 'saved supervisors matched';
+    final newLabel = newSelections == 1
+        ? 'new supervisor selected'
+        : 'new supervisors selected';
+    if (savedMatches == 0) return '$newSelections $newLabel';
+    return '$savedMatches $savedLabel · $newSelections $newLabel';
+  }
+
+  String _supervisorRosterMatchSubtitle(
+    int availableNames,
+    int savedMatches,
+    int newlySelected,
+  ) {
+    final parts = <String>[
+      '$availableNames unassigned roster '
+          '${availableNames == 1 ? 'name' : 'names'}',
+    ];
+    if (savedMatches > 0) {
+      parts.add(
+        '$savedMatches already matched to saved supervisor '
+        '${savedMatches == 1 ? 'profile' : 'profiles'}',
+      );
+    }
+    final newLabel = newlySelected == 1
+        ? 'new supervisor selected'
+        : 'new supervisors selected';
+    parts.add('$newlySelected $newLabel');
+    return parts.join(' · ');
+  }
+
+  List<_RosterSupervisorCandidate> _availableRosterSupervisorCandidates() {
     final detection = _rosterDetection;
     if (detection == null ||
         _selectedRosterTable < 0 ||
@@ -577,131 +1935,172 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final knownNames = {
       for (final profile in _supervisorProposals)
         _normalizeStaffName(profile.name),
-      ..._manualRosterSupervisorProfiles.keys,
     };
-    final namesByKey = <String, String>{};
-    for (final row in detection.candidates[_selectedRosterTable].rows) {
-      final name = row.label.trim().replaceAll(RegExp(r'\s+'), ' ');
-      final key = _normalizeStaffName(name);
-      if (name.isNotEmpty && !knownNames.contains(key)) {
-        namesByKey.putIfAbsent(key, () => name);
+    final rows = detection.candidates[_selectedRosterTable].rows;
+    final nameCounts = <String, int>{};
+    for (final row in rows) {
+      final key = _normalizeStaffName(row.label);
+      if (key.isNotEmpty) {
+        nameCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
       }
     }
-    return List.unmodifiable(namesByKey.values);
+    final candidates = <_RosterSupervisorCandidate>[];
+    for (var rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      final row = rows[rowIndex];
+      if (row.labelNeedsReview) continue;
+      final name = row.label.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final key = _normalizeStaffName(name);
+      final savedMatches = _savedSupervisorProfiles
+          .where((profile) => _normalizeStaffName(profile.name) == key)
+          .toList(growable: false);
+      final alreadySavedIdentityIsClear =
+          name.isNotEmpty && savedMatches.length == 1;
+      if (name.isNotEmpty &&
+          !alreadySavedIdentityIsClear &&
+          (!knownNames.contains(key) ||
+              nameCounts[key]! > 1 ||
+              savedMatches.length > 1)) {
+        candidates.add(
+          _RosterSupervisorCandidate(
+            key: '$_selectedRosterTable-$rowIndex',
+            name: name,
+            rowIndex: rowIndex,
+            duplicateName: nameCounts[key]! > 1,
+          ),
+        );
+      }
+    }
+    return List.unmodifiable(candidates);
   }
 
-  Future<void> _chooseRosterStaffRow(RosterGridCandidate table) async {
-    var query = '';
-    final selectedRow = await showDialog<int>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final normalizedQuery = query.trim().toLowerCase();
-          final matchingRows = [
-            for (var index = 0; index < table.rows.length; index++)
-              if (normalizedQuery.isEmpty ||
-                  table.rows[index].label.toLowerCase().contains(
-                    normalizedQuery,
-                  ))
-                index,
-          ];
-          final maxDialogHeight = MediaQuery.sizeOf(context).height * .62;
-          return AlertDialog(
-            title: const Text('Which person are you?'),
-            content: SizedBox(
-              width: 480,
-              height: maxDialogHeight,
-              child: Column(
-                children: [
-                  TextField(
-                    key: const ValueKey('roster-staff-row-search'),
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Search roster names',
-                      prefixIcon: Icon(Icons.search),
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (value) => setDialogState(() => query = value),
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: matchingRows.isEmpty
-                        ? const Center(child: Text('No matching roster names'))
-                        : ListView.builder(
-                            itemCount: matchingRows.length,
-                            itemBuilder: (context, resultIndex) {
-                              final rowIndex = matchingRows[resultIndex];
-                              return ListTile(
-                                key: ValueKey('roster-staff-option-$rowIndex'),
-                                title: Text(
-                                  table.rows[rowIndex].label,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text('Roster row ${rowIndex + 1}'),
-                                onTap: () =>
-                                    Navigator.of(dialogContext).pop(rowIndex),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Cancel'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (selectedRow == null || !mounted) return;
+  int _matchedSavedSupervisorProfileCount() {
+    final matchedProfileIds = <String>{
+      for (final id in _directoryMatchedSavedSupervisorIds)
+        if (_savedSupervisorProfiles.any((profile) => profile.id == id)) id,
+    };
+    final detection = _rosterDetection;
+    if (detection == null ||
+        _selectedRosterTable < 0 ||
+        _selectedRosterTable >= detection.candidates.length) {
+      return 0;
+    }
+    final rows = detection.candidates[_selectedRosterTable].rows;
+    final counts = <String, int>{};
+    for (final row in rows) {
+      if (row.labelNeedsReview) continue;
+      final key = _normalizeStaffName(row.label);
+      if (key.isNotEmpty) {
+        counts.update(key, (count) => count + 1, ifAbsent: () => 1);
+      }
+    }
+    for (final key in counts.keys) {
+      final savedMatches = _savedSupervisorProfiles.where(
+        (profile) => _normalizeStaffName(profile.name) == key,
+      );
+      if (savedMatches.length == 1) {
+        matchedProfileIds.add(savedMatches.single.id);
+      }
+    }
+    for (final selected in _selectedManualRosterSupervisors()) {
+      if (_savedSupervisorProfiles.any((saved) => saved.id == selected.id)) {
+        matchedProfileIds.add(selected.id);
+      }
+    }
+    return matchedProfileIds.length;
+  }
+
+  int _newlySelectedSupervisorCount() {
+    final newManualSelections = _selectedManualRosterSupervisorCandidateKeys
+        .where((key) {
+          final selected = _manualRosterSupervisorProfiles[key];
+          return selected == null ||
+              !_savedSupervisorProfiles.any((saved) => saved.id == selected.id);
+        })
+        .length;
+    return _supervisorProposals.length + newManualSelections;
+  }
+
+  List<SupervisorProfile> _savedSupervisorMatches(
+    _RosterSupervisorCandidate candidate,
+  ) => _savedSupervisorProfiles
+      .where(
+        (profile) =>
+            _normalizeStaffName(profile.name) ==
+            _normalizeStaffName(candidate.name),
+      )
+      .toList(growable: false);
+
+  void _setRosterSupervisorProfileChoice(
+    _RosterSupervisorCandidate candidate,
+    String? choice,
+  ) {
+    if (choice == null ||
+        !_selectedManualRosterSupervisorCandidateKeys.contains(candidate.key)) {
+      return;
+    }
     setState(() {
-      _selectedRosterRow = selectedRow;
-      if (!_appendIncoming) _rows = const [];
-      _unresolvedRosterCells = const [];
+      _rosterSupervisorProfileChoices[candidate.key] = choice;
+      if (choice == _createNewSupervisorChoice) {
+        _manualRosterSupervisorProfiles.remove(candidate.key);
+      } else {
+        final matches = _savedSupervisorMatches(candidate);
+        final selected = matches.where((profile) => profile.id == choice);
+        if (selected.isEmpty) {
+          _rosterSupervisorProfileChoices.remove(candidate.key);
+          _manualRosterSupervisorProfiles.remove(candidate.key);
+          return;
+        }
+        _manualRosterSupervisorProfiles[candidate.key] = selected.first;
+      }
     });
   }
 
   List<SupervisorProfile> _selectedManualRosterSupervisors() =>
       List.unmodifiable(_manualRosterSupervisorProfiles.values);
 
-  Future<void> _addRosterSupervisor() async {
-    final name = _selectedRosterSupervisorName?.trim();
-    final type = _selectedRosterSupervisorType;
-    if (name == null || name.isEmpty || type == null) return;
-    final normalizedName = _normalizeStaffName(name);
-    final existingProfiles = await ref
-        .read(supervisorRepositoryProvider)
-        .getItems();
-    if (existingProfiles.any(
-      (profile) => _normalizeStaffName(profile.name) == normalizedName,
-    )) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$name is already in Shift Legend.')),
-        );
-      }
+  void _setRosterSupervisorSelected(
+    _RosterSupervisorCandidate candidate,
+    bool selected,
+  ) {
+    if (selected) {
+      setState(
+        () => _selectedManualRosterSupervisorCandidateKeys.add(candidate.key),
+      );
       return;
     }
-    final id =
-        'roster-supervisor-${sha256.convert(utf8.encode(normalizedName)).toString().substring(0, 24)}';
     setState(() {
-      _manualRosterSupervisorProfiles[normalizedName] = SupervisorProfile(
-        id: id,
-        name: name,
-        type: type,
-      );
-      _selectedRosterSupervisorName = null;
-      _selectedRosterSupervisorType = null;
+      _selectedManualRosterSupervisorCandidateKeys.remove(candidate.key);
+      _manualRosterSupervisorProfiles.remove(candidate.key);
+      _rosterSupervisorProfileChoices.remove(candidate.key);
     });
   }
 
-  void _removeRosterSupervisor(String normalizedName) {
-    setState(() => _manualRosterSupervisorProfiles.remove(normalizedName));
+  void _setRosterSupervisorType(
+    _RosterSupervisorCandidate candidate,
+    SupervisorType? type,
+  ) {
+    if (type == null ||
+        !_selectedManualRosterSupervisorCandidateKeys.contains(candidate.key) ||
+        (_rosterSupervisorProfileChoices[candidate.key] != null &&
+            _rosterSupervisorProfileChoices[candidate.key] !=
+                _createNewSupervisorChoice)) {
+      return;
+    }
+    final sourceIdentity = sha256
+        .convert(utf8.encode('${_sourceName ?? ''}\n${_recognizedText ?? ''}'))
+        .toString()
+        .substring(0, 16);
+    final identitySeed =
+        '$sourceIdentity-$_selectedRosterTable-${candidate.rowIndex}';
+    final id =
+        'roster-supervisor-${sha256.convert(utf8.encode(identitySeed)).toString().substring(0, 24)}';
+    setState(() {
+      _manualRosterSupervisorProfiles[candidate.key] = SupervisorProfile(
+        id: id,
+        name: candidate.name,
+        type: type,
+      );
+    });
   }
 
   void _stageRosterGrid(
@@ -710,18 +2109,29 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     required ScheduleImportSourceType sourceType,
     required bool append,
     List<SupervisorProfile> supervisorProposals = const [],
+    RosterLegendDetection? legendDetection,
+    ScheduleImportPreview? supplementalPreview,
   }) {
     if (!mounted) return;
+    _rosterStaffSearchController.clear();
     setState(() {
+      if (!append) _clearStagedImportFields();
+      _step = _SmartImportStep.confirmDates;
       _sourceName = sourceName;
       _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
       _recognizedText = null;
       _rosterDetection = detection;
+      _supplementalTimetablePreview = supplementalPreview;
+      _rosterLegendDetection = legendDetection;
       _selectedRosterTable = 0;
       _selectedRosterRow = null;
+      _rosterStaffSearch = '';
+      _showAllRosterStaffRows = false;
       _rosterFirstDate = _inferredRosterFirstDate(detection.candidates.first);
       _rosterDateOverrides = const {};
       _rosterDatesConfirmed = false;
+      _partialRosterDatesAcknowledged = false;
+      _rosterDateCoverageNotice = null;
       _unresolvedRosterCells = const [];
       _coworkerRosterDetected = false;
       _supervisorProposals = supervisorProposals;
@@ -789,9 +2199,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
     }
+    if (!append && mounted) setState(_clearStagedImportFields);
     _mergeBatchRows(incoming, notices);
     if (!mounted) return;
     setState(() {
+      _step = _SmartImportStep.review;
       _sourceName = sourceName;
       _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
       _coworkerRosterDetected = true;
@@ -817,6 +2229,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _rows = [
         for (var index = 0; index < combinedRows.length; index++)
           duplicateIndexes.contains(index)
+              ? combinedRows[index].copyWith(included: false)
+              : _visualVerificationIncomplete &&
+                    index >= (append ? _rows.length : 0)
               ? combinedRows[index].copyWith(included: false)
               : combinedRows[index],
       ];
@@ -893,13 +2308,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   Map<String, String> _suggestColumns(List<String> headers) {
-    final byNormalized = {
-      for (final header in headers) header.trim().toLowerCase(): header,
-    };
-    return {
-      for (final field in _tableFields.keys)
-        if (byNormalized.containsKey(field)) field: byNormalized[field]!,
-    };
+    final result = <String, String>{};
+    final hasEmployeeName = headers.any(_looksLikeEmployeeHeader);
+    for (final header in headers) {
+      final normalized = header.trim().toLowerCase();
+      if (_tableFields.containsKey(normalized)) {
+        result[normalized] = header;
+      } else if (_looksLikeEmployeeHeader(header)) {
+        result['employee'] = header;
+      } else if (_looksLikeEmployeeIdHeader(header)) {
+        result[hasEmployeeName ? 'employee_identity' : 'employee'] = header;
+      }
+    }
+    return result;
   }
 
   Future<void> _continueMappedImport() async {
@@ -911,30 +2332,93 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     for (final entry in _columnSelections.entries) {
       if (entry.value.isNotEmpty) mapping[entry.value] = entry.key;
     }
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    final employeeHeader = mapping.entries
+        .where((entry) => entry.value == 'employee')
+        .map((entry) => entry.key)
+        .toList();
+    if (employeeHeader.isNotEmpty) {
+      try {
+        final identityHeaders = mapping.entries
+            .where((entry) => entry.value == 'employee_identity')
+            .map((entry) => entry.key)
+            .toList(growable: false);
+        final identityHeader = identityHeaders.isEmpty
+            ? null
+            : identityHeaders.first;
+        final employees = sourceType == ScheduleImportSourceType.csv
+            ? _csvParser.inspectEmployees(
+                utf8.decode(bytes, allowMalformed: false),
+                employeeColumn: employeeHeader.first,
+                identityColumn: identityHeader,
+              )
+            : _xlsxParser.inspectEmployees(
+                bytes,
+                employeeColumn: 'employee',
+                identityColumn: identityHeader == null
+                    ? null
+                    : 'employee_identity',
+                headerMapping: mapping,
+              );
+        if (!mounted) return;
+        setState(() {
+          _pendingHeaderMapping = mapping;
+          _pendingEmployees = employees;
+          _selectedEmployeeKey = null;
+          _step = _SmartImportStep.chooseStaff;
+        });
+        return;
+      } on Object catch (error) {
+        if (mounted) setState(() => _error = _friendlyError(error));
+        return;
+      }
+    }
+    await _applyMappedImport(mapping);
+  }
+
+  Future<void> _applyMappedImport(Map<String, String> mapping) async {
+    final sourceName = _pendingTableName;
+    final sourceType = _pendingTableType;
+    final bytes = _pendingTableBytes;
+    if (sourceName == null || sourceType == null || bytes == null) return;
+    _beginProcessing('Reading table rows');
+    setState(() => _error = null);
     try {
       final preview = sourceType == ScheduleImportSourceType.csv
           ? await _csvParser.parse(
               utf8.decode(bytes, allowMalformed: false),
               sourceName: sourceName,
               headerMapping: mapping,
+              selectedEmployeeName: _selectedEmployee?.name,
+              selectedEmployeeIdentity:
+                  _selectedEmployee?.identityValue.isEmpty == true
+                  ? null
+                  : _selectedEmployee?.identityValue,
             )
           : await _xlsxParser.parse(
               bytes,
               sourceName: sourceName,
               headerMapping: mapping,
+              selectedEmployeeName: _selectedEmployee?.name,
+              selectedEmployeeIdentity:
+                  _selectedEmployee?.identityValue.isEmpty == true
+                  ? null
+                  : _selectedEmployee?.identityValue,
             );
+      if (_processingCancelRequested) return;
+      _setProcessingStage('Matching rows with saved schedule data');
       await _showPreview(preview, sourceName, sourceType);
       if (mounted) {
         setState(() {
           _pendingTableBytes = null;
           _pendingTableName = null;
           _pendingTableType = null;
+          _pendingTableSourceUri = null;
+          _pendingTableSourceDigest = null;
           _tableHeaders = const [];
           _columnSelections = const {};
+          _pendingHeaderMapping = const {};
+          _pendingEmployees = const [];
+          _selectedEmployeeKey = null;
         });
       }
     } on Object catch (error) {
@@ -944,8 +2428,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      _endProcessing();
     }
+  }
+
+  EmployeeImportChoice? get _selectedEmployee {
+    final key = _selectedEmployeeKey;
+    if (key == null) return null;
+    for (final employee in _pendingEmployees) {
+      if (employee.selectionKey == key) return employee;
+    }
+    return null;
   }
 
   Future<void> _showPreview(
@@ -963,17 +2456,180 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ];
     if (!mounted) return;
     final append = _appendIncoming;
-    _mergeBatchRows(
-      _matchExistingRows(reviewedProposals, existingItems),
-      preview.notices,
+    final matchedRows = _matchExistingRows(reviewedProposals, existingItems);
+    final coworkerResult = await _attachEmployeeRowCoworkers(
+      matchedRows,
+      preview.coworkerLinks,
+      sourceName: sourceName,
     );
+    if (!mounted) return;
+    _mergeBatchRows(coworkerResult.$1, [
+      ...preview.notices,
+      ...coworkerResult.$2,
+    ]);
     setState(() {
+      _step = _SmartImportStep.review;
       _sourceName = sourceName;
       _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
       _error = preview.proposals.isEmpty && preview.notices.isEmpty
           ? 'This calendar has no events to review.'
           : null;
     });
+  }
+
+  Future<(List<_ImportRow>, List<ScheduleImportNotice>)>
+  _attachEmployeeRowCoworkers(
+    List<_ImportRow> sourceRows,
+    List<ScheduleImportCoworkerLink> links, {
+    required String sourceName,
+  }) async {
+    if (links.isEmpty) {
+      return (sourceRows, const <ScheduleImportNotice>[]);
+    }
+    final occurrenceRows = await ref
+        .read(workOccurrenceCoworkerRepositoryProvider)
+        .getAll();
+    final coworkersByOccurrence = {
+      for (final row in occurrenceRows)
+        '${row.shiftItemId}|${row.occurrenceDate}': row.coworkers,
+    };
+    String codeKey(String? value) =>
+        value?.replaceAll(RegExp(r'\s+'), '').toUpperCase() ?? '';
+
+    final rows = [...sourceRows];
+    final notices = <ScheduleImportNotice>[];
+    for (final link in links) {
+      final candidates = <int>[];
+      for (var index = 0; index < rows.length; index++) {
+        final row = rows[index];
+        final item = row.proposal.item;
+        if (item.kind != ScheduleKind.work ||
+            item.workCategory != WorkCategory.shift ||
+            item.startDate != link.date ||
+            codeKey(item.code) != codeKey(link.rosterCode)) {
+          continue;
+        }
+        candidates.add(index);
+      }
+      var matchedIndexes = candidates;
+      if (candidates.length > 1) {
+        matchedIndexes = link.interval == null
+            ? const []
+            : candidates.where((index) {
+                return rows[index].proposal.item.intervals.contains(
+                  link.interval,
+                );
+              }).toList();
+        if (matchedIndexes.length != 1) {
+          notices.add(
+            ScheduleImportNotice(
+              'Coworkers for ${link.rosterCode} on ${link.date} could not be matched to one shift time. Review this link.',
+            ),
+          );
+          continue;
+        }
+      }
+      if (matchedIndexes.length != 1) continue;
+      for (final index in matchedIndexes) {
+        final row = rows[index];
+        final item = row.proposal.item;
+        final existing = row.existing;
+        final savedSource = existing?.importProvenance;
+        final rosterBacked =
+            savedSource != null &&
+            (savedSource.format == 'Shift & Study CSV v1' ||
+                const {
+                      'csv-roster-table',
+                      'xlsx-roster-table',
+                      'pdf-ocr',
+                      'image-ocr',
+                    }.contains(savedSource.format) &&
+                    savedSource.sourceText.startsWith('Roster cell '));
+        final occurrenceDate = existing == null ? null : item.startDate;
+        final occurrenceKey = existing == null
+            ? null
+            : '${existing.id}|${item.startDate}';
+        final savedCoworkers = existing == null
+            ? const <String>[]
+            : coworkersByOccurrence[occurrenceKey] ?? existing.coworkers;
+        if (existing != null && !rosterBacked && savedCoworkers.isNotEmpty) {
+          notices.add(
+            ScheduleImportNotice(
+              'Coworkers for ${link.rosterCode} on ${link.date} were not changed because the matching saved shift has no roster source. Review that shift separately.',
+            ),
+          );
+          continue;
+        }
+        // This employee roster supplies the complete named group for its
+        // source-identified shift occurrence. Do not retain people from an
+        // older version of the same roster row.
+        final merged = <String>[];
+        for (final name in [...item.coworkers, ...link.coworkerNames]) {
+          if (!merged.any(
+            (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
+          )) {
+            merged.add(name);
+          }
+        }
+        if (merged.isEmpty) continue;
+        final sameCoworkers =
+            merged.length == savedCoworkers.length &&
+            merged.every(
+              (name) => savedCoworkers.any(
+                (saved) =>
+                    saved.trim().toLowerCase() == name.trim().toLowerCase(),
+              ),
+            );
+        if (sameCoworkers) {
+          if (existing != null && item.coworkers.length != merged.length) {
+            rows[index] = row.copyWith(
+              proposal: ScheduleImportProposal(
+                item: item.copyWith(coworkers: merged),
+                sourceText: row.proposal.sourceText,
+                studyShiftSeriesId: row.proposal.studyShiftSeriesId,
+                studyShiftExpandedThrough:
+                    row.proposal.studyShiftExpandedThrough,
+              ),
+            );
+          }
+          continue;
+        }
+
+        if (existing == null) {
+          rows[index] = row.copyWith(
+            proposal: ScheduleImportProposal(
+              item: item.copyWith(coworkers: merged),
+              sourceText: row.proposal.sourceText,
+              studyShiftSeriesId: row.proposal.studyShiftSeriesId,
+              studyShiftExpandedThrough: row.proposal.studyShiftExpandedThrough,
+            ),
+          );
+          continue;
+        }
+
+        final updatedSavedShift = existing.copyWith(coworkers: merged);
+        // The dated roster link and the editable shift can diverge after a
+        // manual change. Protect names in either record from silent removal.
+        final removesSavedName = [...existing.coworkers, ...savedCoworkers].any(
+          (saved) => !merged.any(
+            (name) => name.trim().toLowerCase() == saved.trim().toLowerCase(),
+          ),
+        );
+        rows[index] = _ImportRow(
+          proposal: ScheduleImportProposal(
+            item: updatedSavedShift,
+            sourceText: row.proposal.sourceText,
+          ),
+          existing: existing,
+          included: !removesSavedName,
+          coworkerOnly: true,
+          requiresCoworkerReplacementConfirmation: removesSavedName,
+          rosterOccurrenceDate: occurrenceDate,
+          sourceName: sourceName,
+        );
+      }
+    }
+    return (rows, notices);
   }
 
   ScheduleImportProposal _withLocalLegendMeaning(
@@ -985,8 +2641,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       return proposal;
     }
     final normalizedCode = item.code!.trim().toLowerCase();
-    final normalizedEmployer = item.employerName?.trim().toLowerCase() ?? '';
-    final matchingLegends = legends.where((legend) {
+    final normalizedEmployer =
+        (item.employerName?.trim().isNotEmpty == true
+                ? item.employerName
+                : _savedWorkplace)
+            ?.trim()
+            .toLowerCase() ??
+        '';
+    var matchingLegends = legends.where((legend) {
       final legendEmployer = legend.employer.trim().toLowerCase();
       return legend.code.trim().toLowerCase() == normalizedCode &&
           legend.appliesOn(item.startDate) &&
@@ -994,14 +2656,29 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               normalizedEmployer.isEmpty ||
               legendEmployer == normalizedEmployer);
     }).toList();
+    final startMinute = item.intervals.isEmpty
+        ? null
+        : item.intervals.first.startMinute;
+    if (matchingLegends.length > 1 && startMinute != null) {
+      final timed = matchingLegends.where((legend) {
+        if (legend.timeWindows.isEmpty) return false;
+        return legend.timeWindows.any((window) {
+          if (!window.isValid) return false;
+          return window.endDayOffset == 0
+              ? startMinute >= window.startMinute &&
+                    startMinute < window.endMinute
+              : startMinute >= window.startMinute ||
+                    startMinute < window.endMinute;
+        });
+      }).toList();
+      if (timed.isNotEmpty) matchingLegends = timed;
+    }
     final matchedLegend = matchingLegends.length == 1
         ? matchingLegends.single
         : null;
     final existingMeaning = item.codeMeaning?.trim() ?? '';
     final legendMeaning = matchedLegend?.assignmentDetails.trim() ?? '';
-    final meaning = existingMeaning.isNotEmpty
-        ? existingMeaning
-        : legendMeaning;
+    final meaning = legendMeaning.isNotEmpty ? legendMeaning : existingMeaning;
     final titleIsOnlyCode = item.title.trim().toLowerCase() == normalizedCode;
     final codePrefix = RegExp(
       '^\\s*${RegExp.escape(item.code!.trim())}(?:\\s*[-–—:·|]\\s*|\\s+)(.+)\$',
@@ -1012,23 +2689,37 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (!titleIsOnlyCode && !titleHasCodePrefix && meaning == existingMeaning) {
       return proposal;
     }
+    final titleMeaning = meaning.isNotEmpty ? meaning : titleWithoutCode ?? '';
 
-    final titleDefinition = WorkCodeLegend(
-      id: matchedLegend?.id ?? 'imported-code-title',
-      employer: matchedLegend?.employer ?? item.employerName ?? '',
-      code: item.code!,
-      assignmentDetails: meaning,
-      flightIds: matchedLegend?.flightIds ?? const [],
-    );
-    final title = titleIsOnlyCode
-        ? meaning.isEmpty
-              ? 'Work shift'
-              : _rosterEventTitle(titleDefinition)
-        : titleHasCodePrefix
-        ? titleWithoutCode!
+    final titleEmployer =
+        [matchedLegend?.employer, item.employerName, _savedWorkplace]
+            .map((value) => value?.trim() ?? '')
+            .firstWhere((value) => value.isNotEmpty, orElse: () => '');
+    final normalizedMeaning = titleMeaning
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final titleIsMeaningOnly =
+        normalizedMeaning.isNotEmpty &&
+        item.title.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim() ==
+            normalizedMeaning;
+    final generatedTitle =
+        titleIsOnlyCode || titleHasCodePrefix || titleIsMeaningOnly;
+    final title = generatedTitle
+        ? suggestWorkShiftTitle(
+            code: item.code!,
+            confirmedDescription: titleMeaning,
+            employer: titleEmployer,
+            references: matchedLegend?.flightIds ?? const [],
+          )
         : item.title;
     return ScheduleImportProposal(
-      item: item.copyWith(title: title, codeMeaning: meaning),
+      item: item.copyWith(
+        title: title,
+        codeMeaning: titleMeaning,
+        employerName:
+            item.employerName ?? (titleEmployer.isEmpty ? null : titleEmployer),
+      ),
       sourceText: proposal.sourceText,
       studyShiftSeriesId: proposal.studyShiftSeriesId,
       studyShiftExpandedThrough: proposal.studyShiftExpandedThrough,
@@ -1065,10 +2756,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             ? null
             : _takeMatchingSavedDayMarker(proposed, existingItems, matchedIds));
     if (existing != null) matchedIds.add(existing.id);
-    final matchedProposal = existing == null || existing.id == proposed.id
-        ? proposal
+    final matchedProposal = existing == null
+        ? _withDefaultShiftReminder(proposal)
         : ScheduleImportProposal(
-            item: _withItemId(proposed, existing.id),
+            item: _withItemId(proposed, existing),
             sourceText: proposal.sourceText,
           );
     return _ImportRow(
@@ -1076,6 +2767,24 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       existing: existing,
       included: existing == null && !semanticMatch.ambiguous,
       ambiguousMatch: semanticMatch.ambiguous,
+    );
+  }
+
+  ScheduleImportProposal _withDefaultShiftReminder(
+    ScheduleImportProposal proposal,
+  ) {
+    final item = proposal.item;
+    if (item.kind != ScheduleKind.work ||
+        item.workCategory != WorkCategory.shift ||
+        item.hasNoTime ||
+        item.reminderMinutesBefore != null) {
+      return proposal;
+    }
+    return ScheduleImportProposal(
+      item: item.copyWith(reminderMinutesBefore: 30),
+      sourceText: proposal.sourceText,
+      studyShiftSeriesId: proposal.studyShiftSeriesId,
+      studyShiftExpandedThrough: proposal.studyShiftExpandedThrough,
     );
   }
 
@@ -1168,29 +2877,34 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   Future<bool> _confirmOcrMetrics() async {
+    // Time spent reading and deciding on this disclosure is not document
+    // processing time. Keep the progress display honest while it is open.
+    final wasRunning = _processingStopwatch.isRunning;
+    if (wasRunning) _processingStopwatch.stop();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Before using OCR'),
+        title: const Text('Document privacy'),
         content: const Text(
-          'The selected file and recognized text stay on this device. '
-          'Google ML Kit may send technical diagnostics and usage or '
-          'performance metrics, such as device and app details or processing '
-          'sizes. This applies only to this OCR import. Continue only if you '
-          'are comfortable with that.',
+          'StudyShift reads this file on device. '
+          'Google may receive technical usage metrics from ML Kit. '
+          'Your document and recognized text are not sent.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child: const Text('Not now'),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Continue once'),
+            child: const Text('Continue'),
           ),
         ],
       ),
     );
+    if (wasRunning && mounted && confirmed == true) {
+      _processingStopwatch.start();
+    }
     return confirmed == true;
   }
 
@@ -1227,6 +2941,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
         _rosterDateOverrides = const {};
         _rosterDatesConfirmed = false;
+        _partialRosterDatesAcknowledged = false;
+        _rosterDateCoverageNotice = null;
       });
     }
   }
@@ -1250,6 +2966,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       };
       if (columnIndex == 0) _rosterFirstDate = _rosterDateOverrides[0];
       _rosterDatesConfirmed = false;
+      _partialRosterDatesAcknowledged = false;
+      _rosterDateCoverageNotice = null;
     });
   }
 
@@ -1263,7 +2981,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         !_rosterDatesConfirmed) {
       return;
     }
-    final localizations = MaterialLocalizations.of(context);
     final table = detection.candidates[_selectedRosterTable];
     if (selectedRow < 0 || selectedRow >= table.rows.length) return;
     final lowerSourceName = _sourceName?.toLowerCase() ?? '';
@@ -1275,14 +2992,53 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ? 'xlsx-roster-table'
         : 'image-ocr';
     try {
-      final selection = const RosterGridSelectionResolver().resolve(
+      const resolver = RosterGridSelectionResolver();
+      final selection = resolver.resolve(
         detection: detection,
         candidateIndex: _selectedRosterTable,
         selectedRowIndex: selectedRow,
         firstDate: firstDate,
         dateOverrides: _rosterDateOverrides,
       );
-      final dates = selection.cells.map((cell) => cell.date).toList();
+      final linkedPages = resolver.resolveContiguousPagesForPerson(
+        detection: detection,
+        candidateIndex: _selectedRosterTable,
+        selectedRowIndex: selectedRow,
+        firstDate: firstDate,
+        dateOverrides: _rosterDateOverrides,
+      );
+      final pageSelections =
+          linkedPages ??
+          [
+            RosterGridPageSelection(
+              candidateIndex: _selectedRosterTable,
+              rowIndex: selectedRow,
+              selection: selection,
+            ),
+          ];
+      final sourceCells =
+          <
+            ({
+              int candidateIndex,
+              int rowIndex,
+              int columnIndex,
+              RosterGridSelectionCell cell,
+            })
+          >[
+            for (final page in pageSelections)
+              for (
+                var columnIndex = 0;
+                columnIndex < page.selection.cells.length;
+                columnIndex++
+              )
+                (
+                  candidateIndex: page.candidateIndex,
+                  rowIndex: page.rowIndex,
+                  columnIndex: columnIndex,
+                  cell: page.selection.cells[columnIndex],
+                ),
+          ];
+      final dates = sourceCells.map((source) => source.cell.date).toList();
       final deviceZone = await ref.read(deviceTimeZoneIdProvider.future);
       final rosterZone = _rosterTimeZoneId?.trim().isNotEmpty == true
           ? _rosterTimeZoneId!.trim()
@@ -1301,7 +3057,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .read(workCodeLegendRepositoryProvider)
           .getItems();
       final proposedDefinitions = <WorkCodeLegend>[];
+      final currentRosterDefinitions = <WorkCodeLegend>[];
       final definitionConflicts = <WorkCodeLegend>[];
+      final definitionConflictPeers = <String, List<WorkCodeLegend>>{};
       if (_rosterDatesConfirmed && dates.isNotEmpty) {
         final orderedDates = [...dates]..sort((a, b) => a.compareTo(b));
         final first = orderedDates.first;
@@ -1315,14 +3073,69 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               .add(parsed);
         }
         for (final codeEntries in parsedByCode.values) {
-          if (codeEntries.length > 1) {
+          final uniqueEntries = <WorkCodeLegend>[];
+          for (final entry in codeEntries) {
+            final equivalentIndex = uniqueEntries.indexWhere(
+              (known) =>
+                  _sameLegendWindows(known.timeWindows, entry.timeWindows) &&
+                  known.employer.trim().toLowerCase() ==
+                      entry.employer.trim().toLowerCase() &&
+                  _sameLegendAssignment(known, entry),
+            );
+            if (equivalentIndex >= 0) {
+              final known = uniqueEntries[equivalentIndex];
+              final references = [...known.flightIds];
+              for (final reference in entry.flightIds) {
+                if (!references.any(
+                  (saved) => saved.toLowerCase() == reference.toLowerCase(),
+                )) {
+                  references.add(reference);
+                }
+              }
+              uniqueEntries[equivalentIndex] = known.copyWith(
+                flightIds: references,
+              );
+              continue;
+            }
+            uniqueEntries.add(entry);
+          }
+          if (uniqueEntries.length > 1) {
             // Multiple incompatible definitions for one code cannot share
             // an effective period. Leave them for manual review.
-            definitionConflicts.addAll(codeEntries);
+            final datedEntries = [
+              for (final entry in uniqueEntries)
+                entry.copyWith(
+                  employer: entry.employer.trim().isEmpty
+                      ? (_savedWorkplace?.trim() ?? '')
+                      : entry.employer,
+                  effectiveStartDate: CivilDate(
+                    first.year,
+                    first.month,
+                    first.day,
+                  ),
+                  effectiveEndDate: CivilDate(last.year, last.month, last.day),
+                ),
+            ];
+            definitionConflicts.addAll(datedEntries);
+            for (final entry in datedEntries) {
+              definitionConflictPeers[entry.id] = [
+                for (final peer in datedEntries)
+                  if (peer.id != entry.id) peer,
+                for (final saved in legends)
+                  if (saved.code.trim().toUpperCase() ==
+                          entry.code.trim().toUpperCase() &&
+                      saved.overlapsEffectivePeriod(entry))
+                    saved,
+              ];
+            }
             continue;
           }
-          final parsed = codeEntries.single;
+          if (uniqueEntries.isEmpty) continue;
+          final parsed = uniqueEntries.single;
           final imported = parsed.copyWith(
+            employer: parsed.employer.trim().isEmpty
+                ? (_savedWorkplace?.trim() ?? '')
+                : parsed.employer,
             effectiveStartDate: CivilDate(first.year, first.month, first.day),
             effectiveEndDate: CivilDate(last.year, last.month, last.day),
           );
@@ -1331,22 +3144,34 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 saved.code.trim().toUpperCase() ==
                 imported.code.trim().toUpperCase(),
           );
-          final overlaps = sameCode
-              .where((saved) => saved.overlapsEffectivePeriod(imported))
-              .toList();
-          if (overlaps.isNotEmpty) {
-            final identical = overlaps.any(
-              (saved) =>
-                  _sameLegendWindows(saved.timeWindows, imported.timeWindows) &&
-                  saved.assignmentDetails.trim().toLowerCase() ==
-                      imported.assignmentDetails.trim().toLowerCase() &&
-                  _sameLegendFlights(saved.flightIds, imported.flightIds),
-            );
-            if (!identical) definitionConflicts.add(imported);
+          final identicalDefinition = sameCode.any(
+            (saved) =>
+                _sameLegendWindows(saved.timeWindows, imported.timeWindows) &&
+                saved.employer.trim().toLowerCase() ==
+                    imported.employer.trim().toLowerCase() &&
+                _sameLegendAssignment(saved, imported) &&
+                setEquals(
+                  saved.flightIds.map((id) => id.trim().toUpperCase()).toSet(),
+                  imported.flightIds
+                      .map((id) => id.trim().toUpperCase())
+                      .toSet(),
+                ) &&
+                saved.coversPeriod(
+                  CivilDate(first.year, first.month, first.day),
+                  CivilDate(last.year, last.month, last.day),
+                ),
+          );
+          if (identicalDefinition) {
+            currentRosterDefinitions.add(imported);
             continue;
           }
+          // A newer roster replaces the current same-employer code. Saved
+          // definitions can inform historical occurrences, but must not make
+          // the new roster's cells ambiguous during this preview.
+          currentRosterDefinitions.add(imported);
           final idSeed = [
             _sourceName ?? '',
+            imported.employer.trim().toLowerCase(),
             imported.code,
             imported.effectiveStartDate,
             imported.effectiveEndDate,
@@ -1368,7 +3193,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
         }
       }
-      final legendsForDrafts = [...legends, ...proposedDefinitions];
+      final replacingCodeKeys = {
+        for (final entry in proposedDefinitions)
+          '${entry.employer.trim().toLowerCase()}|${entry.code.trim().toUpperCase()}',
+      };
+      final legendsForDrafts = [
+        for (final saved in legends)
+          if (!replacingCodeKeys.contains(
+            '${saved.employer.trim().toLowerCase()}|${saved.code.trim().toUpperCase()}',
+          ))
+            saved,
+        ...proposedDefinitions,
+      ];
       final existingItems = await ref
           .read(scheduleRepositoryProvider)
           .getItems();
@@ -1385,17 +3221,39 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .toList();
       final matchedIds = <String>{};
       final proposals = <_ImportRow>[];
-      final unresolved = <String>[];
-      for (
-        var columnIndex = 0;
-        columnIndex < selection.cells.length;
-        columnIndex++
-      ) {
-        final cell = selection.cells[columnIndex];
-        if (cell.rawCode.isEmpty) continue;
-        if (cell.needsReview) {
+      final unresolved = <_RosterCellReview>[];
+      for (final source in sourceCells) {
+        final table = detection.candidates[source.candidateIndex];
+        final selectedRow = source.rowIndex;
+        final columnIndex = source.columnIndex;
+        final cell = source.cell;
+        final date = cell.date;
+        if (cell.needsReview && !canAutomaticallyResolveRosterCodeCell(cell)) {
           unresolved.add(
-            '${localizations.formatMediumDate(dates[columnIndex])} · ${cell.rawCode}',
+            _RosterCellReview(
+              date: date,
+              rawCode: cell.rawCode,
+              columnIndex: columnIndex,
+              candidateIndex: source.candidateIndex,
+              rowIndex: selectedRow,
+              visualReviewRequired: cell.requiresVisualReview,
+              alternatives: cell.alternatives,
+            ),
+          );
+          continue;
+        }
+        if (cell.rawCode.isEmpty) {
+          if (isExplicitNoScheduleItemMeaning(cell.visualMeaning)) {
+            continue;
+          }
+          unresolved.add(
+            _RosterCellReview(
+              date: date,
+              rawCode: '',
+              columnIndex: columnIndex,
+              candidateIndex: source.candidateIndex,
+              rowIndex: selectedRow,
+            ),
           );
           continue;
         }
@@ -1413,11 +3271,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             id: 'roster-ocr-$key',
             kind: ScheduleKind.work,
             title: 'Day off',
-            startDate: CivilDate(
-              dates[columnIndex].year,
-              dates[columnIndex].month,
-              dates[columnIndex].day,
-            ),
+            startDate: CivilDate(date.year, date.month, date.day),
             intervals: const [],
             code: normalizedCell,
             codeMeaning: 'Day off',
@@ -1444,31 +3298,43 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           proposals.add(
             reviewRow.copyWith(
               included:
+                  !_visualVerificationIncomplete &&
                   (reviewRow.existing == null || reviewRow.coworkerOnly) &&
                   !reviewRow.ambiguousMatch,
             ),
           );
           continue;
         }
-        final matches = cell.needsReview
-            ? const <WorkCodeLegend>[]
-            : legendsForDrafts.where((legend) {
-                return legend.code.trim().toUpperCase() == normalizedCell &&
-                    legend.appliesOn(
-                      CivilDate(
-                        dates[columnIndex].year,
-                        dates[columnIndex].month,
-                        dates[columnIndex].day,
-                      ),
-                    );
-              }).toList();
-        final legend =
-            matches.length == 1 && matches.single.timeWindows.isNotEmpty
-            ? matches.single
-            : null;
+        final matches = legendsForDrafts.where((legend) {
+          return legend.code.trim().toUpperCase() == normalizedCell &&
+              legend.matchesWorkplace(_savedWorkplace);
+        }).toList();
+        final legend = selectCurrentRosterWorkCodeDefinition(
+          matches,
+          CivilDate(date.year, date.month, date.day),
+        );
         if (legend == null) {
           unresolved.add(
-            '${localizations.formatMediumDate(dates[columnIndex])} · ${cell.rawCode}',
+            _RosterCellReview(
+              date: date,
+              rawCode: cell.rawCode,
+              columnIndex: columnIndex,
+              candidateIndex: source.candidateIndex,
+              rowIndex: selectedRow,
+            ),
+          );
+          continue;
+        }
+        final nonTimedCategory = nonTimedRosterCategory(legend);
+        if (legend.timeWindows.isEmpty && nonTimedCategory == null) {
+          unresolved.add(
+            _RosterCellReview(
+              date: date,
+              rawCode: cell.rawCode,
+              columnIndex: columnIndex,
+              candidateIndex: source.candidateIndex,
+              rowIndex: selectedRow,
+            ),
           );
           continue;
         }
@@ -1488,12 +3354,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           selectedRow: selectedRow,
           columnIndex: columnIndex,
           code: normalizedCell,
-          date: CivilDate(
-            dates[columnIndex].year,
-            dates[columnIndex].month,
-            dates[columnIndex].day,
-          ),
-          legends: legendsForDrafts,
+          date: CivilDate(date.year, date.month, date.day),
+          legends: legendsForDrafts
+              .where((entry) => entry.matchesWorkplace(_savedWorkplace))
+              .toList(growable: false),
           coworkerScope: _rosterCoworkerScope,
         );
         final key = sha256
@@ -1503,23 +3367,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               ),
             )
             .toString();
-        final title = _rosterEventTitle(legend);
+        final title = _rosterEventTitle(legend, workplace: _savedWorkplace);
         final item = ScheduleItem(
           id: 'roster-ocr-$key',
           kind: ScheduleKind.work,
           title: title,
-          startDate: CivilDate(
-            dates[columnIndex].year,
-            dates[columnIndex].month,
-            dates[columnIndex].day,
-          ),
+          startDate: CivilDate(date.year, date.month, date.day),
           intervals: intervals,
           timeZoneId: rosterZone,
           code: legend.code,
           codeMeaning: legend.assignmentDetails,
           coworkers: coworkers,
           employerName: legend.employer,
-          workCategory: WorkCategory.shift,
+          workCategory: nonTimedCategory ?? WorkCategory.shift,
           importProvenance: ScheduleImportProvenance(
             format: importFormat,
             uid: 'roster-cell-$key',
@@ -1532,6 +3392,39 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           item: item,
           sourceText: sourceText,
         );
+        final splitMatches = _matchingSavedSplitRosterBlocks(
+          item,
+          existingOcrItems,
+        );
+        if (splitMatches != null) {
+          for (final existing in splitMatches) {
+            matchedIds.add(existing.id);
+            final mergedCoworkers = [...existing.coworkers];
+            for (final coworker in coworkers) {
+              if (!mergedCoworkers.any(
+                (saved) =>
+                    saved.trim().toLowerCase() == coworker.trim().toLowerCase(),
+              )) {
+                mergedCoworkers.add(coworker);
+              }
+            }
+            final coworkerOnly =
+                mergedCoworkers.length != existing.coworkers.length;
+            proposals.add(
+              _ImportRow(
+                proposal: ScheduleImportProposal(
+                  item: existing.copyWith(coworkers: mergedCoworkers),
+                  sourceText: sourceText,
+                ),
+                existing: existing,
+                included: coworkerOnly && !_visualVerificationIncomplete,
+                coworkerOnly: coworkerOnly,
+                sourceName: _sourceName,
+              ),
+            );
+          }
+          continue;
+        }
         final reviewRow = _ocrReviewRow(
           proposal,
           byId: byId,
@@ -1543,9 +3436,50 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         proposals.add(
           reviewRow.copyWith(
             included:
+                !_visualVerificationIncomplete &&
                 (reviewRow.existing == null || reviewRow.coworkerOnly) &&
                 !reviewRow.ambiguousMatch,
           ),
+        );
+      }
+      if (dates.isNotEmpty) {
+        final orderedDates = [...dates]..sort((a, b) => a.compareTo(b));
+        final first = DateTime(
+          orderedDates.first.year,
+          orderedDates.first.month,
+          orderedDates.first.day,
+        );
+        final last = DateTime(
+          orderedDates.last.year,
+          orderedDates.last.month,
+          orderedDates.last.day,
+        );
+        final coveredDays = {
+          for (final date in dates) DateTime(date.year, date.month, date.day),
+        };
+        for (
+          var offset = 0;
+          offset <= last.difference(first).inDays;
+          offset++
+        ) {
+          final missingDate = first.add(Duration(days: offset));
+          if (!coveredDays.contains(missingDate)) {
+            unresolved.add(_RosterCellReview(date: missingDate, rawCode: ''));
+          }
+        }
+      }
+      final supplementalPreview = _supplementalTimetablePreview;
+      if (supplementalPreview != null &&
+          supplementalPreview.proposals.isNotEmpty) {
+        final localLegends = await ref
+            .read(workCodeLegendRepositoryProvider)
+            .getItems();
+        final reviewedSupplemental = [
+          for (final proposal in supplementalPreview.proposals)
+            _withLocalLegendMeaning(proposal, localLegends),
+        ];
+        proposals.addAll(
+          _matchExistingRows(reviewedSupplemental, existingItems),
         );
       }
       if (!mounted) return;
@@ -1564,27 +3498,55 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           for (var index = 0; index < combinedRows.length; index++)
             if (duplicateIndexes.contains(index))
               combinedRows[index].copyWith(included: false)
+            else if (_visualVerificationIncomplete &&
+                combinedRows[index].effectiveSourceName == currentSource)
+              combinedRows[index].copyWith(included: false)
             else
               combinedRows[index],
         ];
         if (_appendIncoming) _sourceType = ScheduleImportSourceType.batch;
         _appendIncoming = false;
         _unresolvedRosterCells = unresolved;
-        _rosterLegendProposals = proposedDefinitions;
-        _rosterLegendConflicts = definitionConflicts;
-        _selectedRosterLegendIds = proposedDefinitions
-            .where(_rosterLegendParser.isSafeToPreselect)
-            .map((entry) => entry.id)
-            .toSet();
+        final sourceKey = _sourceName ?? '';
+        final previousSourceIds = {
+          for (final definition
+              in _rosterLegendProposalsBySource[sourceKey] ?? const [])
+            definition.id,
+        };
+        _rosterLegendProposalsBySource[sourceKey] = proposedDefinitions;
+        _rosterLegendConflictsBySource[sourceKey] = definitionConflicts;
+        _rosterLegendConflictPeersBySource[sourceKey] = definitionConflictPeers;
+        _rosterLegendProposals = [
+          for (final sourceProposals in _rosterLegendProposalsBySource.values)
+            ...sourceProposals,
+        ];
+        _rosterLegendConflicts = [
+          for (final sourceConflicts in _rosterLegendConflictsBySource.values)
+            ...sourceConflicts,
+        ];
+        final retainedSelections = _selectedRosterLegendIds
+            .difference(previousSourceIds)
+            .intersection(
+              _rosterLegendProposals.map((entry) => entry.id).toSet(),
+            );
+        _selectedRosterLegendIds = {
+          ...retainedSelections,
+          ...proposedDefinitions
+              .where(_rosterLegendParser.isSafeToPreselect)
+              .map((entry) => entry.id),
+        };
         _notices = [
-          ScheduleImportNotice(
-            'Drafts use only the selected staff row and confirmed date columns. Unmatched or ambiguous cells are kept for manual review and never converted into shifts.',
-          ),
+          ...?supplementalPreview?.notices,
+          if (_visualVerificationIncomplete)
+            const ScheduleImportNotice(
+              'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.',
+            ),
           if (duplicates.isNotEmpty)
             ScheduleImportNotice(
               'Matching date and code entries from multiple roster files start unchecked, even if the times differ. Review the row details and select only the correct version.',
             ),
         ];
+        _step = _SmartImportStep.review;
         _error = proposals.isEmpty && unresolved.isEmpty
             ? 'No shift codes were found in the selected row. Check the row choice and date columns.'
             : null;
@@ -1605,6 +3567,455 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'DO',
   }.contains(raw.trim().toUpperCase());
 
+  String? _rosterCorrectionItemId(_RosterCellReview review, String code) {
+    final date = review.date;
+    if (date == null || code.trim().isEmpty) return null;
+    final detection = _rosterDetection;
+    final candidateIndex = review.candidateIndex ?? _selectedRosterTable;
+    final page =
+        detection != null &&
+            candidateIndex >= 0 &&
+            candidateIndex < detection.candidates.length
+        ? detection.candidates[candidateIndex].page
+        : 0;
+    final itemKey = sha256
+        .convert(
+          utf8.encode(
+            '${_sourceName ?? 'roster import'}\n$page\n${date.year}-${date.month}-${date.day}\n${review.columnIndex}\n${code.trim().toUpperCase()}',
+          ),
+        )
+        .toString();
+    return 'roster-correction-$itemKey';
+  }
+
+  String? _manualRosterCellDefinitionId(_RosterCellReview review) {
+    final date = review.date;
+    if (date == null) return null;
+    final detection = _rosterDetection;
+    final candidateIndex = review.candidateIndex ?? _selectedRosterTable;
+    final page =
+        detection != null &&
+            candidateIndex >= 0 &&
+            candidateIndex < detection.candidates.length
+        ? detection.candidates[candidateIndex].page
+        : 0;
+    final day = CivilDate(date.year, date.month, date.day);
+    final cellIdentity = sha256
+        .convert(
+          utf8.encode(
+            '${_sourceName ?? 'roster import'}\n${detection?.sourceText ?? _recognizedText ?? ''}\n$page\n${review.rowIndex ?? _selectedRosterRow ?? ''}\n${review.columnIndex ?? ''}\n$day',
+          ),
+        )
+        .toString();
+    return 'cell-time-$cellIdentity';
+  }
+
+  Future<void> _correctRosterCell(
+    int index, {
+    bool confirmCurrentCode = false,
+    bool visualReviewConfirmed = false,
+  }) async {
+    if (index < 0 || index >= _unresolvedRosterCells.length) return;
+    final review = _unresolvedRosterCells[index];
+    final date = review.date;
+    if (date == null) {
+      setState(
+        () => _error = 'This saved review item has no date. Start the date check again to correct it safely.',
+      );
+      return;
+    }
+    final dateLabel = MaterialLocalizations.of(context).formatMediumDate(date);
+    final enteredCode = confirmCurrentCode
+        ? (review.correctedCode ?? review.rawCode)
+        : await showDialog<String>(
+            context: context,
+            builder: (_) => _RosterCellCorrectionDialog(
+              dateLabel: dateLabel,
+              review: review,
+            ),
+          );
+    final code = enteredCode?.trim().toUpperCase() ?? '';
+    if (code.isEmpty || !mounted) return;
+
+    final sourceName = _sourceName ?? 'roster import';
+    final detection = _rosterDetection;
+    final day = CivilDate(date.year, date.month, date.day);
+    final legacyManualDefinitionId = 'cell-time-$index-$day';
+    // A cell index and date alone collide across unrelated roster files. Keep
+    // the new ID stable for re-correction of this physical source cell.
+    final manualDefinitionId = _manualRosterCellDefinitionId(review)!;
+
+    WorkCodeLegend? definition;
+    var createdDefinitionForCell = false;
+    if (!_isOffMarker(code)) {
+      final saved = await ref.read(workCodeLegendRepositoryProvider).getItems();
+      if (!mounted) return;
+      final newerCodeKeys = {
+        for (final legend in _rosterLegendProposals)
+          '${legend.employer.trim().toLowerCase()}|${legend.code.trim().toUpperCase()}',
+      };
+      final byDefinitionId = {
+        for (final legend in [
+          for (final entry in saved)
+            if (!newerCodeKeys.contains(
+              '${entry.employer.trim().toLowerCase()}|${entry.code.trim().toUpperCase()}',
+            ))
+              entry,
+          ..._rosterLegendProposals,
+        ])
+          legend.id: legend,
+      };
+      final datedDefinitions = byDefinitionId.values
+          .where((legend) {
+            return legend.code.trim().toUpperCase() == code &&
+                legend.matchesWorkplace(_savedWorkplace) &&
+                legend.timeWindows.isNotEmpty;
+          })
+          .toList(growable: false);
+      final currentDefinition = selectCurrentRosterWorkCodeDefinition(
+        datedDefinitions,
+        CivilDate(date.year, date.month, date.day),
+      );
+      final applicableDefinitions = datedDefinitions
+          .where(
+            (legend) =>
+                legend.appliesOn(CivilDate(date.year, date.month, date.day)) ||
+                legend.id == currentDefinition?.id,
+          )
+          .toList(growable: false);
+      // Conflicting times are deliberately excluded from automatic drafts,
+      // but remain valid explicit choices for a single corrected cell.
+      final detectedConflicts = _rosterLegendConflicts
+          .where((legend) {
+            return legend.code.trim().toUpperCase() == code &&
+                legend.matchesWorkplace(_savedWorkplace) &&
+                legend.timeWindows.isNotEmpty &&
+                legend.appliesOn(CivilDate(date.year, date.month, date.day));
+          })
+          .toList(growable: false);
+      final preferredDefinition = selectCurrentRosterWorkCodeDefinition(
+        applicableDefinitions,
+        CivilDate(date.year, date.month, date.day),
+      );
+      final candidates = detectedConflicts.isNotEmpty
+          ? [...applicableDefinitions, ...detectedConflicts]
+          : preferredDefinition == null
+          ? applicableDefinitions
+          : [preferredDefinition];
+      if (candidates.isEmpty) {
+        definition = await showDialog<WorkCodeLegend>(
+          context: context,
+          builder: (_) => WorkCodeLegendEditorDialog(
+            rosterDateLabel: dateLabel,
+            persistOnSave: false,
+            suggestion: WorkCodeLegend(
+              id: manualDefinitionId,
+              employer: _savedWorkplace ?? '',
+              code: code,
+              effectiveStartDate: day,
+              effectiveEndDate: day,
+            ),
+          ),
+        );
+        createdDefinitionForCell = definition != null;
+      } else {
+        definition = candidates.length == 1
+            ? candidates.single
+            : await showDialog<WorkCodeLegend>(
+                context: context,
+                builder: (dialogContext) => SimpleDialog(
+                  title: const Text('Choose the correct shift time'),
+                  children: [
+                    for (final option in candidates)
+                      SimpleDialogOption(
+                        key: ValueKey('roster-cell-definition-${option.id}'),
+                        onPressed: () =>
+                            Navigator.of(dialogContext).pop(option),
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            '${detectedConflicts.any((entry) => entry.id == option.id) ? 'Detected in this roster' : 'Saved'} · ${option.code} · ${option.assignmentDetails}',
+                          ),
+                          subtitle: Text(
+                            option.timeWindows
+                                .map(
+                                  (window) => _formatLegendWindow(
+                                    dialogContext,
+                                    window,
+                                  ),
+                                )
+                                .join(' / '),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+      }
+      if (definition == null || !mounted) return;
+      // The selected conflicting definition supplies this occurrence only;
+      // keep the saved definition and its effective period untouched.
+      if (detectedConflicts.any((entry) => entry.id == definition!.id)) {
+        final day = CivilDate(date.year, date.month, date.day);
+        definition = definition.copyWith(
+          effectiveStartDate: day,
+          effectiveEndDate: day,
+        );
+      }
+    }
+
+    final correctedSource = review.rawCode.trim().isEmpty
+        ? 'Missing roster cell corrected to $code'
+        : 'Roster cell ${review.rawCode} corrected to $code';
+    final correctionItemId = _rosterCorrectionItemId(review, code)!;
+    final previousItemId = review.correctedCode == null
+        ? null
+        : _rosterCorrectionItemId(review, review.correctedCode!);
+    final offMarker = _isOffMarker(code);
+    final selectedRow = review.rowIndex ?? _selectedRosterRow;
+    final candidateIndex = review.candidateIndex ?? _selectedRosterTable;
+    final table =
+        detection != null &&
+            candidateIndex >= 0 &&
+            candidateIndex < detection.candidates.length
+        ? detection.candidates[candidateIndex]
+        : null;
+    final coworkers =
+        offMarker ||
+            table == null ||
+            selectedRow == null ||
+            review.columnIndex == null
+        ? const <String>[]
+        : const RosterGridImportParser().coworkersForCell(
+            table,
+            selectedRow: selectedRow,
+            columnIndex: review.columnIndex!,
+            code: code,
+            selectedCodeConfirmed: true,
+            date: CivilDate(date.year, date.month, date.day),
+            legends:
+                {
+                      for (final legend
+                          in await ref
+                              .read(workCodeLegendRepositoryProvider)
+                              .getItems())
+                        legend.id: legend,
+                      for (final legend in _rosterLegendProposals)
+                        legend.id: legend,
+                      for (final legend in [?definition]) legend.id: legend,
+                    }.values
+                    .where((entry) => entry.matchesWorkplace(_savedWorkplace))
+                    .toList(growable: false),
+            coworkerScope: _rosterCoworkerScope,
+          );
+    if (!mounted) return;
+    final deviceZone = await ref.read(deviceTimeZoneIdProvider.future);
+    final rosterZone = _rosterTimeZoneId?.trim().isNotEmpty == true
+        ? _rosterTimeZoneId!.trim()
+        : deviceZone;
+    final lowerSourceName = sourceName.toLowerCase();
+    final importFormat = lowerSourceName.endsWith('.pdf')
+        ? 'pdf-ocr'
+        : lowerSourceName.endsWith('.csv')
+        ? 'csv-roster-table'
+        : lowerSourceName.endsWith('.xlsx')
+        ? 'xlsx-roster-table'
+        : 'image-ocr';
+    final item = ScheduleItem(
+      id: correctionItemId,
+      kind: ScheduleKind.work,
+      title: offMarker
+          ? 'Day off'
+          : _rosterEventTitle(definition!, workplace: _savedWorkplace),
+      startDate: CivilDate(date.year, date.month, date.day),
+      intervals: offMarker
+          ? const []
+          : definition!.timeWindows
+                .map(
+                  (window) => EventInterval(
+                    startDayOffset: 0,
+                    startMinute: window.startMinute,
+                    endDayOffset: window.endDayOffset,
+                    endMinute: window.endMinute,
+                  ),
+                )
+                .toList(growable: false),
+      timeZoneId: offMarker ? null : rosterZone,
+      code: code,
+      codeMeaning: offMarker ? 'Day off' : definition!.assignmentDetails,
+      coworkers: coworkers,
+      employerName: offMarker ? null : definition!.employer,
+      workCategory: offMarker ? WorkCategory.dayOff : WorkCategory.shift,
+      importProvenance: ScheduleImportProvenance(
+        format: importFormat,
+        uid: correctionItemId,
+        sourceName: sourceName,
+        sourceText: correctedSource,
+        importedAt: DateTime.now().toUtc(),
+      ),
+    );
+    final existingItems = await ref.read(scheduleRepositoryProvider).getItems();
+    final coworkerRows = existingItems.where(_canMatchOcrProposal).toList();
+    final occurrenceAssignments = await ref
+        .read(workOccurrenceCoworkerRepositoryProvider)
+        .getAll();
+    final reviewRow = _ocrReviewRow(
+      ScheduleImportProposal(item: item, sourceText: correctedSource),
+      byId: {for (final savedItem in existingItems) savedItem.id: savedItem},
+      unusedExistingOcrItems: coworkerRows,
+      matchedOcrIds: <String>{},
+      rosterProposal: true,
+      occurrenceCoworkersByKey: {
+        for (final assignment in occurrenceAssignments)
+          '${assignment.shiftItemId}|${assignment.occurrenceDate}': assignment,
+      },
+      sourceName: sourceName,
+    );
+    if (!mounted) return;
+    setState(() {
+      // A second decision about the same physical cell replaces its earlier
+      // proposal. Visual confirmation must not create a duplicate shift.
+      _rows = [
+        for (final row in _rows)
+          if (row.proposal.item.id != correctionItemId &&
+              row.proposal.item.id != previousItemId)
+            row,
+        reviewRow,
+      ];
+      _unresolvedRosterCells = [
+        for (
+          var cellIndex = 0;
+          cellIndex < _unresolvedRosterCells.length;
+          cellIndex++
+        )
+          if (cellIndex == index)
+            _unresolvedRosterCells[cellIndex].copyWith(
+              correctedCode: code,
+              visualReviewConfirmed:
+                  _unresolvedRosterCells[cellIndex].visualReviewConfirmed ||
+                  visualReviewConfirmed,
+            )
+          else
+            _unresolvedRosterCells[cellIndex],
+      ];
+      final selectedDefinition = definition;
+      final sourceKey = _sourceName ?? '';
+      final priorSourceDefinitions =
+          _rosterLegendProposalsBySource[sourceKey] ?? const <WorkCodeLegend>[];
+      if (priorSourceDefinitions.any(
+            (entry) =>
+                entry.id == manualDefinitionId ||
+                entry.id == legacyManualDefinitionId,
+          ) ||
+          createdDefinitionForCell) {
+        _rosterLegendProposalsBySource[sourceKey] = [
+          for (final entry in priorSourceDefinitions)
+            if (entry.id != manualDefinitionId &&
+                entry.id != legacyManualDefinitionId)
+              entry,
+          if (createdDefinitionForCell && selectedDefinition != null)
+            selectedDefinition,
+        ];
+        _rosterLegendProposals = [
+          for (final definitions in _rosterLegendProposalsBySource.values)
+            ...definitions,
+        ];
+        _selectedRosterLegendIds = {
+          ..._selectedRosterLegendIds.where(
+            (id) => id != manualDefinitionId && id != legacyManualDefinitionId,
+          ),
+        };
+      }
+      if (selectedDefinition != null &&
+          _rosterLegendProposals.any(
+            (entry) => entry.id == selectedDefinition.id,
+          )) {
+        _selectedRosterLegendIds = {
+          ..._selectedRosterLegendIds,
+          selectedDefinition.id,
+        };
+      }
+      _error = null;
+    });
+  }
+
+  Future<void> _confirmRosterCellVisualMeaning(int index) async {
+    if (index < 0 || index >= _unresolvedRosterCells.length) return;
+    final review = _unresolvedRosterCells[index];
+    if (!review.visualReviewRequired || review.visualReviewConfirmed) return;
+    final date = review.date;
+    if (date == null) {
+      setState(
+        () => _error = 'This review item has no date. Check the date mapping again before importing it.',
+      );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => _RosterCellVisualConfirmationDialog(
+        review: review,
+        dateLabel: MaterialLocalizations.of(context).formatMediumDate(date),
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _correctRosterCell(
+        index,
+        confirmCurrentCode: true,
+        visualReviewConfirmed: true,
+      );
+    }
+  }
+
+  void _excludeRosterCell(int index) {
+    if (index < 0 || index >= _unresolvedRosterCells.length) return;
+    final review = _unresolvedRosterCells[index];
+    final correctionItemId = review.correctedCode == null
+        ? null
+        : _rosterCorrectionItemId(review, review.correctedCode!);
+    final manualDefinitionId = _manualRosterCellDefinitionId(review);
+    final legacyDefinitionId = review.date == null
+        ? null
+        : 'cell-time-$index-${CivilDate(review.date!.year, review.date!.month, review.date!.day)}';
+    setState(() {
+      if (correctionItemId != null) {
+        _rows = [
+          for (final row in _rows)
+            if (row.proposal.item.id != correctionItemId) row,
+        ];
+      }
+      final sourceKey = _sourceName ?? '';
+      final retainedDefinitions = [
+        for (final definition
+            in _rosterLegendProposalsBySource[sourceKey] ??
+                const <WorkCodeLegend>[])
+          if (definition.id != manualDefinitionId &&
+              definition.id != legacyDefinitionId)
+            definition,
+      ];
+      _rosterLegendProposalsBySource[sourceKey] = retainedDefinitions;
+      _rosterLegendProposals = [
+        for (final definitions in _rosterLegendProposalsBySource.values)
+          ...definitions,
+      ];
+      _selectedRosterLegendIds = {
+        for (final id in _selectedRosterLegendIds)
+          if (id != manualDefinitionId && id != legacyDefinitionId) id,
+      };
+      _unresolvedRosterCells = [
+        for (
+          var cellIndex = 0;
+          cellIndex < _unresolvedRosterCells.length;
+          cellIndex++
+        )
+          if (cellIndex == index)
+            _unresolvedRosterCells[cellIndex].copyWith(excluded: true)
+          else
+            _unresolvedRosterCells[cellIndex],
+      ];
+      _error = null;
+    });
+  }
+
   String _formatLegendWindow(BuildContext context, WorkCodeTimeWindow window) {
     final start = TimeOfDay(
       hour: window.startMinute ~/ 60,
@@ -1620,18 +4031,50 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   bool _sameLegendWindows(
     List<WorkCodeTimeWindow> left,
     List<WorkCodeTimeWindow> right,
-  ) =>
-      left.length == right.length &&
-      List.generate(
-        left.length,
-        (index) => index,
-      ).every((index) => left[index] == right[index]);
+  ) {
+    if (left.length != right.length) return false;
+    int compare(WorkCodeTimeWindow a, WorkCodeTimeWindow b) {
+      final start = a.startMinute.compareTo(b.startMinute);
+      if (start != 0) return start;
+      final end = a.endMinute.compareTo(b.endMinute);
+      if (end != 0) return end;
+      return a.endDayOffset.compareTo(b.endDayOffset);
+    }
 
-  bool _sameLegendFlights(List<String> left, List<String> right) =>
-      left.length == right.length &&
-      List.generate(left.length, (index) => index).every(
-        (index) => left[index].toUpperCase() == right[index].toUpperCase(),
-      );
+    final sortedLeft = [...left]..sort(compare);
+    final sortedRight = [...right]..sort(compare);
+    return List.generate(
+      sortedLeft.length,
+      (index) => index,
+    ).every((index) => sortedLeft[index] == sortedRight[index]);
+  }
+
+  bool _sameLegendAssignment(WorkCodeLegend left, WorkCodeLegend right) {
+    String meaningWithoutReferences(WorkCodeLegend entry) {
+      var meaning = entry.assignmentDetails;
+      for (final reference in entry.flightIds) {
+        if (reference.trim().isNotEmpty) {
+          meaning = meaning.replaceAll(
+            RegExp(RegExp.escape(reference), caseSensitive: false),
+            ' ',
+          );
+        }
+      }
+      return meaning
+          .replaceAll(
+            RegExp(
+              r'\b[A-Z]{1,3}\s*\d{2,6}(?:/\d{1,4})?\b',
+              caseSensitive: false,
+            ),
+            ' ',
+          )
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+          .trim();
+    }
+
+    return meaningWithoutReferences(left) == meaningWithoutReferences(right);
+  }
 
   bool _isImportedWorkRow(_ImportRow row) {
     final item = row.proposal.item;
@@ -1643,6 +4086,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     for (final row in rows)
       if (_isImportedWorkRow(row)) row.effectiveSourceName!,
   }.length;
+
+  int _batchFileCount(List<_ImportRow> rows) => {
+    for (final row in rows)
+      if (row.effectiveSourceName?.trim().isNotEmpty == true)
+        row.effectiveSourceName!,
+  }.length;
+
+  List<String> _legendProvenanceDetails(WorkCodeLegend definition) {
+    if (_rosterLegendProposalsBySource.length <= 1) return const [];
+    for (final entry in _rosterLegendProposalsBySource.entries) {
+      if (entry.value.any((proposal) => proposal.id == definition.id)) {
+        return ['Source: ${entry.key}'];
+      }
+    }
+    return const [];
+  }
 
   Map<String, List<int>> _duplicateBatchGroups(List<_ImportRow> rows) {
     final grouped = <String, List<int>>{};
@@ -1695,10 +4154,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         : _OcrMatchResult(item: exactIdMatch);
     final existing = match.item;
     if (existing != null) matchedOcrIds.add(existing.id);
-    var matchedProposal = existing == null || existing.id == proposal.item.id
-        ? proposal
+    var matchedProposal = existing == null
+        ? _withDefaultShiftReminder(proposal)
         : ScheduleImportProposal(
-            item: _withItemId(proposal.item, existing.id),
+            item: _withItemId(proposal.item, existing),
             sourceText: proposal.sourceText,
           );
     var coworkerOnly = false;
@@ -1706,10 +4165,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (existing != null && rosterProposal && !match.ambiguous) {
       final isRecurring = existing.recurrence != null;
       final occurrenceDate = proposal.item.startDate;
+      final savedOccurrence =
+          occurrenceCoworkersByKey['${existing.id}|$occurrenceDate'];
       final priorCoworkers = isRecurring
-          ? occurrenceCoworkersByKey['${existing.id}|$occurrenceDate']
-                    ?.coworkers ??
-                const <String>[]
+          ? savedOccurrence?.coworkers ?? const <String>[]
           : existing.coworkers;
       final mergedCoworkers = [...priorCoworkers];
       for (final name in proposal.item.coworkers) {
@@ -1722,6 +4181,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       coworkerOnly = mergedCoworkers.length != existing.coworkers.length;
       if (isRecurring) {
         coworkerOnly = mergedCoworkers.length != priorCoworkers.length;
+        rosterOccurrenceDate = occurrenceDate;
+      } else if (proposal.item.importProvenance?.uid.startsWith(
+                'roster-correction-',
+              ) ==
+              true &&
+          proposal.item.coworkers.isNotEmpty &&
+          (savedOccurrence == null ||
+              mergedCoworkers.length != savedOccurrence.coworkers.length)) {
+        // A source-identified roster row can repair a missing dated link even
+        // when the older schedule row already contains the same names.
+        coworkerOnly = true;
         rosterOccurrenceDate = occurrenceDate;
       }
       if (coworkerOnly) {
@@ -1820,6 +4290,32 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
+  List<ScheduleItem>? _matchingSavedSplitRosterBlocks(
+    ScheduleItem proposed,
+    List<ScheduleItem> candidates,
+  ) {
+    if (proposed.intervals.length < 2) return null;
+    final matches = candidates
+        .where(
+          (saved) =>
+              saved.recurrence == null &&
+              saved.timeZoneId == proposed.timeZoneId &&
+              _sameRosterShift(saved, proposed),
+        )
+        .toList(growable: false);
+    if (matches.length < 2) return null;
+
+    final expected = [...proposed.intervals]
+      ..sort((a, b) => a.startEpochMinute.compareTo(b.startEpochMinute));
+    final actual = matches.expand((saved) => saved.intervals).toList()
+      ..sort((a, b) => a.startEpochMinute.compareTo(b.startEpochMinute));
+    if (actual.length != expected.length) return null;
+    for (var index = 0; index < expected.length; index++) {
+      if (actual[index] != expected[index]) return null;
+    }
+    return matches;
+  }
+
   bool _matchesRosterIdentity(
     ScheduleItem saved,
     CoworkerRosterAssignment assignment,
@@ -1842,36 +4338,38 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             savedEmployer == proposedEmployer);
   }
 
-  ScheduleItem _withItemId(ScheduleItem item, String id) => ScheduleItem(
-    id: id,
-    kind: item.kind,
-    title: item.title,
-    startDate: item.startDate,
-    intervals: item.intervals,
-    timeZoneId: item.timeZoneId,
-    code: item.code,
-    codeMeaning: item.codeMeaning,
-    employerName: item.employerName,
-    departmentName: item.departmentName,
-    jobRole: item.jobRole,
-    location: item.location,
-    notes: item.notes,
-    reportingInstruction: item.reportingInstruction,
-    supervisorName: item.supervisorName,
-    supervisorPhone: item.supervisorPhone,
-    contactName: item.contactName,
-    contactPhone: item.contactPhone,
-    coworkers: item.coworkers,
-    academicTermId: item.academicTermId,
-    recurrence: item.recurrence,
-    workCategory: item.workCategory,
-    deadlineType: item.deadlineType,
-    isDayOff: item.isDayOff,
-    allDay: item.allDay,
-    isCompleted: item.isCompleted,
-    importProvenance: item.importProvenance,
-    reminderMinutesBefore: item.reminderMinutesBefore,
-  );
+  ScheduleItem _withItemId(ScheduleItem item, ScheduleItem existing) =>
+      ScheduleItem(
+        id: existing.id,
+        kind: item.kind,
+        title: item.title,
+        startDate: item.startDate,
+        intervals: item.intervals,
+        timeZoneId: item.timeZoneId,
+        code: item.code,
+        codeMeaning: item.codeMeaning,
+        employerName: item.employerName,
+        departmentName: item.departmentName,
+        jobRole: item.jobRole,
+        location: item.location,
+        notes: item.notes,
+        reportingInstruction: item.reportingInstruction,
+        supervisorName: item.supervisorName,
+        supervisorPhone: item.supervisorPhone,
+        contactName: item.contactName,
+        contactPhone: item.contactPhone,
+        coworkers: item.coworkers,
+        academicTermId: item.academicTermId,
+        recurrence: item.recurrence,
+        workCategory: item.workCategory,
+        deadlineType: item.deadlineType,
+        isDayOff: item.isDayOff,
+        allDay: item.allDay,
+        isCompleted: item.isCompleted,
+        importProvenance: item.importProvenance,
+        reminderMinutesBefore:
+            item.reminderMinutesBefore ?? existing.reminderMinutesBefore,
+      );
 
   Future<void> _editRow(int index) async {
     final row = _rows[index];
@@ -1903,6 +4401,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   Future<void> _importSelected() async {
+    if (_unresolvedRosterCells.any((cell) => !cell.isResolved)) {
+      setState(
+        () => _error =
+            'Resolve or exclude every uncertain roster entry before saving.',
+      );
+      return;
+    }
     final selected = _rows
         .where((row) => row.included && !row.ambiguousMatch)
         .toList();
@@ -1915,6 +4420,30 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       ),
       ..._selectedManualRosterSupervisors(),
     ];
+    final supervisorIdentityPending = _availableRosterSupervisorCandidates()
+        .any((candidate) {
+          if (!_selectedManualRosterSupervisorCandidateKeys.contains(
+            candidate.key,
+          )) {
+            return false;
+          }
+          return _savedSupervisorMatches(candidate).isNotEmpty &&
+              !_rosterSupervisorProfileChoices.containsKey(candidate.key);
+        });
+    if (supervisorIdentityPending) {
+      setState(
+        () => _error = 'Choose the saved supervisor profile or add this roster person as a new supervisor.',
+      );
+      return;
+    }
+    final supervisorRolePending = _selectedManualRosterSupervisorCandidateKeys
+        .any((key) => !_manualRosterSupervisorProfiles.containsKey(key));
+    if (supervisorRolePending) {
+      setState(
+        () => _error = 'Choose Permanent or Acting for each new supervisor.',
+      );
+      return;
+    }
     if (selected.isEmpty &&
         selectedCodeDefinitions.isEmpty &&
         selectedSupervisors.isEmpty) {
@@ -1973,15 +4502,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ],
         ),
       );
-      if (confirmed != true) return;
+      if (confirmed != true || !mounted) return;
     }
+    final messenger = ScaffoldMessenger.of(context);
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
       final coworkerUpdates = selected
-          .where((row) => row.coworkerOnly && row.rosterOccurrenceDate == null)
+          .where((row) => row.coworkerOnly && row.existing?.recurrence == null)
           .map((row) => row.proposal.item)
           .toList(growable: false);
       final occurrenceCoworkerUpdates = selected
@@ -1997,26 +4527,39 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             );
           })
           .toList(growable: false);
-      final coworkerEntriesUpdated =
-          coworkerUpdates.length + occurrenceCoworkerUpdates.length;
-      final savedSupervisorNames = {
+      final coworkerEntriesUpdated = selected
+          .where((row) => row.coworkerOnly)
+          .length;
+      final eventItems = [
+        for (final row in selected)
+          if (!row.coworkerOnly)
+            row.existing == null
+                ? _withDefaultShiftReminder(row.proposal).item
+                : row.proposal.item,
+      ];
+      final requestShiftReminderPermission =
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          selected.any((row) {
+            if (row.coworkerOnly || row.existing != null) return false;
+            final item = _withDefaultShiftReminder(row.proposal).item;
+            return item.kind == ScheduleKind.work &&
+                item.workCategory == WorkCategory.shift &&
+                !item.hasNoTime &&
+                item.reminderMinutesBefore != null;
+          });
+      final savedSupervisorIds = {
         for (final profile
             in await ref.read(supervisorRepositoryProvider).getItems())
-          _normalizeStaffName(profile.name),
+          profile.id,
       };
       final supervisorsToSave = selectedSupervisors
-          .where(
-            (profile) =>
-                savedSupervisorNames.add(_normalizeStaffName(profile.name)),
-          )
+          .where((profile) => savedSupervisorIds.add(profile.id))
           .toList(growable: false);
       final result = await ref
           .read(scheduleRepositoryProvider)
           .applyRosterImport(
-            eventItems: [
-              for (final row in selected)
-                if (!row.coworkerOnly) row.proposal.item,
-            ],
+            eventItems: eventItems,
             coworkerUpdates: coworkerUpdates,
             occurrenceCoworkerUpdates: occurrenceCoworkerUpdates,
             codeDefinitions: selectedCodeDefinitions,
@@ -2036,16 +4579,44 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               importedAt: DateTime.now().toUtc(),
             ),
           );
+      var reminderPermissionUnavailable = false;
+      if (requestShiftReminderPermission && result.inserted > 0) {
+        final reminders = ref.read(localReminderServiceProvider);
+        try {
+          final allowed = await reminders.requestNotificationPermission();
+          if (allowed) {
+            await reminders.reconcile(
+              await ref.read(scheduleRepositoryProvider).getItems(),
+            );
+          } else {
+            reminderPermissionUnavailable = true;
+          }
+        } on Object catch (_) {
+          // Import data is already saved. Notification setup is a separate,
+          // recoverable integration and must never roll back the import.
+          reminderPermissionUnavailable = true;
+        }
+      }
+      _discardingDraft = true;
+      await _clearDraft();
       ref.invalidate(scheduleItemsProvider);
       ref.invalidate(workOccurrenceCoworkersProvider);
       ref.invalidate(supervisorProfilesProvider);
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
+        messenger.showSnackBar(
           SnackBar(
-            content: Text(
-              'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped}.${selectedCodeDefinitions.isEmpty ? '' : ' Added ${selectedCodeDefinitions.length} shift-code definitions.'}${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}${coworkerEntriesUpdated == 0 ? '' : ' Updated coworkers for $coworkerEntriesUpdated ${coworkerEntriesUpdated == 1 ? 'saved shift entry' : 'saved shift entries'}.'}',
-            ),
+            content: reminderPermissionUnavailable
+                ? const Text(
+                    'Import saved. Enable notifications to receive shift reminders.',
+                  )
+                : Text(
+                    'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped}.'
+                    '${result.codeDefinitionsSaved == 0 ? '' : ' Saved ${result.codeDefinitionsSaved} shift ${result.codeDefinitionsSaved == 1 ? 'code' : 'codes'}.'}'
+                    '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept newer times for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
+                    '${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}'
+                    '${coworkerEntriesUpdated == 0 ? '' : ' Updated coworkers for $coworkerEntriesUpdated ${coworkerEntriesUpdated == 1 ? 'saved shift entry' : 'saved shift entries'}.'}',
+                  ),
           ),
         );
       }
@@ -2060,13 +4631,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (_sourceType == ScheduleImportSourceType.batch) {
       return 'Multiple timetable files';
     }
-    if (_rows.isEmpty && _supervisorProposals.isNotEmpty) {
-      return 'Supervisor roster';
-    }
     if (_rosterDetection?.candidates.isNotEmpty == true) {
       return 'Employee roster';
     }
     if (_coworkerRosterDetected) return 'Employee roster';
+    if (_rows.isEmpty && _supervisorProposals.isNotEmpty) {
+      return 'Supervisor roster';
+    }
     return switch (_sourceType) {
       ScheduleImportSourceType.ics => 'ICS calendar',
       ScheduleImportSourceType.csv => 'CSV schedule or roster',
@@ -2079,438 +4650,1426 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     };
   }
 
-  String _importDestination() {
-    final destinations = <String>{};
-    if (_rosterLegendProposals.any(
-      (entry) => _selectedRosterLegendIds.contains(entry.id),
-    )) {
-      destinations.add('Shift Legend · Codes');
-    }
-    if (_supervisorProposals.any(
-      (profile) => _selectedSupervisorIds.contains(profile.id),
-    )) {
-      destinations.add('Shift Legend · Supervisors');
-    }
-    for (final row in _rows) {
-      if (row.coworkerOnly) {
-        destinations.add('Shift Legend · Coworkers');
-        continue;
-      }
-      final item = row.proposal.item;
-      destinations.add(switch (item.kind) {
-        ScheduleKind.work => 'My Work Schedule',
-        ScheduleKind.classSession => 'Classes',
-        ScheduleKind.deadline =>
-          item.deadlineType == DeadlineType.examination
-              ? 'Exams'
-              : 'Assignments',
-        ScheduleKind.personal => 'Calendar',
-      });
-    }
-    return destinations.join(' · ');
-  }
+  PreferredSizeWidget _smartImportAppBar({VoidCallback? onBack}) => AppBar(
+    leading: IconButton(
+      tooltip: 'Back to previous step',
+      onPressed: onBack ?? _goBackOneStep,
+      icon: const Icon(Icons.arrow_back),
+    ),
+    title: const Text('Smart Import'),
+    actions: [
+      IconButton(
+        tooltip: 'Import history',
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const ScheduleImportHistoryPage(),
+          ),
+        ),
+        icon: const Icon(Icons.history_rounded),
+      ),
+    ],
+  );
 
-  String _importAction() {
-    final coworkerUpdates = _rows.where((row) => row.coworkerOnly).length;
-    final newEntries = _rows
-        .where((row) => row.existing == null && !row.ambiguousMatch)
-        .length;
-    final selectedSupervisors =
-        _supervisorProposals
-            .where((profile) => _selectedSupervisorIds.contains(profile.id))
-            .length +
-        _manualRosterSupervisorProfiles.length;
-    if (selectedSupervisors > 0 && newEntries == 0 && coworkerUpdates == 0) {
-      return 'Add reviewed supervisor profiles';
-    }
-    if (selectedSupervisors > 0) return 'Add schedule and supervisor details';
-    if (coworkerUpdates > 0 && newEntries > 0) {
-      return 'Add new entries and update matched coworkers';
-    }
-    if (coworkerUpdates > 0) {
-      return 'Update coworkers on matched shifts';
-    }
-    if (newEntries > 0) return 'Add reviewed schedule entries';
-    return 'Review existing and uncertain matches';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final availableRosterStaffNames = _availableRosterStaffNames();
-    final manualSupervisorProfiles = _selectedManualRosterSupervisors();
-    final duplicateCount = _rows
-        .where((row) => row.included && row.existing != null)
-        .length;
-    final selectedCount = _rows
-        .where((row) => row.included && !row.ambiguousMatch)
-        .length;
-    final selectedCodeCount = _rosterLegendProposals
-        .where((entry) => _selectedRosterLegendIds.contains(entry.id))
-        .length;
-    final selectedSupervisorCount =
-        _supervisorProposals
-            .where((profile) => _selectedSupervisorIds.contains(profile.id))
-            .length +
-        manualSupervisorProfiles.length;
-    final hasAmbiguousOcrTime = _rosterLegendProposals.any(
-      (entry) => !_rosterLegendParser.isSafeToPreselect(entry),
+  Widget _stepProgress(int step, String title) {
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      label: 'Step $step of 4: $title',
+      value: '$step of 4 steps',
+      child: ExcludeSemantics(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Step $step of 4 · $title'),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                for (var index = 1; index <= 4; index++) ...[
+                  if (index > 1)
+                    Expanded(
+                      child: Container(
+                        height: 2,
+                        color: index <= step
+                            ? colors.primary
+                            : colors.outlineVariant,
+                      ),
+                    ),
+                  Container(
+                    key: ValueKey('smart-import-step-node-$index'),
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: index <= step ? colors.primary : colors.surface,
+                      border: Border.all(
+                        color: index <= step
+                            ? colors.primary
+                            : colors.outlineVariant,
+                        width: 2,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
     );
-    final selectedChangeCount =
-        selectedCount + selectedCodeCount + selectedSupervisorCount;
-    final rosterBatchCount = _batchSourceCount(_rows);
-    final hasCoworkerUpdates = _rows.any((row) => row.coworkerOnly);
-    final reviewHeading = _pendingTableName != null
-        ? 'Match your roster columns'
-        : _rosterDetection != null
-        ? 'Review detected roster'
-        : _coworkerRosterDetected
-        ? 'Review coworker matches'
-        : _rows.isEmpty && _supervisorProposals.isNotEmpty
-        ? 'Review supervisor profiles'
-        : _rows.isEmpty
-        ? 'Choose a file to get started'
-        : 'Review before adding';
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Smart Import'),
-        actions: [
-          IconButton(
-            tooltip: 'Import history',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const ScheduleImportHistoryPage(),
+  }
+
+  Widget _buildFileSelectionPage() => Scaffold(
+    appBar: _smartImportAppBar(),
+    body: SafeArea(
+      child: SingleChildScrollView(
+        key: const ValueKey('smart-import-file-list'),
+        padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _stepProgress(1, 'Choose file'),
+            const SizedBox(height: StudyShiftSpacing.x6),
+            _draftNoticeCard(),
+            if (_sourceName == null && _pendingTableName == null) ...[
+              Text(
+                'Import a roster or timetable',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: StudyShiftSpacing.x2),
+              const Text(
+                'Review your schedule on this device. Changes apply only after you save.',
+              ),
+            ],
+            if (_pendingTableBytes != null && _pendingTableName != null)
+              ListTile(
+                key: const ValueKey('smart-import-pending-table'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.description_outlined),
+                title: Text(
+                  _pendingTableName!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${_pendingTableType == ScheduleImportSourceType.xlsx ? 'Excel' : 'CSV'} selected · column matching not finished',
+                ),
+              ),
+            if (_rosterDetection != null && _sourceName != null)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.description_outlined),
+                title: Text(
+                  _sourceName!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: const Text('Roster detected · setup not finished'),
+              ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              _NoticeCard(icon: Icons.error_outline, message: _error!),
+            ],
+            const SizedBox(height: StudyShiftSpacing.x4),
+            if (_rosterDetection != null && _sourceName != null)
+              FilledButton.icon(
+                onPressed: _loading || _saving
+                    ? null
+                    : () =>
+                          setState(() => _step = _SmartImportStep.confirmDates),
+                icon: const Icon(Icons.arrow_forward_rounded),
+                label: const Text('Continue setup'),
+              )
+            else if (_pendingTableBytes != null && _pendingTableName != null)
+              FilledButton.icon(
+                key: const ValueKey('smart-import-resume-column-mapping'),
+                onPressed: _loading || _saving
+                    ? null
+                    : () => setState(() => _step = _SmartImportStep.mapColumns),
+                icon: const Icon(Icons.arrow_forward_rounded),
+                label: const Text('Continue mapping'),
+              )
+            else if (_rows.isNotEmpty)
+              FilledButton.icon(
+                key: const ValueKey('smart-import-return-to-review'),
+                onPressed: _loading || _saving
+                    ? null
+                    : () => setState(() => _step = _SmartImportStep.review),
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('Return to review'),
+              )
+            else
+              FilledButton.icon(
+                key: const ValueKey('smart-import-choose-file'),
+                onPressed: _loading || _saving
+                    ? null
+                    : () => _selectFile(appendToBatch: _rows.isNotEmpty),
+                icon: _loading
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.file_open_outlined),
+                label: Text(
+                  _loading
+                      ? 'Reading file…'
+                      : _sourceName == null
+                      ? 'Choose a file'
+                      : 'Add another file',
+                ),
+              ),
+            if (_rosterDetection != null && _sourceName != null)
+              TextButton(
+                key: const ValueKey('smart-import-choose-file'),
+                onPressed: _loading || _saving ? null : _selectFile,
+                child: const Text('Choose a different file'),
+              )
+            else if (_rows.isNotEmpty)
+              TextButton(
+                key: const ValueKey('smart-import-choose-file'),
+                onPressed: _loading || _saving
+                    ? null
+                    : () => _selectFile(appendToBatch: true),
+                child: const Text('Add another file'),
+              ),
+            const SizedBox(height: StudyShiftSpacing.x2),
+            if (_rosterDetection == null || _sourceName == null)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 12),
+                leading: const Icon(Icons.info_outline),
+                title: const Text('Supported formats & help'),
+                children: const [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'PDF, images, CSV, Excel (.xlsx), and ICS calendars.',
+                    ),
+                  ),
+                  SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'One roster can include your shifts, shift codes, supervisors, and coworkers.',
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildMappedColumnsPage() => Scaffold(
+    appBar: _smartImportAppBar(onBack: _goBackOneStep),
+    body: SafeArea(
+      child: ListView(
+        key: const ValueKey('smart-import-column-mapping-list'),
+        padding: const EdgeInsets.fromLTRB(
+          StudyShiftSpacing.pageMargin,
+          20,
+          StudyShiftSpacing.pageMargin,
+          StudyShiftSpacing.pageMargin,
+        ),
+        children: [
+          _stepProgress(2, 'Check document'),
+          _draftNoticeCard(),
+          const SizedBox(height: 20),
+          Text(
+            'Check document',
+            style: Theme.of(context).textTheme.headlineSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Match the headings so StudyShift knows which values belong to each field.',
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 16),
+            _NoticeCard(icon: Icons.error_outline, message: _error!),
+          ],
+          const SizedBox(height: 16),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: Text(
+                _pendingTableName ?? 'Selected document',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                '${_pendingTableType == ScheduleImportSourceType.xlsx ? 'Excel' : 'CSV'} · ${_tableHeaders.length} columns detected',
               ),
             ),
-            icon: const Icon(Icons.history_rounded),
+          ),
+          const SizedBox(height: 12),
+          _buildColumnMapper(),
+          const SizedBox(height: 12),
+          const _NoticeCard(
+            icon: Icons.lock_outline,
+            message: 'For privacy, the selected spreadsheet is not copied for recovery. Finish this step before leaving, or choose the same file again later.',
           ),
         ],
       ),
+    ),
+  );
+
+  Widget _buildRosterDatesPage(RosterGridDetection detection) {
+    final selectedTable = detection.candidates[_selectedRosterTable];
+    final localizations = MaterialLocalizations.of(context);
+    final deviceZone = ref.watch(deviceTimeZoneIdProvider).asData?.value;
+    final firstDate = _rosterFirstDate;
+    List<DateTime> mappedDates = const [];
+    String? mappingError;
+    if (firstDate != null) {
+      try {
+        mappedDates = const RosterGridImportParser().mapDates(
+          selectedTable,
+          firstDate,
+          dateOverrides: _rosterDateOverrides,
+          allowWeekdayMismatch: true,
+        );
+      } on FormatException catch (error) {
+        mappingError = error.message;
+      }
+    }
+    final correctionDates = mappedDates.isNotEmpty
+        ? mappedDates
+        : mappingError != null && firstDate != null
+        ? List.generate(
+            selectedTable.columns.length,
+            (index) =>
+                _rosterDateOverrides[index] ??
+                firstDate.add(Duration(days: index)),
+          )
+        : const <DateTime>[];
+    final weekdayMismatchColumns = mappedDates.isEmpty
+        ? const <int>[]
+        : const RosterGridImportParser().weekdayMismatchColumns(
+            selectedTable,
+            mappedDates,
+          );
+    final mismatchColumnLabel = weekdayMismatchColumns
+        .take(4)
+        .map((index) => '${index + 1}')
+        .join(', ');
+    final additionalMismatchCount = weekdayMismatchColumns.length - 4;
+    final weekdayMismatchMessage = weekdayMismatchColumns.isEmpty
+        ? null
+        : 'Printed weekdays disagree with the selected dates in columns $mismatchColumnLabel'
+              '${additionalMismatchCount > 0 ? ' and $additionalMismatchCount more' : ''}. Check the roster dates before continuing.';
+    final detectedDateSpanDays = correctionDates.isEmpty
+        ? 0
+        : correctionDates.last.difference(correctionDates.first).inDays.abs() +
+              1;
+    final coveredDays = correctionDates
+        .map((date) => DateTime(date.year, date.month, date.day))
+        .toSet();
+    final allRosterDays = correctionDates.isEmpty
+        ? const <DateTime>[]
+        : List.generate(
+            detectedDateSpanDays,
+            (index) => DateTime(
+              correctionDates.first.year,
+              correctionDates.first.month,
+              correctionDates.first.day + index,
+            ),
+          );
+    final missingRosterDays = allRosterDays
+        .where((date) => !coveredDays.contains(date))
+        .toList(growable: false);
+    final missingRosterDateCount = missingRosterDays.length;
+    final unconfirmedInferredColumns = <int>[
+      for (final entry in selectedTable.columns.indexed)
+        if (entry.$2.needsDateConfirmation &&
+            !_rosterDateOverrides.containsKey(entry.$1))
+          entry.$1,
+    ];
+    final inferredDateMessage = unconfirmedInferredColumns.isEmpty
+        ? null
+        : unconfirmedInferredColumns.length == 1
+        ? 'One recovered date needs confirmation.'
+        : '${unconfirmedInferredColumns.length} recovered dates need confirmation.';
+    final partialDateCoverageMessage = missingRosterDateCount == 0
+        ? null
+        : missingRosterDateCount == 1
+        ? '1 roster date needs review.'
+        : '$missingRosterDateCount roster dates need review.';
+    final dateSummary = correctionDates.isEmpty
+        ? 'No roster dates found'
+        : '${localizations.formatShortDate(correctionDates.first)} – '
+              '${localizations.formatShortDate(correctionDates.last)} · '
+              '${correctionDates.length}/$detectedDateSpanDays dates';
+    final detectedColumnCount = selectedTable.columns
+        .where((column) => !column.needsDateConfirmation)
+        .length;
+    final recoveredColumnCount =
+        selectedTable.columns.length - detectedColumnCount;
+    return Scaffold(
+      appBar: _smartImportAppBar(
+        onBack: () => setState(() => _step = _SmartImportStep.chooseFile),
+      ),
       body: SafeArea(
         child: ListView(
-          key: const ValueKey('smart-import-list'),
+          key: const ValueKey('smart-import-date-list'),
           padding: const EdgeInsets.fromLTRB(
             StudyShiftSpacing.pageMargin,
-            12,
+            16,
             StudyShiftSpacing.pageMargin,
-            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.pageMargin + 96,
           ),
           children: [
+            _stepProgress(2, 'Check document'),
+            _draftNoticeCard(),
+            const SizedBox(height: 18),
             Text(
-              reviewHeading,
+              'Check document',
               style: Theme.of(context).textTheme.headlineSmall
                   ?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
+            const Text(
+              'Confirm what we detected from your file and check its key details.',
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: Text(
+                  _sourceName ?? 'Roster file',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text('${_detectedImportType()} detected'),
+              ),
+            ),
+            if (correctionDates.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Card(
+                key: const ValueKey('roster-date-coverage-summary'),
+                child: ListTile(
+                  leading: const Icon(Icons.view_week_outlined),
+                  title: Text(
+                    dateSummary,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${selectedTable.columns.length} date columns · $detectedColumnCount detected'
+                        '${recoveredColumnCount > 0 ? ' · $recoveredColumnCount recovered' : ''}'
+                        '${missingRosterDateCount > 0 ? ' · $missingRosterDateCount dates without a column' : ''}',
+                      ),
+                      TextButton(
+                        key: const ValueKey('open-roster-date-review'),
+                        onPressed: () {
+                          _rosterDateReviewController.expand();
+                          final target = _rosterDateCoverageKey.currentContext;
+                          if (target != null) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (!mounted) return;
+                              Scrollable.ensureVisible(
+                                target,
+                                alignment: .1,
+                                duration: const Duration(milliseconds: 180),
+                              );
+                            });
+                          }
+                        },
+                        child: const Text('View date columns'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (deviceZone != null) ...[
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const ValueKey('roster-time-zone'),
+                initialValue: _rosterTimeZoneId ?? deviceZone,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'Roster time zone',
+                  hintText: 'America/Barbados',
+                  helperText: 'Use the zone where these shifts take place.',
+                  border: const OutlineInputBorder(),
+                ),
+                onChanged: (value) => _rosterTimeZoneId = value,
+              ),
+            ],
+            if (selectedTable.isManualRecovery) ...[
+              const SizedBox(height: 8),
+              _NoticeCard(
+                icon: Icons.table_chart_outlined,
+                message: 'We couldn’t confirm all date headings. Check the dates below, then choose your row.',
+              ),
+              ExpansionTile(
+                key: const ValueKey('manual-roster-header-preview'),
+                tilePadding: EdgeInsets.zero,
+                leading: const Icon(Icons.text_snippet_outlined),
+                title: const Text('Text found near the dates'),
+                subtitle: const Text('Open only if the dates look wrong'),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: SelectableText(selectedTable.headerText),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            if (detection.candidates.length > 1)
+              DropdownButtonFormField<int>(
+                key: const ValueKey('roster-table-choice'),
+                initialValue: _selectedRosterTable,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Roster date row',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (
+                    var index = 0;
+                    index < detection.candidates.length;
+                    index++
+                  )
+                    DropdownMenuItem(
+                      value: index,
+                      child: Text(
+                        'Page ${detection.candidates[index].page + 1} · ${detection.candidates[index].columns.length} dates',
+                      ),
+                    ),
+                ],
+                onChanged: (value) => setState(() {
+                  _selectedRosterTable = value ?? 0;
+                  _rosterDateOverrides = const {};
+                  _rosterDatesConfirmed = false;
+                  _partialRosterDatesAcknowledged = false;
+                  _rosterDateCoverageNotice = null;
+                  _rosterFirstDate = _inferredRosterFirstDate(
+                    detection.candidates[_selectedRosterTable],
+                  );
+                  _selectedRosterRow = null;
+                }),
+              ),
+            if (detection.candidates.length > 1) const SizedBox(height: 12),
+            if (detection.candidates.length > 1) ...[
+              Text(
+                'When the same person and consecutive dates are clear on every page, all pages are included. Otherwise, only the selected page is included.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+            ],
+            ListTile(
+              key: const ValueKey('roster-first-date'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.calendar_month_outlined),
+              title: const Text('Adjust start date'),
+              trailing: const Icon(Icons.edit_calendar_outlined),
+              onTap: _loading || _saving ? null : _chooseRosterFirstDate,
+            ),
+            if (weekdayMismatchMessage != null) ...[
+              const SizedBox(height: 8),
+              _NoticeCard(
+                icon: Icons.warning_amber_rounded,
+                message: weekdayMismatchMessage,
+              ),
+            ],
+            if (partialDateCoverageMessage != null) ...[
+              const SizedBox(height: 8),
+              _NoticeCard(
+                icon: Icons.warning_amber_rounded,
+                message: partialDateCoverageMessage,
+              ),
+              CheckboxListTile(
+                key: const ValueKey('confirm-partial-roster-dates'),
+                contentPadding: EdgeInsets.zero,
+                value: _partialRosterDatesAcknowledged,
+                onChanged: _loading || _saving
+                    ? null
+                    : (value) => setState(
+                        () => _partialRosterDatesAcknowledged = value == true,
+                      ),
+                title: const Text('I’ll correct or exclude them before saving'),
+              ),
+            ],
+            if (inferredDateMessage != null) ...[
+              const SizedBox(height: 8),
+              _NoticeCard(
+                icon: Icons.event_available_outlined,
+                message: inferredDateMessage,
+              ),
+            ],
+            if (mappingError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                mappingError,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+            if (correctionDates.isNotEmpty)
+              Column(
+                key: _rosterDateCoverageKey,
+                children: [
+                  ExpansionTile(
+                    key: const ValueKey('roster-date-coverage'),
+                    controller: _rosterDateReviewController,
+                    leading: const Icon(Icons.view_week_outlined),
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('Review dates'),
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (
+                            var dayIndex = 0;
+                            dayIndex < allRosterDays.length;
+                            dayIndex++
+                          )
+                            if (!coveredDays.contains(allRosterDays[dayIndex]))
+                              Chip(
+                                key: ValueKey('roster-missing-date-$dayIndex'),
+                                avatar: const Icon(
+                                  Icons.error_outline,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  '${localizations.formatShortDate(allRosterDays[dayIndex])} · no date column',
+                                ),
+                              ),
+                          for (
+                            var index = 0;
+                            index < correctionDates.length;
+                            index++
+                          )
+                            ActionChip(
+                              key: ValueKey('roster-date-column-$index'),
+                              label: Text(
+                                selectedTable
+                                            .columns[index]
+                                            .needsDateConfirmation &&
+                                        !_rosterDateOverrides.containsKey(index)
+                                    ? 'Confirm date · ${localizations.formatShortDate(correctionDates[index])}'
+                                    : 'Day ${index + 1} · ${localizations.formatShortDate(correctionDates[index])}',
+                              ),
+                              onPressed: _loading || _saving
+                                  ? null
+                                  : () => _chooseRosterColumnDate(
+                                      index,
+                                      correctionDates[index],
+                                    ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ExpansionTile(
+              leading: const Icon(Icons.settings_suggest_outlined),
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Detection details'),
+              subtitle: const Text('Extra information about this scan'),
+              children: [
+                ListTile(
+                  dense: true,
+                  title: const Text('Date tables found'),
+                  trailing: Text('${detection.candidates.length}'),
+                ),
+                ListTile(
+                  dense: true,
+                  title: const Text('Staff rows found'),
+                  trailing: Text('${selectedTable.rows.length}'),
+                ),
+                if (_recognizedText?.trim().isNotEmpty == true)
+                  ListTile(
+                    dense: true,
+                    title: const Text('Recognized text'),
+                    subtitle: Text(
+                      _recognizedText!.trim().replaceAll(RegExp(r'\s+'), ' '),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.x2,
+            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.x3,
+          ),
+          child: FilledButton(
+            key: const ValueKey('confirm-roster-dates'),
+            onPressed:
+                _loading ||
+                    _saving ||
+                    firstDate == null ||
+                    mappingError != null ||
+                    unconfirmedInferredColumns.isNotEmpty ||
+                    (partialDateCoverageMessage != null &&
+                        !_partialRosterDatesAcknowledged)
+                ? null
+                : () => setState(() {
+                    _rosterDatesConfirmed = true;
+                    _rosterDateCoverageNotice = partialDateCoverageMessage;
+                    _step = _SmartImportStep.chooseStaff;
+                  }),
+            child: const Text('Continue'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<(int, RosterGridRow)> _visibleRosterStaffRows(
+    RosterGridCandidate table,
+  ) {
+    final matchingRows = table.rows.indexed
+        .where(
+          (entry) =>
+              _rosterStaffSearch.isEmpty ||
+              entry.$2.label.toLowerCase().contains(
+                _rosterStaffSearch.toLowerCase(),
+              ),
+        )
+        .toList(growable: false);
+    if (_rosterStaffSearch.isEmpty && !_showAllRosterStaffRows) {
+      return matchingRows.take(6).toList(growable: false);
+    }
+    return matchingRows;
+  }
+
+  Future<void> _correctRosterStaffName(int rowIndex) async {
+    final detection = _rosterDetection;
+    if (detection == null ||
+        _selectedRosterTable < 0 ||
+        _selectedRosterTable >= detection.candidates.length) {
+      return;
+    }
+    final currentTable = detection.candidates[_selectedRosterTable];
+    if (rowIndex < 0 || rowIndex >= currentTable.rows.length) return;
+    final rowToCorrect = currentTable.rows[rowIndex];
+    final alternatives = rowToCorrect.nameConflicts
+        .expand((conflict) => conflict.alternatives)
+        .map((alternative) => alternative.text.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    final correctedName = await showDialog<String>(
+      context: context,
+      builder: (_) => _RosterNameCorrectionDialog(
+        initialName: rowToCorrect.label,
+        alternatives: alternatives,
+      ),
+    );
+    final name = correctedName?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (name == null || name.isEmpty || !mounted) return;
+    final rows = [...currentTable.rows];
+    final row = rows[rowIndex];
+    rows[rowIndex] = RosterGridRow(
+      label: name,
+      cells: row.cells,
+      markers: row.markers,
+      labelNeedsReview: false,
+      nameObservations: row.nameObservations,
+      rowId: row.rowId,
+      nameConflicts: row.nameConflicts,
+      nameEvidenceRevision: row.nameEvidenceRevision,
+      detectedLabel: row.detectedLabel ?? row.label,
+      confirmedName: name,
+      confirmedNameEvidenceRevision: row.nameEvidenceRevision,
+    );
+    final candidates = [...detection.candidates];
+    candidates[_selectedRosterTable] = RosterGridCandidate(
+      page: currentTable.page,
+      headerTop: currentTable.headerTop,
+      columns: currentTable.columns,
+      rows: rows,
+      headerText: currentTable.headerText,
+      isManualRecovery: currentTable.isManualRecovery,
+      unmatchedTextRows: currentTable.unmatchedTextRows,
+    );
+    setState(() {
+      _rosterDetection = RosterGridDetection(
+        candidates,
+        sourceMatrix: detection.sourceMatrix,
+        sourceText: detection.sourceText,
+        sourceTokens: detection.sourceTokens,
+      );
+    });
+  }
+
+  Widget _buildRosterStaffPage(RosterGridDetection detection) {
+    final table = detection.candidates[_selectedRosterTable];
+    final selectedRowNeedsReview =
+        _selectedRosterRow != null &&
+        _selectedRosterRow! >= 0 &&
+        _selectedRosterRow! < table.rows.length &&
+        table.rows[_selectedRosterRow!].labelNeedsReview;
+    return Scaffold(
+      appBar: _smartImportAppBar(
+        onBack: () => setState(() => _step = _SmartImportStep.confirmDates),
+      ),
+      body: SafeArea(
+        child: ListView(
+          key: const ValueKey('smart-import-staff-list'),
+          padding: const EdgeInsets.fromLTRB(
+            StudyShiftSpacing.pageMargin,
+            16,
+            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.pageMargin + 104,
+          ),
+          children: [
+            _stepProgress(3, 'Find your row'),
+            _draftNoticeCard(),
+            const SizedBox(height: 18),
             Text(
-              'Import schedules, rosters, exams, or other timetable information. Smart Import detects the file type and content, then previews proposed changes here.',
-              style: Theme.of(context).textTheme.bodyMedium,
+              'Choose your name',
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text('Select your name from the roster to match your shifts.'),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              _NoticeCard(icon: Icons.error_outline, message: _error!),
+            ],
+            if (table.unmatchedTextRows.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Other text found in the document',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'These lines were kept for review and were not treated as staff rows.',
+                      ),
+                      const SizedBox(height: 8),
+                      for (final line in table.unmatchedTextRows)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(line),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            TextField(
+              key: const ValueKey('roster-staff-search'),
+              controller: _rosterStaffSearchController,
+              decoration: InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                labelText: 'Search names',
+                border: OutlineInputBorder(),
+                suffixIcon: _rosterStaffSearch.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        onPressed: () {
+                          _rosterStaffSearchController.clear();
+                          setState(() {
+                            _rosterStaffSearch = '';
+                            _showAllRosterStaffRows = false;
+                          });
+                        },
+                        icon: const Icon(Icons.clear_rounded),
+                      ),
+              ),
+              onChanged: (value) => setState(() {
+                _rosterStaffSearch = value.trim();
+                _showAllRosterStaffRows = value.trim().isNotEmpty;
+              }),
             ),
             const SizedBox(height: 8),
+            RadioGroup<int>(
+              groupValue: _selectedRosterRow,
+              onChanged: (value) {
+                if (_loading || _saving) return;
+                setState(() => _selectedRosterRow = value);
+              },
+              child: Column(
+                children: [
+                  for (final entry in _visibleRosterStaffRows(table))
+                    Row(
+                      children: [
+                        Expanded(
+                          child: RadioListTile<int>(
+                            key: ValueKey('roster-staff-option-${entry.$1}'),
+                            value: entry.$1,
+                            title: Text(
+                              entry.$2.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: entry.$2.labelNeedsReview
+                                ? const Text(
+                                    'Name unclear — review or confirm the spelling before continuing.',
+                                  )
+                                : entry.$2.markers.isEmpty
+                                ? null
+                                : Text(
+                                    'Roster marks: ${entry.$2.markers.join(' ')}',
+                                  ),
+                          ),
+                        ),
+                        IconButton(
+                          key: ValueKey(
+                            'correct-roster-staff-name-${entry.$1}',
+                          ),
+                          tooltip: 'Correct name ${entry.$2.label}',
+                          onPressed: _loading || _saving
+                              ? null
+                              : () => _correctRosterStaffName(entry.$1),
+                          icon: const Icon(Icons.edit_outlined),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            if (_visibleRosterStaffRows(table).isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text('No rows match that search.'),
+              ),
+            if (_rosterStaffSearch.isEmpty &&
+                !_showAllRosterStaffRows &&
+                table.rows.length > 6)
+              TextButton(
+                onPressed: () => setState(() => _showAllRosterStaffRows = true),
+                child: Text('Show all staff'),
+              ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<RosterCoworkerScope>(
+              key: const ValueKey('roster-coworker-scope'),
+              initialValue: _rosterCoworkerScope,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'How should coworkers be matched?',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: RosterCoworkerScope.sameRosterCode,
+                  child: Text('Same roster code (recommended)'),
+                ),
+                DropdownMenuItem(
+                  value: RosterCoworkerScope.overlappingShiftTimes,
+                  child: Text('Overlapping shift times'),
+                ),
+              ],
+              onChanged: (value) => setState(() {
+                _rosterCoworkerScope =
+                    value ?? RosterCoworkerScope.sameRosterCode;
+              }),
+            ),
+            const SizedBox(height: 6),
             Text(
-              'Choose a supported file. Add other timetable files to the same review when needed. StudyShift reads rows, columns, dates, times, codes, and names where available. Nothing is saved until you review and confirm.',
+              _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode
+                  ? 'Shows people listed under your roster code on the same date.'
+                  : 'Shows people whose listed work times overlap yours, even if their roster code is different.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            Card(
-              child: ExpansionTile(
-                leading: const Icon(Icons.table_view_outlined),
-                title: const Text('CSV and Excel file format'),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            const SizedBox(height: 4),
+            Text(
+              'Coworkers link to your shifts; they never create extra shifts.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.x2,
+            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.x3,
+          ),
+          child: FilledButton.icon(
+            onPressed:
+                _loading ||
+                    _saving ||
+                    _selectedRosterRow == null ||
+                    selectedRowNeedsReview ||
+                    !_rosterDatesConfirmed
+                ? null
+                : _buildRosterGridDrafts,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Continue'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = switch (_step) {
+      _SmartImportStep.chooseFile => _buildFileSelectionPage(),
+      _SmartImportStep.confirmDates when _rosterDetection != null =>
+        _buildRosterDatesPage(_rosterDetection!),
+      _SmartImportStep.mapColumns => _buildMappedColumnsPage(),
+      _SmartImportStep.chooseStaff when _pendingEmployees.isNotEmpty =>
+        _buildEmployeeRowPage(),
+      _SmartImportStep.chooseStaff when _rosterDetection != null =>
+        _buildRosterStaffPage(_rosterDetection!),
+      _ => _buildReviewPage(),
+    };
+    return PopScope<void>(
+      canPop: _step == _SmartImportStep.chooseFile && !_hasStagedImport,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _goBackOneStep();
+      },
+      child: _loading && _processingStopwatch.isRunning
+          ? _processingOverlay(context)
+          : page,
+    );
+  }
+
+  Widget _buildEmployeeRowPage() {
+    final selected = _selectedEmployeeKey;
+    return Scaffold(
+      appBar: _smartImportAppBar(onBack: _goBackOneStep),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: ListView(
+                key: const ValueKey('smart-import-employee-list'),
+                padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
                 children: [
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Required fields: date, title and category. Timed events also need start, end and a time_zone value to preserve the event clock correctly. Use YYYY-MM-DD dates, 24-hour HH:mm times, and an IANA zone such as America/Barbados. Optional fields: end_date, source_id, employer, department, job_role, code, code_meaning, coworkers, coworker_codes, reporting_instruction, location, notes, supervisor_name, supervisor_phone, contact_name and contact_phone. Separate coworker names with semicolons; for work rows, coworker_codes must list one roster code per name in the same order. Names with a different code are excluded, and names without verifiable codes are not attached. Use end_date for overnight events; for a split shift, use one row per interval and the same source_id. Excel imports read visible worksheets; formulas, hidden rows and hidden worksheets are refused. Categories: shift, overtime, training, class, examination, assignment, rest_day, leave, day_off or personal. Review every proposed event before saving.',
-                    ),
+                  _stepProgress(3, 'Find your row'),
+                  _draftNoticeCard(),
+                  const SizedBox(height: 20),
+                  Text(
+                    'Choose your name',
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
                   ),
-                  const SizedBox(height: 8),
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'For a coworker-only roster table, add a coworker_codes column with one code per name in the same semicolon-separated order. Names with a different code are excluded. Without individual codes, the update stays unchecked until you verify it.',
-                    ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Choose the employee whose shifts belong in your schedule. Other employees’ shifts stay out of your calendar.',
                   ),
-                  const SizedBox(height: 12),
-                  SelectableText(
-                    'source_id,date,end_date,title,category,start,end,time_zone,employer,department,job_role,code,code_meaning,coworkers,coworker_codes,reporting_instruction,location,notes,supervisor_name,supervisor_phone,contact_name,contact_phone\n'
-                    'SYNTH-001,2026-11-07,2026-11-08,Sample overnight shift,shift,21:00,05:00,America/Barbados,Synthetic employer,Synthetic department,Synthetic role,S1,Confirmed sample meaning,Synthetic coworker,S1,Sample reporting text,Sample location,,,,,\n'
-                    'SYNTH-002,2026-11-08,2026-11-08,Sample split shift,shift,06:00,09:00,America/Barbados,Synthetic employer,Synthetic department,Synthetic role,A1,Sample duties,Synthetic coworker,A1,Sample reporting text,Sample location,,Synthetic supervisor,+1 246 555 0100,Synthetic contact,+1 246 555 0101\n'
-                    'SYNTH-002,2026-11-08,2026-11-08,Sample split shift,shift,12:00,16:00,America/Barbados,Synthetic employer,Synthetic department,Synthetic role,A1,Sample duties,Synthetic coworker,A1,Sample reporting text,Sample location,,Synthetic supervisor,+1 246 555 0100,Synthetic contact,+1 246 555 0101',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(fontFamily: 'monospace'),
+                  const SizedBox(height: 6),
+                  Text(
+                    'If names repeat, map a staff ID or a context that distinguishes them (such as team) in Optional fields.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 16),
+                  Card(
+                    child: RadioGroup<String>(
+                      groupValue: selected,
+                      onChanged: (value) =>
+                          setState(() => _selectedEmployeeKey = value),
+                      child: Column(
+                        children: [
+                          for (final employee in _pendingEmployees)
+                            RadioListTile<String>(
+                              key: ValueKey(
+                                'smart-import-employee-${employee.widgetKeySuffix}',
+                              ),
+                              value: employee.selectionKey,
+                              title: Text(employee.label),
+                              subtitle: Text(
+                                employee.sourceRows.length > 1
+                                    ? 'Source rows ${employee.sourceRows.map((row) => row.replaceFirst('Row ', '')).join(', ')}'
+                                    : employee.sourceRows.single,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              key: const ValueKey('smart-import-choose-file'),
-              onPressed: _loading || _saving ? null : _selectFile,
-              icon: _loading
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.file_open_outlined),
-              label: Text(_loading ? 'Reading file…' : 'Choose a file'),
-            ),
             Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                'Supported files: ICS, PDF, images, CSV and Excel (.xlsx). Dates or roster layouts that cannot be identified confidently are flagged for review instead of guessed.',
-                style: Theme.of(context).textTheme.bodySmall,
+              padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  key: const ValueKey('smart-import-continue-employee'),
+                  onPressed: selected == null || _loading
+                      ? null
+                      : () => _applyMappedImport(_pendingHeaderMapping),
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                  label: const Text('Continue'),
+                ),
               ),
             ),
-            if (_pendingTableName != null) ...[
-              const SizedBox(height: 12),
-              _buildColumnMapper(),
-            ],
-            if (_sourceName != null) ...[
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReviewPage() {
+    final scheduleRows = _rows
+        .where(
+          (row) =>
+              !row.coworkerOnly && row.proposal.item.kind == ScheduleKind.work,
+        )
+        .toList(growable: false);
+    final scheduleItemNoun = scheduleRows.length == 1 ? 'item' : 'items';
+    final relationshipOnlyCount = _rows.where((row) => row.coworkerOnly).length;
+    final coworkerRows = _rows
+        .where((row) => row.coworkerOnly || _coworkerNamesToAdd(row).isNotEmpty)
+        .toList(growable: false);
+    final studyRows = _rows
+        .where(
+          (row) =>
+              !row.coworkerOnly && row.proposal.item.kind != ScheduleKind.work,
+        )
+        .toList(growable: false);
+    final availableRosterSupervisorCandidates =
+        _availableRosterSupervisorCandidates();
+    final manualSupervisorProfiles = _selectedManualRosterSupervisors();
+    final hasAmbiguousOcrTime = _rosterLegendProposals.any(
+      (entry) => !_rosterLegendParser.isSafeToPreselect(entry),
+    );
+    final duplicateCount = _rows
+        .where((row) => row.included && row.existing != null)
+        .length;
+    final hasChanges =
+        _rows.any((row) => row.included && !row.ambiguousMatch) ||
+        _rosterLegendProposals.any(
+          (definition) => _selectedRosterLegendIds.contains(definition.id),
+        ) ||
+        _supervisorProposals.any(
+          (profile) => _selectedSupervisorIds.contains(profile.id),
+        ) ||
+        manualSupervisorProfiles.isNotEmpty;
+    final hasPendingRows = !hasChanges && scheduleRows.any((row) {
+      final existing = row.existing;
+      return existing == null ||
+          _importedScheduleChanges(existing, row.proposal.item).isNotEmpty;
+    });
+    final pendingRosterReviewCount = _unresolvedRosterCells
+        .where((cell) => !cell.isResolved)
+        .length;
+    final issueSummary = <String>[
+      if (pendingRosterReviewCount > 0)
+        '$pendingRosterReviewCount roster cell${pendingRosterReviewCount == 1 ? '' : 's'} '
+            '${pendingRosterReviewCount == 1 ? 'needs' : 'need'} review',
+      if (_rows.any((row) => row.ambiguousMatch)) 'Ambiguous saved matches',
+      if (_rosterLegendConflicts.isNotEmpty)
+        '${_rosterLegendConflicts.length} overlapping code definitions',
+      if (hasAmbiguousOcrTime) 'Scanned code times need checking',
+      if (_notices.isNotEmpty)
+        '${_notices.length} other ${_notices.length == 1 ? 'item' : 'items'}',
+    ].join(' · ');
+    final reviewSummaryParts = <String>[
+      if (scheduleRows.isNotEmpty)
+        '${scheduleRows.length} schedule $scheduleItemNoun ready to review',
+      if (relationshipOnlyCount > 0)
+        '$relationshipOnlyCount existing ${relationshipOnlyCount == 1 ? 'shift' : 'shifts'} with coworker updates',
+      if (pendingRosterReviewCount > 0) '$pendingRosterReviewCount need review',
+    ];
+    return Scaffold(
+      appBar: _smartImportAppBar(onBack: _goBackOneStep),
+      body: SafeArea(
+        child: ListView(
+          key: const ValueKey('smart-import-list'),
+          controller: _reviewScrollController,
+          padding: const EdgeInsets.fromLTRB(
+            StudyShiftSpacing.pageMargin,
+            16,
+            StudyShiftSpacing.pageMargin,
+            StudyShiftSpacing.pageMargin + 104,
+          ),
+          children: [
+            _stepProgress(4, 'Review changes'),
+            _draftNoticeCard(),
+            if (_rosterDateCoverageNotice != null) ...[
               const SizedBox(height: 8),
               _NoticeCard(
-                icon: Icons.description_outlined,
-                message: 'Source: $_sourceName',
+                icon: Icons.warning_amber_rounded,
+                message: _rosterDateCoverageNotice!,
               ),
             ],
-            if (_rows.isNotEmpty || _supervisorProposals.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            if (hasChanges ||
+                relationshipOnlyCount > 0 ||
+                pendingRosterReviewCount > 0)
+              Card(
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+                child: ListTile(
+                  leading: const Icon(Icons.info_outline_rounded),
+                  title: const Text('Draft · Not saved'),
+                  subtitle: Text(
+                    reviewSummaryParts.isEmpty
+                        ? 'Review selected changes before saving'
+                        : reviewSummaryParts.join(' · '),
+                  ),
+                  dense: true,
+                ),
+              ),
+            if (pendingRosterReviewCount > 0) ...[
               const SizedBox(height: 8),
               Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Document recognized',
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 8),
-                      _ImportSummaryLine(
-                        label: 'Detected type',
-                        value: _detectedImportType(),
-                      ),
-                      _ImportSummaryLine(
-                        label: 'Destination',
-                        value: _importDestination(),
-                      ),
-                      _ImportSummaryLine(
-                        label: 'Action',
-                        value: _importAction(),
-                      ),
-                    ],
+                key: const ValueKey('smart-import-review-attention-summary'),
+                child: ListTile(
+                  leading: const Icon(Icons.warning_amber_rounded),
+                  title: Text(
+                    '$pendingRosterReviewCount shift '
+                    '${pendingRosterReviewCount == 1 ? 'cell needs' : 'cells need'} review',
+                  ),
+                  subtitle: const Text(
+                    'Resolve or exclude these before saving.',
+                  ),
+                  trailing: TextButton(
+                    onPressed: () {
+                      _issuesReviewController.expand();
+                      final target = _unresolvedReviewKey.currentContext;
+                      if (target != null) {
+                        Scrollable.ensureVisible(
+                          target,
+                          alignment: .1,
+                          duration: const Duration(milliseconds: 180),
+                        );
+                      } else if (_reviewScrollController.hasClients) {
+                        // The section is below the lazy list's viewport. Move
+                        // it into the tree before scrolling to its exact top.
+                        _reviewScrollController.jumpTo(
+                          _reviewScrollController.position.maxScrollExtent,
+                        );
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted) return;
+                          final visible = _unresolvedReviewKey.currentContext;
+                          if (visible != null) {
+                            Scrollable.ensureVisible(
+                              visible,
+                              alignment: .1,
+                              duration: const Duration(milliseconds: 180),
+                            );
+                          }
+                        });
+                      }
+                    },
+                    child: const Text('Review'),
                   ),
                 ),
               ),
             ],
-            if (_rosterDetection case final detection?
-                when detection.candidates.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text(
+              'Review before applying changes',
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Here’s what will be added or updated from this document.',
+            ),
+            if (_sourceName != null) ...[
               const SizedBox(height: 12),
-              _buildRosterGridSetup(detection),
-            ],
-            if (_rosterLegendProposals.isNotEmpty ||
-                _rosterLegendConflicts.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(StudyShiftSpacing.x3),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Shift code definitions · ${_rosterLegendProposals.length}',
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Review these roster references. They are saved only when you apply the reviewed import.',
-                      ),
-                      if (hasAmbiguousOcrTime) ...[
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Some code definitions have ambiguous OCR time text and start unchecked. Verify them against the document before selecting.',
-                        ),
-                      ],
-                      for (final definition in _rosterLegendProposals)
-                        CheckboxListTile(
-                          key: ValueKey('roster-legend-${definition.id}'),
-                          contentPadding: EdgeInsets.zero,
-                          value: _selectedRosterLegendIds.contains(
-                            definition.id,
-                          ),
-                          onChanged: _saving || _loading
-                              ? null
-                              : (selected) => setState(() {
-                                  final ids = {..._selectedRosterLegendIds};
-                                  if (selected == true) {
-                                    ids.add(definition.id);
-                                  } else {
-                                    ids.remove(definition.id);
-                                  }
-                                  _selectedRosterLegendIds = ids;
-                                }),
-                          title: Text(
-                            '${definition.code} · ${definition.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
-                          ),
-                          subtitle: Text(
-                            [
-                              if (definition.assignmentDetails.isNotEmpty)
-                                definition.assignmentDetails,
-                              if (definition.flightIds.isNotEmpty)
-                                'Possible flights: ${definition.flightIds.join(', ')}',
-                              'Applies ${definition.effectiveStartDate} – ${definition.effectiveEndDate}',
-                            ].join('\n'),
-                          ),
-                          secondary: IconButton(
-                            tooltip: 'Review or correct ${definition.code}',
-                            onPressed: _saving || _loading
-                                ? null
-                                : () => _reviewRosterLegend(definition),
-                            icon: const Icon(Icons.edit_outlined),
-                          ),
-                        ),
-                      if (_rosterLegendConflicts.isNotEmpty) ...[
-                        const Divider(),
-                        Text(
-                          '${_rosterLegendConflicts.length} code definition${_rosterLegendConflicts.length == 1 ? '' : 's'} not added because a saved code overlaps the roster dates. Existing legend data was preserved.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ],
-                  ),
+              ListTile(
+                key: const ValueKey('smart-import-review-source'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.description_outlined),
+                title: Text(
+                  _sourceName!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
+                subtitle: Text(_detectedImportType()),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('smart-import-add-file'),
+                onPressed: _loading || _saving
+                    ? null
+                    : () => _selectFile(appendToBatch: _rows.isNotEmpty),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add another file'),
               ),
             ],
-            if (_rosterDetection != null) ...[
-              const SizedBox(height: 12),
+            if (!hasChanges && _error == null)
               Card(
-                child: ExpansionTile(
-                  key: const ValueKey('roster-supervisor-role-review'),
-                  leading: const Icon(Icons.badge_outlined),
-                  title: const Text('Assign supervisor roles from this roster'),
+                key: const ValueKey('smart-import-empty-review'),
+                child: ListTile(
+                  leading: const Icon(Icons.info_outline_rounded),
+                  title: Text(
+                    relationshipOnlyCount > 0
+                        ? 'Coworker change needs review'
+                        : hasPendingRows
+                        ? 'No changes selected'
+                        : scheduleRows.isNotEmpty
+                        ? 'No new changes found'
+                        : 'Nothing is ready to save',
+                  ),
                   subtitle: Text(
-                    '${availableRosterStaffNames.length} staff names available · no roles inferred',
+                    relationshipOnlyCount > 0
+                        ? 'Select the coworker row below to confirm the replacement, then save. Nothing changes until you do.'
+                        : hasPendingRows
+                        ? 'Review the shifts below and select the changes you want to save.'
+                        : scheduleRows.isNotEmpty
+                        ? 'This schedule is already saved. Its shifts and coworker links will stay unchanged.'
+                        : 'There are no schedule, shift-code or supervisor changes to apply. Review skipped items or go back to correct the dates or staff row.',
                   ),
-                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  children: [
-                    const Align(
-                      alignment: Alignment.centerLeft,
+                ),
+              ),
+            if (scheduleRows.isNotEmpty)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-schedule'),
+                icon: Icons.calendar_month_outlined,
+                title: 'My schedule',
+                summary: _reviewRowSummary(scheduleRows),
+                initiallyExpanded: scheduleRows.length <= 4,
+                children: [
+                  ..._proposalRows(scheduleRows),
+                  if (duplicateCount > 0)
+                    SwitchListTile(
+                      key: const ValueKey('replace-matching-import-events'),
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.sync_problem_outlined),
+                      title: const Text('Replace matching saved events'),
+                      subtitle: const Text(
+                        'Off by default. Existing events stay unchanged unless you turn this on and confirm.',
+                      ),
+                      value: _replaceMatches,
+                      onChanged: _loading || _saving
+                          ? null
+                          : (value) => setState(() => _replaceMatches = value),
+                    ),
+                ],
+              ),
+            if (_rosterLegendProposals.isNotEmpty ||
+                _rosterLegendConflicts.isNotEmpty)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-codes'),
+                icon: Icons.sell_outlined,
+                title: 'Shift codes',
+                summary:
+                    '${_rosterLegendProposals.length} ${_rosterLegendProposals.length == 1 ? 'definition' : 'definitions'}',
+                initiallyExpanded:
+                    _rosterLegendProposals.length <= 4 &&
+                    _rosterLegendConflicts.isEmpty,
+                children: [
+                  if (hasAmbiguousOcrTime)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                       child: Text(
-                        'This roster does not identify every supervisor. Choose a name and role only when you can confirm it; profiles are saved after Apply.',
+                        'Some detected codes have unclear or incomplete time patterns. Review those definitions before including them.',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
-                    if (availableRosterStaffNames.isEmpty &&
-                        manualSupervisorProfiles.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 8),
+                  for (final definition in _rosterLegendProposals)
+                    CheckboxListTile(
+                      key: ValueKey('roster-legend-${definition.id}'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                      ),
+                      value: _selectedRosterLegendIds.contains(definition.id),
+                      onChanged: _saving || _loading
+                          ? null
+                          : (selected) => setState(() {
+                              final ids = {..._selectedRosterLegendIds};
+                              if (selected == true) {
+                                ids.add(definition.id);
+                              } else {
+                                ids.remove(definition.id);
+                              }
+                              _selectedRosterLegendIds = ids;
+                            }),
+                      title: Text(
+                        '${definition.code} · ${definition.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
+                      ),
+                      subtitle: Text(
+                        [
+                          ..._legendProvenanceDetails(definition),
+                          if (definition.assignmentDetails.isNotEmpty)
+                            generalizeWorkDetails(definition.assignmentDetails),
+                          if (definition.flightIds.isNotEmpty)
+                            'Work references: ${definition.flightIds.join(', ')}',
+                          if (!_rosterLegendParser.isSafeToPreselect(
+                            definition,
+                          ))
+                            'Needs review before adding this code.',
+                        ].join('\n'),
+                      ),
+                      secondary: IconButton(
+                        tooltip: 'Review or correct ${definition.code}',
+                        onPressed: _saving || _loading
+                            ? null
+                            : () => _reviewRosterLegend(definition),
+                        icon: const Icon(Icons.edit_outlined),
+                      ),
+                    ),
+                  if (_rosterLegendConflicts.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      child: Text(
+                        '${_rosterLegendConflicts.length} conflicting detected ${_rosterLegendConflicts.length == 1 ? 'pattern needs' : 'patterns need'} review.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                ],
+              ),
+            if (_rosterDetection != null ||
+                _supervisorProposals.isNotEmpty ||
+                manualSupervisorProfiles.isNotEmpty)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-supervisors'),
+                icon: Icons.badge_outlined,
+                title: 'Supervisors',
+                summary: _supervisorReviewSummary(),
+                initiallyExpanded:
+                    _supervisorProposals.length <= 4 &&
+                    manualSupervisorProfiles.length <= 4 &&
+                    availableRosterSupervisorCandidates.length <= 4,
+                children: [
+                  if (_rosterDetection != null)
+                    _buildSupervisorRoleReview(
+                      availableRosterSupervisorCandidates,
+                      manualSupervisorProfiles,
+                    ),
+                  for (final type in SupervisorType.values)
+                    if (_supervisorProposals.any(
+                      (profile) => profile.type == type,
+                    )) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            'No unassigned staff names are available.',
+                            type == SupervisorType.permanent
+                                ? 'Permanent supervisors'
+                                : 'Acting supervisors',
+                            style: Theme.of(context).textTheme.titleSmall,
                           ),
                         ),
                       ),
-                    if (availableRosterStaffNames.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        key: const ValueKey('roster-supervisor-staff'),
-                        initialValue: _selectedRosterSupervisorName,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Staff name',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: [
-                          for (final name in availableRosterStaffNames)
-                            DropdownMenuItem(value: name, child: Text(name)),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _selectedRosterSupervisorName = value;
-                          _selectedRosterSupervisorType = null;
-                        }),
-                      ),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<SupervisorType>(
-                        key: const ValueKey('roster-supervisor-role'),
-                        initialValue: _selectedRosterSupervisorType,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Confirmed supervisor role',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: SupervisorType.permanent,
-                            child: Text('Permanent supervisor'),
-                          ),
-                          DropdownMenuItem(
-                            value: SupervisorType.acting,
-                            child: Text('Acting supervisor'),
-                          ),
-                        ],
-                        onChanged: (value) => setState(
-                          () => _selectedRosterSupervisorType = value,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          key: const ValueKey('add-roster-supervisor'),
-                          onPressed:
-                              _selectedRosterSupervisorName == null ||
-                                  _selectedRosterSupervisorType == null
-                              ? null
-                              : _addRosterSupervisor,
-                          icon: const Icon(Icons.person_add_alt_1_outlined),
-                          label: const Text('Add supervisor profile'),
-                        ),
-                      ),
-                    ],
-                    for (final profile in manualSupervisorProfiles)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(profile.name),
-                        subtitle: Text(
-                          profile.type == SupervisorType.permanent
-                              ? 'Permanent supervisor · manually confirmed'
-                              : 'Acting supervisor · manually confirmed',
-                        ),
-                        trailing: IconButton(
-                          tooltip: 'Remove ${profile.name}',
-                          onPressed: _saving || _loading
-                              ? null
-                              : () => _removeRosterSupervisor(
-                                  _normalizeStaffName(profile.name),
-                                ),
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            if (_supervisorProposals.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(StudyShiftSpacing.x3),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Supervisor profiles · ${_supervisorProposals.length}',
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Only names under explicit supervisor headings are suggested. Review before adding them to Shift Legend.',
-                      ),
-                      for (final profile in _supervisorProposals)
+                      for (final profile in _supervisorProposals.where(
+                        (profile) => profile.type == type,
+                      ))
                         CheckboxListTile(
                           key: ValueKey('supervisor-profile-${profile.id}'),
-                          contentPadding: EdgeInsets.zero,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                          ),
                           value: _selectedSupervisorIds.contains(profile.id),
                           onChanged: _saving || _loading
                               ? null
@@ -2524,151 +6083,176 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                                   _selectedSupervisorIds = ids;
                                 }),
                           title: Text(profile.name),
-                          subtitle: Text(
-                            profile.type == SupervisorType.permanent
-                                ? 'Permanent supervisor'
-                                : 'Acting supervisor',
-                          ),
                         ),
                     ],
-                  ),
+                ],
+              ),
+            if (coworkerRows.isNotEmpty)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-coworkers'),
+                icon: Icons.people_outline_rounded,
+                title: 'Coworkers',
+                summary:
+                    '${_coworkerLinkCount(coworkerRows)} shift ${_coworkerLinkCount(coworkerRows) == 1 ? 'link' : 'links'}',
+                initiallyExpanded: coworkerRows.length <= 4,
+                children: [
+                  for (final row in coworkerRows)
+                    if (row.coworkerOnly)
+                      ..._proposalRows([row])
+                    else
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.people_outline_rounded),
+                        title: Text(row.proposal.item.title),
+                        subtitle: Text(
+                          [
+                            MaterialLocalizations.of(context).formatMediumDate(
+                              DateTime(
+                                row.proposal.item.startDate.year,
+                                row.proposal.item.startDate.month,
+                                row.proposal.item.startDate.day,
+                              ),
+                            ),
+                            if (row.proposal.item.code?.isNotEmpty == true)
+                              'Code ${row.proposal.item.code}',
+                            _coworkerNamesToAdd(row).join(', '),
+                          ].where((part) => part.isNotEmpty).join(' · '),
+                        ),
+                        trailing: const Icon(Icons.link_rounded),
+                      ),
+                ],
+              ),
+            if (studyRows.isNotEmpty)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-study-calendar'),
+                icon: Icons.school_outlined,
+                title: 'Study / calendar items',
+                summary: _reviewRowSummary(studyRows),
+                initiallyExpanded: studyRows.length <= 4,
+                children: [
+                  ..._proposalRows(studyRows),
+                  if (duplicateCount > 0 && scheduleRows.isEmpty)
+                    SwitchListTile(
+                      key: const ValueKey('replace-matching-import-events'),
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.sync_problem_outlined),
+                      title: const Text('Replace matching saved events'),
+                      subtitle: const Text(
+                        'Off by default. Existing events stay unchanged unless you turn this on and confirm.',
+                      ),
+                      value: _replaceMatches,
+                      onChanged: _loading || _saving
+                          ? null
+                          : (value) => setState(() => _replaceMatches = value),
+                    ),
+                ],
+              ),
+            if (_rows.isNotEmpty && _batchFileCount(_rows) > 1)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  '${_batchFileCount(_rows)} files are staged for one review and save.',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
+            if (_unresolvedRosterCells.isNotEmpty ||
+                _notices.isNotEmpty ||
+                _rosterLegendConflicts.isNotEmpty ||
+                _rows.any((row) => row.ambiguousMatch) ||
+                hasAmbiguousOcrTime)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-issues'),
+                anchorKey: _unresolvedReviewKey,
+                controller: _issuesReviewController,
+                icon: Icons.warning_amber_rounded,
+                title: 'Items that need attention',
+                summary: issueSummary,
+                initiallyExpanded:
+                    pendingRosterReviewCount <= 2 && _notices.length <= 2,
+                children: [
+                  if (_rows.any((row) => row.ambiguousMatch))
+                    const ListTile(
+                      leading: Icon(Icons.error_outline_rounded),
+                      title: Text('Ambiguous saved matches need a decision.'),
+                    ),
+                  if (_unresolvedRosterCells.isNotEmpty) ...[
+                    ListTile(
+                      leading: const Icon(Icons.help_outline_rounded),
+                      title: Text(
+                        '$pendingRosterReviewCount roster cell${pendingRosterReviewCount == 1 ? '' : 's'} '
+                        '${pendingRosterReviewCount == 1 ? 'needs' : 'need'} a decision',
+                      ),
+                      subtitle: const Text(
+                        'Choose one shift code for each unclear cell, or exclude it. The scan will not guess.',
+                      ),
+                    ),
+                    for (
+                      var index = 0;
+                      index < _unresolvedRosterCells.length;
+                      index++
+                    )
+                      _rosterCellReviewTile(index),
+                  ],
+                  if (_rosterLegendConflicts.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: Text(
+                        'This roster contains conflicting times for the same code. Review the affected dates; unclear patterns stay out of the import.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    for (final conflict in _rosterLegendConflicts)
+                      _rosterLegendConflictTile(conflict),
+                  ],
+                  if (hasAmbiguousOcrTime)
+                    const ListTile(
+                      leading: Icon(Icons.schedule_outlined),
+                      title: Text('Some scanned code times need verification.'),
+                    ),
+                  for (final notice in _notices)
+                    ListTile(
+                      leading: const Icon(Icons.info_outline_rounded),
+                      title: Text(
+                        notice.uid == null
+                            ? notice.message
+                            : '${notice.uid}: ${notice.message}',
+                      ),
+                    ),
+                ],
+              ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              _NoticeCard(error: true, message: _error!),
             ],
-            if (_recognizedText != null) ...[
+            if (_rosterDetection == null &&
+                _recognizedText?.trim().isNotEmpty == true) ...[
               const SizedBox(height: 8),
               Card(
+                clipBehavior: Clip.antiAlias,
                 child: ExpansionTile(
-                  leading: const Icon(Icons.text_snippet_outlined),
+                  key: const ValueKey('smart-import-recognized-text'),
+                  leading: const Icon(Icons.document_scanner_outlined),
                   title: const Text('Recognized text'),
-                  subtitle: const Text('Local review · not saved as a file'),
-                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  subtitle: const Text(
+                    'Check what the scan found to correct this import manually.',
+                  ),
                   children: [
-                    SelectableText(
-                      _recognizedText!,
-                      style: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(fontFamily: 'monospace'),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                        child: SelectableText(_recognizedText!.trim()),
+                      ),
                     ),
                   ],
                 ),
               ),
             ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              _NoticeCard(error: true, message: _error!),
-            ],
-            if (_rows.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              if (rosterBatchCount > 1)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    '$rosterBatchCount rosters · one combined review and save',
-                    style: Theme.of(context).textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              Text(
-                '${hasCoworkerUpdates ? 'Proposed changes' : 'Proposed events'} · $selectedCount selected',
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              for (var i = 0; i < _rows.length; i++)
-                _ProposalCard(
-                  row: _rows[i],
-                  onSelected: (selected) {
-                    if (_rows[i].ambiguousMatch) return;
-                    setState(() {
-                      _rows = [
-                        for (var j = 0; j < _rows.length; j++)
-                          if (j == i)
-                            _rows[j].copyWith(included: selected)
-                          else
-                            _rows[j],
-                      ];
-                    });
-                  },
-                  onEdit: () => _editRow(i),
-                ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _loading || _saving
-                    ? null
-                    : () => _selectFile(appendToBatch: true),
-                icon: const Icon(Icons.playlist_add_rounded),
-                label: const Text('Add another file to this import'),
-              ),
-              if (rosterBatchCount > 1)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    '$rosterBatchCount files are staged for one review and save.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              if (duplicateCount > 0)
-                Card(
-                  child: SwitchListTile(
-                    secondary: const Icon(Icons.sync_problem_outlined),
-                    title: const Text('Replace matching saved events'),
-                    subtitle: const Text(
-                      'Off by default. Existing events stay unchanged unless you turn this on and confirm.',
-                    ),
-                    value: _replaceMatches,
-                    onChanged: (value) =>
-                        setState(() => _replaceMatches = value),
-                  ),
-                ),
-            ],
-            if (_unresolvedRosterCells.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(StudyShiftSpacing.x3),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Codes to review · ${_unresolvedRosterCells.length}',
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'These cells were not added as shifts. Add or correct a matching shift-code definition, then review the roster again.',
-                      ),
-                      for (final cell in _unresolvedRosterCells)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(cell),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-            if (_notices.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              Text(
-                'Needs attention · ${_notices.length}',
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              for (final notice in _notices)
-                _NoticeCard(
-                  error: true,
-                  message:
-                      '${notice.uid == null ? '' : '${notice.uid}: '}${notice.message}',
-                ),
-            ],
           ],
         ),
       ),
-      bottomNavigationBar:
-          _rows.isEmpty &&
-              selectedCodeCount == 0 &&
-              selectedSupervisorCount == 0
+      bottomNavigationBar: !hasChanges
           ? null
           : SafeArea(
               top: false,
@@ -2680,23 +6264,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   StudyShiftSpacing.x3,
                 ),
                 child: FilledButton.icon(
-                  onPressed: _saving || _loading ? null : _importSelected,
+                  key: const ValueKey('smart-import-save-changes'),
+                  onPressed: _saving || _loading || pendingRosterReviewCount > 0
+                      ? null
+                      : _importSelected,
                   icon: _saving
                       ? const SizedBox.square(
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.playlist_add_check_rounded),
+                      : const Icon(Icons.check_rounded),
                   label: Text(
                     _saving
-                        ? hasCoworkerUpdates
-                              ? 'Applying changes…'
-                              : 'Adding events…'
-                        : hasCoworkerUpdates ||
-                              selectedCodeCount > 0 ||
-                              selectedSupervisorCount > 0
-                        ? 'Apply $selectedChangeCount selected'
-                        : 'Add $selectedCount selected',
+                        ? 'Saving changes…'
+                        : pendingRosterReviewCount > 0
+                        ? 'Review roster cells to continue'
+                        : 'Save changes',
                   ),
                 ),
               ),
@@ -2704,8 +6287,390 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
+  Widget _reviewGroup({
+    required Key key,
+    Key? anchorKey,
+    ExpansibleController? controller,
+    required IconData icon,
+    required String title,
+    required String summary,
+    bool initiallyExpanded = false,
+    required List<Widget> children,
+  }) => Card(
+    key: anchorKey,
+    clipBehavior: Clip.antiAlias,
+    child: ExpansionTile(
+      key: key,
+      controller: controller,
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(summary),
+      initiallyExpanded: initiallyExpanded,
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      children: children,
+    ),
+  );
+
+  Widget _rosterCellReviewTile(int index) {
+    final review = _unresolvedRosterCells[index];
+    final dateLabel = review.date == null
+        ? 'Date needs review'
+        : MaterialLocalizations.of(context).formatMediumDate(review.date!);
+    final rawLabel = review.rawCode.trim().isEmpty
+        ? review.alternatives.isEmpty
+              ? 'No shift code was detected for this date.'
+              : 'The scan found more than one possible reading.'
+        : 'Scanned code: ${review.rawCode}';
+    final stateLabel = review.excluded
+        ? 'Excluded by you'
+        : review.visualReviewRequired && !review.visualReviewConfirmed
+        ? review.correctedCode == null
+              ? 'Colour meaning needs your decision'
+              : 'Code corrected; colour still needs your decision'
+        : review.correctedCode != null
+        ? 'Corrected to ${review.correctedCode}'
+        : 'Needs your decision';
+    return Padding(
+      key: ValueKey('roster-cell-review-$index'),
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  review.isResolved
+                      ? Icons.check_circle_outline
+                      : Icons.help_outline,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      dateLabel,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(rawLabel),
+                    if (review.visualReviewRequired)
+                      const Text(
+                        'The code is recognized, but this colour has no confirmed meaning. If you cannot confirm it from the roster legend, exclude this cell.',
+                      ),
+                    Text(stateLabel),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (!review.isResolved)
+            Padding(
+              padding: const EdgeInsets.only(left: 36, top: 4),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                children: [
+                  if (review.visualReviewRequired &&
+                      !review.visualReviewConfirmed)
+                    TextButton(
+                      key: ValueKey('confirm-roster-cell-visual-$index'),
+                      onPressed: _loading || _saving
+                          ? null
+                          : () => _confirmRosterCellVisualMeaning(index),
+                      child: const Text('Keep this code'),
+                    ),
+                  TextButton(
+                    key: ValueKey('correct-roster-cell-$index'),
+                    onPressed: _loading || _saving
+                        ? null
+                        : () => _correctRosterCell(index),
+                    child: const Text('Correct code'),
+                  ),
+                  TextButton(
+                    key: ValueKey('exclude-roster-cell-$index'),
+                    onPressed: _loading || _saving
+                        ? null
+                        : () => _excludeRosterCell(index),
+                    child: const Text('Exclude'),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _proposalRows(List<_ImportRow> rows) => [
+    for (var index = 0; index < rows.length; index++) ...[
+      if (index > 0) const Divider(height: 1),
+      _ProposalCard(
+        row: rows[index],
+        compact: true,
+        onSelected: (selected) {
+          final rowIndex = _rows.indexOf(rows[index]);
+          if (rowIndex < 0 || _rows[rowIndex].ambiguousMatch) return;
+          setState(() {
+            _rows = [
+              for (var itemIndex = 0; itemIndex < _rows.length; itemIndex++)
+                if (itemIndex == rowIndex)
+                  _rows[itemIndex].copyWith(included: selected)
+                else
+                  _rows[itemIndex],
+            ];
+          });
+        },
+        onEdit: () => _editRow(_rows.indexOf(rows[index])),
+      ),
+    ],
+  ];
+
+  String _reviewRowSummary(List<_ImportRow> rows) {
+    final selected = rows.where((row) => row.included && !row.ambiguousMatch);
+    final newCount = selected.where((row) => row.existing == null).length;
+    final updateCount = selected.where((row) => row.existing != null).length;
+    if (newCount > 0 && updateCount > 0) {
+      return '$newCount new · $updateCount updates';
+    }
+    if (newCount > 0) return '$newCount ${newCount == 1 ? 'item' : 'items'}';
+    if (updateCount > 0) {
+      return '$updateCount ${updateCount == 1 ? 'update' : 'updates'}';
+    }
+    return '${rows.length} ${rows.length == 1 ? 'item' : 'items'} · none selected';
+  }
+
+  int _coworkerLinkCount(List<_ImportRow> rows) => rows.fold(0, (total, row) {
+    return total + _coworkerNamesToAdd(row).length;
+  });
+
+  List<String> _coworkerNamesToAdd(_ImportRow row) {
+    final item = row.proposal.item;
+    if (row.coworkerOnly && row.rosterOccurrenceDate != null) {
+      return item.coworkers;
+    }
+    final existingCoworkers = row.existing?.coworkers ?? const <String>[];
+    return item.coworkers
+        .where(
+          (name) => !existingCoworkers.any(
+            (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Widget _buildSupervisorRoleReview(
+    List<_RosterSupervisorCandidate> availableRosterSupervisorCandidates,
+    List<SupervisorProfile> manualSupervisorProfiles,
+  ) {
+    final search = _normalizeStaffName(_rosterSupervisorSearch);
+    final visibleCandidates = availableRosterSupervisorCandidates
+        .where(
+          (candidate) => _normalizeStaffName(candidate.name).contains(search),
+        )
+        .toList(growable: false);
+    final selectedCount = _newlySelectedSupervisorCount();
+    return ExpansionTile(
+      key: const ValueKey('roster-supervisor-role-review'),
+      leading: const Icon(Icons.person_search_outlined),
+      title: const Text('Identify supervisors'),
+      subtitle: Text(
+        _supervisorRosterMatchSubtitle(
+          availableRosterSupervisorCandidates.length,
+          _matchedSavedSupervisorProfileCount(),
+          selectedCount,
+        ),
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Saved supervisors that match this roster are recognized. Select only confirmed new supervisors; leave other staff unselected.',
+            ),
+          ),
+        ),
+        if (availableRosterSupervisorCandidates.isEmpty &&
+            manualSupervisorProfiles.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('No unassigned roster names are available.'),
+            ),
+          ),
+        if (_matchedSavedSupervisorProfileCount() > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '${_matchedSavedSupervisorProfileCount()} saved ${_matchedSavedSupervisorProfileCount() == 1 ? 'supervisor is' : 'supervisors are'} matched to this roster',
+              ),
+            ),
+          ),
+        if (availableRosterSupervisorCandidates.isNotEmpty) ...[
+          if (availableRosterSupervisorCandidates.length > 6) ...[
+            TextField(
+              key: const ValueKey('roster-supervisor-search'),
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                labelText: 'Search roster names',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (value) => setState(() {
+                _rosterSupervisorSearch = value;
+              }),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (visibleCandidates.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('No roster names match that search.'),
+              ),
+            ),
+          for (final candidate in visibleCandidates)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                children: [
+                  CheckboxListTile(
+                    key: ValueKey(
+                      'roster-supervisor-candidate-${candidate.key}',
+                    ),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    value: _selectedManualRosterSupervisorCandidateKeys
+                        .contains(candidate.key),
+                    onChanged: _saving || _loading
+                        ? null
+                        : (selected) => _setRosterSupervisorSelected(
+                            candidate,
+                            selected == true,
+                          ),
+                    title: Text(candidate.name),
+                    subtitle: candidate.duplicateName
+                        ? Text('Roster row ${candidate.rowIndex + 1}')
+                        : null,
+                  ),
+                  if (_selectedManualRosterSupervisorCandidateKeys.contains(
+                        candidate.key,
+                      ) &&
+                      _savedSupervisorMatches(candidate).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 48, right: 8),
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey(
+                          'roster-supervisor-profile-${candidate.key}',
+                        ),
+                        initialValue:
+                            _rosterSupervisorProfileChoices[candidate.key],
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Match supervisor profile',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          for (final profile in _savedSupervisorMatches(
+                            candidate,
+                          ))
+                            DropdownMenuItem(
+                              value: profile.id,
+                              child: Text(
+                                _savedSupervisorOptionLabel(profile),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          const DropdownMenuItem(
+                            value: _createNewSupervisorChoice,
+                            child: Text('Add as a new supervisor'),
+                          ),
+                        ],
+                        onChanged: _saving || _loading
+                            ? null
+                            : (choice) => _setRosterSupervisorProfileChoice(
+                                candidate,
+                                choice,
+                              ),
+                      ),
+                    ),
+                  if (_selectedManualRosterSupervisorCandidateKeys.contains(
+                        candidate.key,
+                      ) &&
+                      (_savedSupervisorMatches(candidate).isEmpty ||
+                          _rosterSupervisorProfileChoices[candidate.key] ==
+                              _createNewSupervisorChoice))
+                    Padding(
+                      padding: const EdgeInsets.only(left: 48, right: 8),
+                      child: DropdownButtonFormField<SupervisorType>(
+                        key: ValueKey(
+                          'roster-supervisor-type-${candidate.key}',
+                        ),
+                        initialValue:
+                            _manualRosterSupervisorProfiles[candidate.key]
+                                ?.type,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Supervisor role',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: SupervisorType.permanent,
+                            child: Text('Permanent supervisor'),
+                          ),
+                          DropdownMenuItem(
+                            value: SupervisorType.acting,
+                            child: Text('Acting supervisor'),
+                          ),
+                        ],
+                        onChanged: _saving || _loading
+                            ? null
+                            : (type) =>
+                                  _setRosterSupervisorType(candidate, type),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  String _savedSupervisorOptionLabel(SupervisorProfile profile) {
+    final role = profile.type == SupervisorType.permanent
+        ? 'Permanent'
+        : 'Acting';
+    final suffix = profile.id.length > 4
+        ? profile.id.substring(profile.id.length - 4)
+        : profile.id;
+    final phone = profile.phone.trim();
+    return 'Saved · $role · ID …$suffix${phone.isNotEmpty ? ' · $phone' : ''}';
+  }
+
   Widget _buildColumnMapper() {
-    final requiredFields = ['date', 'title', 'category'];
+    final hasEmployeeIdentity = _tableHeaders.any(
+      (header) =>
+          _looksLikeEmployeeHeader(header) ||
+          _looksLikeEmployeeIdHeader(header),
+    );
+    final requiredFields = [
+      'date',
+      'title',
+      'category',
+      if (hasEmployeeIdentity) 'employee',
+    ];
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(StudyShiftSpacing.x3),
@@ -2719,7 +6684,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Choose which heading in ${_pendingTableName ?? 'this file'} contains each StudyShift field. Unmapped columns are ignored.',
+              hasEmployeeIdentity
+                  ? 'Match the required columns, including the staff identity. You will choose one employee before reviewing changes.'
+                  : 'Choose which heading in ${_pendingTableName ?? 'this file'} contains each StudyShift field. Unmapped columns are ignored.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
@@ -2748,6 +6715,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
+                key: const ValueKey('smart-import-map-columns-continue'),
                 onPressed:
                     _loading ||
                         _saving ||
@@ -2765,275 +6733,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 label: Text(
                   _loading ? 'Reading columns…' : 'Match columns and preview',
                 ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRosterGridSetup(RosterGridDetection detection) {
-    final deviceZone = ref.watch(deviceTimeZoneIdProvider).asData?.value;
-    final selectedTable = detection.candidates[_selectedRosterTable];
-    final dateLabel = _rosterFirstDate == null
-        ? 'Choose first date'
-        : MaterialLocalizations.of(context).formatMediumDate(_rosterFirstDate!);
-    final localizations = MaterialLocalizations.of(context);
-    List<DateTime> mappedDates = const [];
-    String? dateMappingError;
-    if (_rosterFirstDate != null) {
-      try {
-        mappedDates = const RosterGridImportParser().mapDates(
-          selectedTable,
-          _rosterFirstDate!,
-          dateOverrides: _rosterDateOverrides,
-          allowWeekdayMismatch: true,
-        );
-      } on FormatException catch (error) {
-        dateMappingError = error.message;
-      }
-    }
-    final columnCorrectionDates = mappedDates.isNotEmpty
-        ? mappedDates
-        : dateMappingError != null && _rosterFirstDate != null
-        ? List.generate(
-            selectedTable.columns.length,
-            (index) =>
-                _rosterDateOverrides[index] ??
-                _rosterFirstDate!.add(Duration(days: index)),
-          )
-        : const <DateTime>[];
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(StudyShiftSpacing.x3),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Match your roster table',
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Confirm the date headings and select your own staff row. Only that row becomes shift drafts.',
-            ),
-            if (detection.candidates.length > 1) ...[
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                key: const ValueKey('roster-table-choice'),
-                initialValue: _selectedRosterTable,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Detected date row',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  for (
-                    var index = 0;
-                    index < detection.candidates.length;
-                    index++
-                  )
-                    DropdownMenuItem(
-                      value: index,
-                      child: Text(
-                        'Page ${detection.candidates[index].page + 1}: ${detection.candidates[index].columns.map((column) => column.dayNumber).join(' · ')}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (value) => setState(() {
-                  _selectedRosterTable = value ?? 0;
-                  _rosterDateOverrides = const {};
-                  _rosterDatesConfirmed = false;
-                  _rosterFirstDate = _inferredRosterFirstDate(
-                    detection.candidates[_selectedRosterTable],
-                  );
-                  _selectedRosterRow = null;
-                  if (!_appendIncoming) _rows = const [];
-                  _unresolvedRosterCells = const [];
-                }),
-              ),
-            ],
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: const ValueKey('roster-first-date'),
-              onPressed: _loading || _saving ? null : _chooseRosterFirstDate,
-              icon: const Icon(Icons.calendar_month_outlined),
-              label: Text('First roster date · $dateLabel'),
-            ),
-            if (dateMappingError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                dateMappingError,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-            if (columnCorrectionDates.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                dateMappingError == null
-                    ? 'Detected dates · tap any date to correct it, then confirm the full sequence'
-                    : 'Date sequence needs correction · choose the correct date for each affected column',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 4,
-                runSpacing: 0,
-                children: [
-                  for (
-                    var index = 0;
-                    index < columnCorrectionDates.length;
-                    index++
-                  )
-                    ActionChip(
-                      key: ValueKey('roster-date-column-$index'),
-                      visualDensity: VisualDensity.compact,
-                      avatar: Icon(
-                        _rosterDateOverrides.containsKey(index)
-                            ? Icons.edit_calendar_outlined
-                            : Icons.calendar_today_outlined,
-                        size: 16,
-                      ),
-                      label: Text(
-                        dateMappingError == null
-                            ? localizations.formatMediumDate(
-                                columnCorrectionDates[index],
-                              )
-                            : _rosterDateOverrides.containsKey(index)
-                            ? 'Column ${index + 1} · ${localizations.formatMediumDate(columnCorrectionDates[index])}'
-                            : 'Column ${index + 1} · day ${selectedTable.columns[index].dayNumber}',
-                      ),
-                      onPressed: _loading || _saving
-                          ? null
-                          : () => _chooseRosterColumnDate(
-                              index,
-                              columnCorrectionDates[index],
-                            ),
-                    ),
-                ],
-              ),
-              if (dateMappingError == null) ...[
-                const SizedBox(height: 8),
-                FilledButton.tonalIcon(
-                  key: const ValueKey('confirm-roster-dates'),
-                  onPressed: _loading || _saving || _rosterDatesConfirmed
-                      ? null
-                      : () => setState(() => _rosterDatesConfirmed = true),
-                  icon: Icon(
-                    _rosterDatesConfirmed
-                        ? Icons.check_circle_outline
-                        : Icons.fact_check_outlined,
-                  ),
-                  label: Text(
-                    _rosterDatesConfirmed
-                        ? 'Dates confirmed'
-                        : 'Confirm roster dates',
-                  ),
-                ),
-              ],
-            ],
-            if (deviceZone != null) ...[
-              const SizedBox(height: 12),
-              KeyedSubtree(
-                key: ValueKey('roster-time-zone-$_rosterTimeZoneRevision'),
-                child: TextFormField(
-                  key: const ValueKey('roster-time-zone'),
-                  initialValue: _rosterTimeZoneId ?? deviceZone,
-                  keyboardType: TextInputType.text,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: 'Roster time zone',
-                    hintText: 'America/Barbados',
-                    helperText:
-                        'Default: $deviceZone. Confirm the zone used by the roster.',
-                    border: const OutlineInputBorder(),
-                  ),
-                  onChanged: (value) => _rosterTimeZoneId = value,
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                key: ValueKey('roster-staff-row-$_selectedRosterTable'),
-                onPressed: _loading || _saving
-                    ? null
-                    : () => _chooseRosterStaffRow(selectedTable),
-                icon: const Icon(Icons.person_search_outlined),
-                label: SizedBox(
-                  width: double.infinity,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _selectedRosterRow == null
-                            ? 'Select your name in the roster'
-                            : selectedTable.rows[_selectedRosterRow!].label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        _selectedRosterRow == null
-                            ? 'Search and choose one staff row'
-                            : 'Tap to change your row',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<RosterCoworkerScope>(
-              key: const ValueKey('roster-coworker-scope'),
-              initialValue: _rosterCoworkerScope,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Coworkers to include',
-                border: OutlineInputBorder(),
-                helperText: 'Choose how coworkers are matched to your shift.',
-              ),
-              items: const [
-                DropdownMenuItem(
-                  value: RosterCoworkerScope.sameRosterCode,
-                  child: Text('Same roster code'),
-                ),
-                DropdownMenuItem(
-                  value: RosterCoworkerScope.overlappingShiftTimes,
-                  child: Text('Overlapping shift times'),
-                ),
-              ],
-              onChanged: (value) => setState(() {
-                _rosterCoworkerScope =
-                    value ?? RosterCoworkerScope.sameRosterCode;
-              }),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Date columns detected: ${selectedTable.columns.length}. Possible staff rows: ${selectedTable.rows.length}. Saved shift-code definitions fill times where they match; unclear codes remain unchecked.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed:
-                    _loading ||
-                        _saving ||
-                        _rosterFirstDate == null ||
-                        dateMappingError != null ||
-                        _selectedRosterRow == null ||
-                        !_rosterDatesConfirmed
-                    ? null
-                    : _buildRosterGridDrafts,
-                icon: const Icon(Icons.fact_check_outlined),
-                label: const Text('Build shift review'),
               ),
             ),
           ],
@@ -3072,18 +6771,927 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }),
     );
   }
+
+  Map<String, Object?> _encodeDraftState() => {
+    'step': _step.name,
+    'visualVerificationIncomplete': _visualVerificationIncomplete,
+    'sourceName': _sourceName,
+    'recognizedText': _recognizedText,
+    'sourceType': _sourceType?.name,
+    'rows': _rows.map(_encodeImportRow).toList(),
+    'notices': [
+      for (final notice in _notices)
+        {'message': notice.message, 'uid': notice.uid},
+    ],
+    'rosterDetection': _rosterDetection == null
+        ? null
+        : _encodeRosterDetection(_rosterDetection!),
+    'rosterLegendDetection': _rosterLegendDetection == null
+        ? null
+        : _encodeRosterLegendDetection(_rosterLegendDetection!),
+    'supplementalPreview': _supplementalTimetablePreview == null
+        ? null
+        : _encodePreview(_supplementalTimetablePreview!),
+    'rosterLegendProposalsBySource': {
+      for (final entry in _rosterLegendProposalsBySource.entries)
+        entry.key: entry.value.map(_encodeLegend).toList(),
+    },
+    'rosterLegendConflictsBySource': {
+      for (final entry in _rosterLegendConflictsBySource.entries)
+        entry.key: entry.value.map(_encodeLegend).toList(),
+    },
+    'rosterLegendConflictPeersBySource': {
+      for (final entry in _rosterLegendConflictPeersBySource.entries)
+        entry.key: {
+          for (final peerEntry in entry.value.entries)
+            peerEntry.key: peerEntry.value.map(_encodeLegend).toList(),
+        },
+    },
+    'supervisorProposals': _supervisorProposals.map(_encodeSupervisor).toList(),
+    'selectedSupervisorIds': _selectedSupervisorIds.toList(),
+    'directoryMatchedSavedSupervisorIds': _directoryMatchedSavedSupervisorIds
+        .toList(),
+    'manualSupervisorCandidateProfiles': [
+      for (final entry in _manualRosterSupervisorProfiles.entries)
+        {'candidateKey': entry.key, 'profile': _encodeSupervisor(entry.value)},
+    ],
+    'selectedManualSupervisorCandidateKeys':
+        _selectedManualRosterSupervisorCandidateKeys.toList(),
+    'manualSupervisorProfileChoices': _rosterSupervisorProfileChoices,
+    // Keep the previous fields for drafts written by older app versions.
+    'manualSupervisorProfiles': _manualRosterSupervisorProfiles.values
+        .map(_encodeSupervisor)
+        .toList(),
+    'selectedManualSupervisorNames':
+        _selectedManualRosterSupervisorCandidateKeys.toList(),
+    'supervisorSearch': _rosterSupervisorSearch,
+    'selectedRosterTable': _selectedRosterTable,
+    'selectedRosterRow': _selectedRosterRow,
+    'rosterStaffSearch': _rosterStaffSearch,
+    'showAllRosterStaffRows': _showAllRosterStaffRows,
+    'rosterFirstDate': _rosterFirstDate?.toIso8601String(),
+    'rosterDateOverrides': {
+      for (final entry in _rosterDateOverrides.entries)
+        entry.key.toString(): entry.value.toIso8601String(),
+    },
+    'rosterDatesConfirmed': _rosterDatesConfirmed,
+    'partialRosterDatesAcknowledged': _partialRosterDatesAcknowledged,
+    'rosterDateCoverageNotice': _rosterDateCoverageNotice,
+    'rosterTimeZone': _rosterTimeZoneId,
+    'rosterCoworkerScope': _rosterCoworkerScope.name,
+    'coworkerRosterDetected': _coworkerRosterDetected,
+    'unresolvedRosterCells': _unresolvedRosterCells
+        .map((cell) => cell.toJson())
+        .toList(),
+    'selectedRosterLegendIds': _selectedRosterLegendIds.toList(),
+    'rosterLegendProposals': _rosterLegendProposals.map(_encodeLegend).toList(),
+    'rosterLegendConflicts': _rosterLegendConflicts.map(_encodeLegend).toList(),
+    'replaceMatches': _replaceMatches,
+    'pendingTableName': _pendingTableName,
+    'pendingTableType': _pendingTableType?.name,
+    'pendingTableSourceUri': _pendingTableSourceUri,
+    'tableHeaders': _tableHeaders,
+    'columnSelections': _columnSelections,
+    'pendingHeaderMapping': _pendingHeaderMapping,
+    'pendingEmployees': _pendingEmployees
+        .map(
+          (employee) => {
+            'name': employee.name,
+            'identityValue': employee.identityValue,
+            'sourceRows': employee.sourceRows,
+          },
+        )
+        .toList(),
+    'selectedEmployeeKey': _selectedEmployeeKey,
+    'tableSourceDigest': _pendingTableBytes == null
+        ? null
+        : sha256.convert(_pendingTableBytes!).toString(),
+  };
+
+  void _decodeDraftState(Map<String, Object?> state) {
+    final step = _draftEnum(_SmartImportStep.values, state['step']);
+    if (step == null) {
+      throw const FormatException('Unsupported saved import step.');
+    }
+    _step = step;
+    _visualVerificationIncomplete =
+        state['visualVerificationIncomplete'] == true;
+    _sourceName = _draftString(state['sourceName']);
+    _recognizedText = _draftString(state['recognizedText']);
+    _sourceType = _draftEnum(
+      ScheduleImportSourceType.values,
+      state['sourceType'],
+    );
+    _rows = _draftList(state['rows']).map(_decodeImportRow).toList();
+    _notices = _draftList(state['notices']).map((value) {
+      final map = _draftMap(value);
+      return ScheduleImportNotice(
+        _draftString(map['message']) ?? '',
+        uid: _draftString(map['uid']),
+      );
+    }).toList();
+    final detection = state['rosterDetection'];
+    _rosterDetection = detection == null
+        ? null
+        : _decodeRosterDetection(_draftMap(detection));
+    if (_sourceName?.isNotEmpty != true || _sourceType == null) {
+      throw const FormatException('Saved import source details are missing.');
+    }
+    final legendDetection = state['rosterLegendDetection'];
+    _rosterLegendDetection = legendDetection == null
+        ? null
+        : _decodeRosterLegendDetection(_draftMap(legendDetection));
+    final supplemental = state['supplementalPreview'];
+    _supplementalTimetablePreview = supplemental == null
+        ? null
+        : _decodePreview(_draftMap(supplemental));
+    _rosterLegendProposalsBySource
+      ..clear()
+      ..addAll(_decodeLegendMap(state['rosterLegendProposalsBySource']));
+    _rosterLegendConflictsBySource
+      ..clear()
+      ..addAll(_decodeLegendMap(state['rosterLegendConflictsBySource']));
+    _supervisorProposals = _draftList(state['supervisorProposals'])
+        .map((value) => _decodeSupervisor(_draftMap(value)))
+        .toList();
+    _selectedSupervisorIds = _draftList(state['selectedSupervisorIds'])
+        .whereType<String>()
+        .toSet();
+    _directoryMatchedSavedSupervisorIds
+      ..clear()
+      ..addAll(
+        _draftList(state['directoryMatchedSavedSupervisorIds'])
+            .whereType<String>(),
+      );
+    _selectedRosterTable = _draftInt(state['selectedRosterTable']) ?? 0;
+    _RosterSupervisorCandidate? legacyCandidateForName(String name) {
+      for (final candidate in _availableRosterSupervisorCandidates()) {
+        if (_normalizeStaffName(candidate.name) == _normalizeStaffName(name)) {
+          return candidate;
+        }
+      }
+      return null;
+    }
+
+    final candidateProfiles = _draftList(
+      state['manualSupervisorCandidateProfiles'],
+    );
+    _manualRosterSupervisorProfiles
+      ..clear()
+      ..addEntries(
+        candidateProfiles.isNotEmpty
+            ? candidateProfiles.map((value) {
+                final map = _draftMap(value);
+                final key = _draftString(map['candidateKey']);
+                if (key == null) return null;
+                final profile = _decodeSupervisor(_draftMap(map['profile']));
+                return MapEntry(key, profile);
+              }).whereType<MapEntry<String, SupervisorProfile>>()
+            : _draftList(state['manualSupervisorProfiles']).map((value) {
+                final profile = _decodeSupervisor(_draftMap(value));
+                final candidate = legacyCandidateForName(profile.name);
+                return candidate == null
+                    ? null
+                    : MapEntry(candidate.key, profile);
+              }).whereType<MapEntry<String, SupervisorProfile>>(),
+      );
+    final candidateKeys = _draftList(
+      state['selectedManualSupervisorCandidateKeys'],
+    ).whereType<String>().toSet();
+    final legacySelectedNames = _draftList(
+      state['selectedManualSupervisorNames'],
+    ).whereType<String>();
+    _selectedManualRosterSupervisorCandidateKeys
+      ..clear()
+      ..addAll(
+        candidateKeys.isNotEmpty
+            ? candidateKeys
+            : legacySelectedNames
+                  .map((name) {
+                    return legacyCandidateForName(name)?.key ?? '';
+                  })
+                  .where((key) => key.isNotEmpty),
+      );
+    _rosterSupervisorProfileChoices
+      ..clear()
+      ..addAll({
+        for (final entry in _draftMap(
+          state['manualSupervisorProfileChoices'],
+        ).entries)
+          if (entry.value is String) entry.key: entry.value as String,
+      });
+    _rosterSupervisorSearch = _draftString(state['supervisorSearch']) ?? '';
+    _selectedRosterRow = _draftInt(state['selectedRosterRow']);
+    _rosterStaffSearch = _draftString(state['rosterStaffSearch']) ?? '';
+    _rosterStaffSearchController.value = TextEditingValue(
+      text: _rosterStaffSearch,
+      selection: TextSelection.collapsed(offset: _rosterStaffSearch.length),
+    );
+    _showAllRosterStaffRows = state['showAllRosterStaffRows'] == true;
+    _rosterFirstDate = _draftDateTime(state['rosterFirstDate']);
+    _rosterDateOverrides = {
+      for (final entry in _draftMap(state['rosterDateOverrides']).entries)
+        if (int.tryParse(entry.key) != null &&
+            _draftDateTime(entry.value) != null)
+          int.parse(entry.key): _draftDateTime(entry.value)!,
+    };
+    _rosterDatesConfirmed = state['rosterDatesConfirmed'] == true;
+    _partialRosterDatesAcknowledged =
+        state['partialRosterDatesAcknowledged'] == true;
+    _rosterDateCoverageNotice = _draftString(state['rosterDateCoverageNotice']);
+    _rosterTimeZoneId = _draftString(state['rosterTimeZone']);
+    _rosterCoworkerScope =
+        _draftEnum(RosterCoworkerScope.values, state['rosterCoworkerScope']) ??
+        RosterCoworkerScope.sameRosterCode;
+    _coworkerRosterDetected = state['coworkerRosterDetected'] == true;
+    _unresolvedRosterCells = [
+      for (final value in _draftList(state['unresolvedRosterCells']))
+        if (_RosterCellReview.fromJson(value) case final review?)
+          review
+        else if (value is String)
+          _RosterCellReview(date: null, rawCode: value),
+    ];
+    _selectedRosterLegendIds = _draftList(state['selectedRosterLegendIds'])
+        .whereType<String>()
+        .toSet();
+    _rosterLegendProposals = _draftList(state['rosterLegendProposals'])
+        .map((value) => _decodeLegend(_draftMap(value)))
+        .toList();
+    _rosterLegendConflicts = _draftList(state['rosterLegendConflicts'])
+        .map((value) => _decodeLegend(_draftMap(value)))
+        .toList();
+    _rosterLegendConflictPeersBySource
+      ..clear()
+      ..addAll({
+        for (final sourceEntry in _draftMap(
+          state['rosterLegendConflictPeersBySource'],
+        ).entries)
+          if (sourceEntry.value is Map)
+            sourceEntry.key: {
+              for (final peerEntry in _draftMap(sourceEntry.value).entries)
+                peerEntry.key: _draftList(peerEntry.value)
+                    .map((value) => _decodeLegend(_draftMap(value)))
+                    .toList(),
+            },
+      });
+    _replaceMatches = state['replaceMatches'] == true;
+    final hasPendingEmployeeChoices = _pendingEmployees.isNotEmpty;
+    if (step == _SmartImportStep.mapColumns ||
+        (step == _SmartImportStep.chooseStaff && hasPendingEmployeeChoices)) {
+      _pendingTableName = _draftString(state['pendingTableName']);
+      _pendingTableType = _draftEnum(
+        ScheduleImportSourceType.values,
+        state['pendingTableType'],
+      );
+      _pendingTableSourceUri = _draftString(state['pendingTableSourceUri']);
+      _pendingTableSourceDigest = _draftString(state['tableSourceDigest']);
+      _tableHeaders = _draftList(state['tableHeaders'])
+          .whereType<String>()
+          .toList();
+      _columnSelections = {
+        for (final entry in _draftMap(state['columnSelections']).entries)
+          if (entry.value is String) entry.key: entry.value as String,
+      };
+      _pendingHeaderMapping = {
+        for (final entry in _draftMap(state['pendingHeaderMapping']).entries)
+          if (entry.value is String) entry.key: entry.value as String,
+      };
+      _pendingEmployees = _draftList(state['pendingEmployees'])
+          .map((value) => _decodeEmployeeChoice(_draftMap(value)))
+          .toList();
+      _selectedEmployeeKey = _draftString(state['selectedEmployeeKey']);
+      if (_pendingTableName?.isNotEmpty != true ||
+          _pendingTableType == null ||
+          _pendingTableSourceUri?.isNotEmpty != true ||
+          _pendingTableSourceDigest?.isNotEmpty != true ||
+          _tableHeaders.isEmpty ||
+          (step == _SmartImportStep.chooseStaff && _pendingEmployees.isEmpty)) {
+        throw const FormatException('Saved spreadsheet review is incomplete.');
+      }
+    } else if (step == _SmartImportStep.chooseStaff &&
+        _rosterDetection == null) {
+      throw const FormatException('Saved employee review is incomplete.');
+    }
+    if (_rosterDetection case final roster?) {
+      if (roster.candidates.isEmpty ||
+          _selectedRosterTable < 0 ||
+          _selectedRosterTable >= roster.candidates.length) {
+        throw const FormatException('Saved roster table selection is invalid.');
+      }
+      final row = _selectedRosterRow;
+      if (row != null &&
+          (row < 0 ||
+              row >= roster.candidates[_selectedRosterTable].rows.length)) {
+        throw const FormatException('Saved roster row selection is invalid.');
+      }
+    }
+    if (_step == _SmartImportStep.review &&
+        _rows.isEmpty &&
+        _supervisorProposals.isEmpty &&
+        _rosterLegendProposals.isEmpty &&
+        _rosterLegendConflicts.isEmpty &&
+        _unresolvedRosterCells.isEmpty &&
+        _notices.isEmpty &&
+        _rosterDetection == null) {
+      throw const FormatException('Saved review contains no proposed changes.');
+    }
+    _pendingTableBytes = null;
+    if (step != _SmartImportStep.mapColumns &&
+        step != _SmartImportStep.chooseStaff) {
+      _pendingTableName = null;
+      _pendingTableType = null;
+      _pendingTableSourceUri = null;
+      _pendingTableSourceDigest = null;
+      _tableHeaders = const [];
+      _columnSelections = const {};
+      _pendingHeaderMapping = const {};
+      _pendingEmployees = const [];
+      _selectedEmployeeKey = null;
+    }
+    _error = null;
+  }
+
+  Map<String, List<WorkCodeLegend>> _decodeLegendMap(Object? value) => {
+    for (final entry in _draftMap(value).entries)
+      entry.key: _draftList(entry.value)
+          .map((item) => _decodeLegend(_draftMap(item)))
+          .toList(),
+  };
+
+  @override
+  void dispose() {
+    _draftSaveTimer?.cancel();
+    _processingTimer?.cancel();
+    if (_draftReady && _hasStagedImport) unawaited(_persistDraft());
+    _rosterStaffSearchController.dispose();
+    _reviewScrollController.dispose();
+    super.dispose();
+  }
 }
+
+Map<String, Object?> _encodeImportRow(_ImportRow row) => {
+  'proposal': {
+    'item': _encodeScheduleItem(row.proposal.item),
+    'sourceText': row.proposal.sourceText,
+    'seriesId': row.proposal.studyShiftSeriesId,
+    'expandedThrough': row.proposal.studyShiftExpandedThrough?.toString(),
+  },
+  'included': row.included,
+  'existing': row.existing == null ? null : _encodeScheduleItem(row.existing!),
+  'ambiguous': row.ambiguousMatch,
+  'coworkerOnly': row.coworkerOnly,
+  'confirmCoworkerReplacement': row.requiresCoworkerReplacementConfirmation,
+  'occurrenceDate': row.rosterOccurrenceDate?.toString(),
+  'sourceName': row.sourceName,
+};
+
+_ImportRow _decodeImportRow(Object? value) {
+  final row = _draftMap(value);
+  final proposal = _draftMap(row['proposal']);
+  return _ImportRow(
+    proposal: ScheduleImportProposal(
+      item: _decodeScheduleItem(proposal['item']),
+      sourceText: _draftString(proposal['sourceText']) ?? '',
+      studyShiftSeriesId: _draftString(proposal['seriesId']),
+      studyShiftExpandedThrough: _draftCivilDate(proposal['expandedThrough']),
+    ),
+    included: row['included'] == true,
+    existing: row['existing'] == null
+        ? null
+        : _decodeScheduleItem(row['existing']),
+    ambiguousMatch: row['ambiguous'] == true,
+    coworkerOnly: row['coworkerOnly'] == true,
+    requiresCoworkerReplacementConfirmation:
+        row['confirmCoworkerReplacement'] == true,
+    rosterOccurrenceDate: _draftCivilDate(row['occurrenceDate']),
+    sourceName: _draftString(row['sourceName']),
+  );
+}
+
+Map<String, Object?> _encodeScheduleItem(ScheduleItem item) => {
+  'id': item.id,
+  'kind': item.kind.name,
+  'title': item.title,
+  'startDate': item.startDate.toString(),
+  'intervals': item.intervals.map(_encodeInterval).toList(),
+  'timeZoneId': item.timeZoneId,
+  'code': item.code,
+  'codeMeaning': item.codeMeaning,
+  'coworkers': item.coworkers,
+  'employerName': item.employerName,
+  'departmentName': item.departmentName,
+  'jobRole': item.jobRole,
+  'location': item.location,
+  'notes': item.notes,
+  'reportingInstruction': item.reportingInstruction,
+  'supervisorName': item.supervisorName,
+  'supervisorPhone': item.supervisorPhone,
+  'contactName': item.contactName,
+  'contactPhone': item.contactPhone,
+  'academicTermId': item.academicTermId,
+  'recurrence': item.recurrence == null
+      ? null
+      : {
+          'weekdays': item.recurrence!.weekdays.toList(),
+          'until': item.recurrence!.until?.toString(),
+          'exceptions': item.recurrence!.exceptionDates
+              .map((date) => date.toString())
+              .toList(),
+        },
+  'workCategory': item.workCategory?.name,
+  'deadlineType': item.deadlineType?.name,
+  'allDay': item.allDay,
+  'isCompleted': item.isCompleted,
+  'actualIntervals': item.actualIntervals?.map(_encodeInterval).toList(),
+  'importProvenance': item.importProvenance == null
+      ? null
+      : {
+          'format': item.importProvenance!.format,
+          'uid': item.importProvenance!.uid,
+          'sourceName': item.importProvenance!.sourceName,
+          'sourceText': item.importProvenance!.sourceText,
+          'importedAt': item.importProvenance!.importedAt.toIso8601String(),
+        },
+  'reminderMinutesBefore': item.reminderMinutesBefore,
+};
+
+ScheduleItem _decodeScheduleItem(Object? value) {
+  final map = _draftMap(value);
+  final kind = _draftEnum(ScheduleKind.values, map['kind']);
+  final startDate = _draftCivilDate(map['startDate']);
+  if (kind == null || startDate == null) {
+    throw const FormatException('Saved import event is incomplete.');
+  }
+  final recurrenceValue = map['recurrence'];
+  final recurrenceMap = recurrenceValue == null
+      ? null
+      : _draftMap(recurrenceValue);
+  final provenanceValue = map['importProvenance'];
+  final provenanceMap = provenanceValue == null
+      ? null
+      : _draftMap(provenanceValue);
+  final importedAt = provenanceMap == null
+      ? null
+      : DateTime.tryParse(_draftString(provenanceMap['importedAt']) ?? '');
+  return ScheduleItem(
+    id: _draftString(map['id']) ?? '',
+    kind: kind,
+    title: _draftString(map['title']) ?? '',
+    startDate: startDate,
+    intervals: _draftList(map['intervals']).map(_decodeInterval).toList(),
+    timeZoneId: _draftString(map['timeZoneId']),
+    code: _draftString(map['code']),
+    codeMeaning: _draftString(map['codeMeaning']),
+    coworkers: _draftList(map['coworkers']).whereType<String>().toList(),
+    employerName: _draftString(map['employerName']),
+    departmentName: _draftString(map['departmentName']),
+    jobRole: _draftString(map['jobRole']),
+    location: _draftString(map['location']),
+    notes: _draftString(map['notes']),
+    reportingInstruction: _draftString(map['reportingInstruction']),
+    supervisorName: _draftString(map['supervisorName']),
+    supervisorPhone: _draftString(map['supervisorPhone']),
+    contactName: _draftString(map['contactName']),
+    contactPhone: _draftString(map['contactPhone']),
+    academicTermId: _draftString(map['academicTermId']),
+    recurrence: recurrenceMap == null
+        ? null
+        : WeeklyRecurrence(
+            weekdays: _draftList(recurrenceMap['weekdays'])
+                .whereType<int>()
+                .toSet(),
+            until: _draftCivilDate(recurrenceMap['until']),
+            exceptionDates: _draftList(recurrenceMap['exceptions'])
+                .map(_draftCivilDate)
+                .whereType<CivilDate>()
+                .toSet(),
+          ),
+    workCategory: _draftEnum(WorkCategory.values, map['workCategory']),
+    deadlineType: _draftEnum(DeadlineType.values, map['deadlineType']),
+    allDay: map['allDay'] == true,
+    isCompleted: map['isCompleted'] == true,
+    actualIntervals: map['actualIntervals'] == null
+        ? null
+        : _draftList(map['actualIntervals']).map(_decodeInterval).toList(),
+    importProvenance: provenanceMap == null || importedAt == null
+        ? null
+        : ScheduleImportProvenance(
+            format: _draftString(provenanceMap['format']) ?? '',
+            uid: _draftString(provenanceMap['uid']) ?? '',
+            sourceName: _draftString(provenanceMap['sourceName']) ?? '',
+            sourceText: _draftString(provenanceMap['sourceText']) ?? '',
+            importedAt: importedAt.toUtc(),
+          ),
+    reminderMinutesBefore: _draftInt(map['reminderMinutesBefore']),
+  );
+}
+
+Map<String, Object?> _encodeInterval(EventInterval interval) => {
+  'startDayOffset': interval.startDayOffset,
+  'startMinute': interval.startMinute,
+  'endDayOffset': interval.endDayOffset,
+  'endMinute': interval.endMinute,
+  'startFoldChoice': interval.startFoldChoice?.name,
+  'endFoldChoice': interval.endFoldChoice?.name,
+};
+
+EventInterval _decodeInterval(Object? value) {
+  final map = _draftMap(value);
+  return EventInterval(
+    startDayOffset: _draftInt(map['startDayOffset']) ?? 0,
+    startMinute: _draftInt(map['startMinute']) ?? 0,
+    endDayOffset: _draftInt(map['endDayOffset']) ?? 0,
+    endMinute: _draftInt(map['endMinute']) ?? 0,
+    startFoldChoice: _draftEnum(
+      CivilTimeFoldChoice.values,
+      map['startFoldChoice'],
+    ),
+    endFoldChoice: _draftEnum(CivilTimeFoldChoice.values, map['endFoldChoice']),
+  );
+}
+
+Map<String, Object?> _encodeRosterDetection(RosterGridDetection detection) => {
+  'candidates': [
+    for (final candidate in detection.candidates)
+      {
+        'page': candidate.page,
+        'headerTop': candidate.headerTop,
+        'headerText': candidate.headerText,
+        'manualRecovery': candidate.isManualRecovery,
+        'unmatchedTextRows': candidate.unmatchedTextRows,
+        'columns': [
+          for (final column in candidate.columns)
+            {
+              'day': column.dayNumber,
+              'weekday': column.weekday,
+              'month': column.month,
+              'year': column.year,
+              'confirmDate': column.needsDateConfirmation,
+              'observations': column.observations
+                  .map((token) => token.toJson())
+                  .toList(),
+            },
+        ],
+        'rows': [
+          for (final row in candidate.rows)
+            {
+              'label': row.label,
+              'rowId': row.rowId,
+              'markers': row.markers,
+              'labelNeedsReview': row.labelNeedsReview,
+              'nameConflicts': row.nameConflicts
+                  .map((conflict) => conflict.toJson())
+                  .toList(),
+              'nameEvidenceRevision': row.nameEvidenceRevision,
+              'detectedLabel': row.detectedLabel,
+              'confirmedName': row.confirmedName,
+              'confirmedNameEvidenceRevision':
+                  row.confirmedNameEvidenceRevision,
+              'nameObservations': row.nameObservations
+                  .map((token) => token.toJson())
+                  .toList(),
+              'cells': [
+                for (final cell in row.cells)
+                  {
+                    'text': cell.text,
+                    'ambiguous': cell.isAmbiguous,
+                    'embeddedStaffLabel': cell.hasEmbeddedStaffLabel,
+                    'multipleCodeText': cell.hasMultipleCodeText,
+                    'uncertainColumn': cell.hasUncertainColumn,
+                    'observations': cell.observations
+                        .map((token) => token.toJson())
+                        .toList(),
+                    'alternatives': cell.alternatives
+                        .map((alternative) => alternative.toJson())
+                        .toList(),
+                    'confirmedReading': cell.confirmedReading,
+                  },
+              ],
+            },
+        ],
+      },
+  ],
+};
+
+RosterGridDetection _decodeRosterDetection(Map<String, Object?> map) =>
+    RosterGridDetection([
+      for (final value in _draftList(map['candidates']))
+        _decodeRosterCandidate(_draftMap(value)),
+    ]);
+
+RosterGridCandidate _decodeRosterCandidate(Map<String, Object?> map) {
+  final candidate = RosterGridCandidate(
+    page: _draftInt(map['page']) ?? 0,
+    headerTop: (_draftNumber(map['headerTop']) ?? 0).toDouble(),
+    headerText: _draftString(map['headerText']) ?? '',
+    isManualRecovery: map['manualRecovery'] == true,
+    unmatchedTextRows: _draftList(map['unmatchedTextRows'])
+        .whereType<String>()
+        .toList(growable: false),
+    columns: [
+      for (final value in _draftList(map['columns']))
+        _decodeRosterColumn(_draftMap(value)),
+    ],
+    rows: [
+      for (final value in _draftList(map['rows']))
+        _decodeRosterRow(_draftMap(value)),
+    ],
+  );
+  return const RosterGridImportParser().normalizeRecoveredDateReviews(
+    candidate,
+  );
+}
+
+RosterGridColumn _decodeRosterColumn(Map<String, Object?> map) =>
+    RosterGridColumn(
+      dayNumber: _draftInt(map['day']) ?? 0,
+      weekday: _draftInt(map['weekday']),
+      month: _draftInt(map['month']),
+      year: _draftInt(map['year']),
+      needsDateConfirmation: map['confirmDate'] == true,
+      observations: [
+        for (final value in _draftList(map['observations']))
+          OcrTextToken.fromJson(_draftMap(value)),
+      ],
+    );
+
+RosterGridRow _decodeRosterRow(Map<String, Object?> map) {
+  final observations = [
+    for (final value in _draftList(map['nameObservations']))
+      OcrTextToken.fromJson(_draftMap(value)),
+  ];
+  final currentRevision = rosterNameEvidenceRevision(observations);
+  final confirmedName = _draftString(map['confirmedName']);
+  final confirmedRevision = _draftString(map['confirmedNameEvidenceRevision']);
+  final savedEvidenceRevision = _draftString(map['nameEvidenceRevision']);
+  final evidenceChanged =
+      savedEvidenceRevision != null &&
+      savedEvidenceRevision.isNotEmpty &&
+      savedEvidenceRevision != currentRevision;
+  final confirmationIsCurrent =
+      confirmedName != null &&
+      confirmedRevision != null &&
+      confirmedRevision == currentRevision;
+  final detectedLabel = _draftString(map['detectedLabel']);
+  final savedLabel = _draftString(map['label']) ?? '';
+  final label = confirmationIsCurrent
+      ? confirmedName
+      : detectedLabel ?? savedLabel;
+  final rawConflicts = _draftList(map['nameConflicts']);
+  return RosterGridRow(
+    label: label,
+    rowId: _draftString(map['rowId']) ?? '',
+    labelNeedsReview:
+        evidenceChanged ||
+        (!confirmationIsCurrent &&
+            (map['labelNeedsReview'] == true || confirmedName != null)),
+    markers: [
+      for (final marker in _draftList(map['markers']))
+        if (marker is String) marker,
+    ],
+    nameObservations: observations,
+    nameConflicts: evidenceChanged
+        ? const []
+        : [
+            for (final value in rawConflicts)
+              ?RosterNameConflictGroup.fromJson(value),
+          ],
+    nameEvidenceRevision: currentRevision,
+    detectedLabel: detectedLabel ?? savedLabel,
+    confirmedName: confirmationIsCurrent ? confirmedName : null,
+    confirmedNameEvidenceRevision: confirmationIsCurrent
+        ? confirmedRevision
+        : null,
+    cells: [
+      for (final value in _draftList(map['cells']))
+        _decodeRosterCell(_draftMap(value)),
+    ],
+  );
+}
+
+RosterGridCell _decodeRosterCell(Map<String, Object?> map) => RosterGridCell(
+  text: _draftString(map['text']) ?? '',
+  isAmbiguous: map['ambiguous'] == true,
+  hasEmbeddedStaffLabel: map['embeddedStaffLabel'] == true,
+  hasMultipleCodeText: map['multipleCodeText'] == true,
+  hasUncertainColumn: map['uncertainColumn'] == true,
+  observations: [
+    for (final value in _draftList(map['observations']))
+      OcrTextToken.fromJson(_draftMap(value)),
+  ],
+  alternatives: [
+    for (final value in _draftList(map['alternatives']))
+      ?RosterReadingAlternative.fromJson(value),
+  ],
+  confirmedReading: _draftString(map['confirmedReading']),
+);
+
+Map<String, Object?> _encodeLegend(WorkCodeLegend legend) => {
+  'id': legend.id,
+  'employer': legend.employer,
+  'code': legend.code,
+  'assignmentDetails': legend.assignmentDetails,
+  'flightIds': legend.flightIds,
+  'windows': [
+    for (final window in legend.timeWindows)
+      {
+        'start': window.startMinute,
+        'end': window.endMinute,
+        'endDayOffset': window.endDayOffset,
+      },
+  ],
+  'effectiveStart': legend.effectiveStartDate?.toString(),
+  'effectiveEnd': legend.effectiveEndDate?.toString(),
+};
+
+WorkCodeLegend _decodeLegend(Map<String, Object?> map) => WorkCodeLegend(
+  id: _draftString(map['id']) ?? '',
+  employer: _draftString(map['employer']) ?? '',
+  code: _draftString(map['code']) ?? '',
+  assignmentDetails: _draftString(map['assignmentDetails']) ?? '',
+  flightIds: _draftList(map['flightIds']).whereType<String>().toList(),
+  timeWindows: [
+    for (final value in _draftList(map['windows']))
+      _decodeLegendWindow(_draftMap(value)),
+  ],
+  effectiveStartDate: _draftCivilDate(map['effectiveStart']),
+  effectiveEndDate: _draftCivilDate(map['effectiveEnd']),
+);
+
+WorkCodeTimeWindow _decodeLegendWindow(Map<String, Object?> map) =>
+    WorkCodeTimeWindow(
+      startMinute: _draftInt(map['start']) ?? 0,
+      endMinute: _draftInt(map['end']) ?? 0,
+      endDayOffset: _draftInt(map['endDayOffset']) ?? 0,
+    );
+
+EmployeeImportChoice _decodeEmployeeChoice(Map<String, Object?> map) {
+  final name = _draftString(map['name']);
+  if (name == null || name.trim().isEmpty) {
+    throw const FormatException('Saved employee selection is incomplete.');
+  }
+  return EmployeeImportChoice(
+    name: name,
+    identityValue: _draftString(map['identityValue']) ?? '',
+    sourceRows: _draftList(map['sourceRows']).whereType<String>().toList(),
+  );
+}
+
+Map<String, Object?> _encodeRosterLegendDetection(
+  RosterLegendDetection value,
+) => {
+  'definitions': value.definitions.map(_encodeLegend).toList(),
+  'hasHeading': value.hasLegendHeading,
+  'ignoredRows': value.ignoredRows,
+};
+
+RosterLegendDetection _decodeRosterLegendDetection(Map<String, Object?> map) =>
+    RosterLegendDetection(
+      definitions: _draftList(map['definitions'])
+          .map((value) => _decodeLegend(_draftMap(value)))
+          .toList(),
+      hasLegendHeading: map['hasHeading'] == true,
+      ignoredRows: _draftInt(map['ignoredRows']) ?? 0,
+    );
+
+Map<String, Object?> _encodeSupervisor(SupervisorProfile profile) => {
+  'id': profile.id,
+  'name': profile.name,
+  'type': profile.type.name,
+  'phone': profile.phone,
+  'notes': profile.notes,
+};
+
+SupervisorProfile _decodeSupervisor(Map<String, Object?> map) =>
+    SupervisorProfile(
+      id: _draftString(map['id']) ?? '',
+      name: _draftString(map['name']) ?? '',
+      type:
+          _draftEnum(SupervisorType.values, map['type']) ??
+          SupervisorType.permanent,
+      phone: _draftString(map['phone']) ?? '',
+      notes: _draftString(map['notes']) ?? '',
+    );
+
+Map<String, Object?> _encodePreview(ScheduleImportPreview preview) => {
+  'proposals': [
+    for (final proposal in preview.proposals)
+      {
+        'item': _encodeScheduleItem(proposal.item),
+        'sourceText': proposal.sourceText,
+        'seriesId': proposal.studyShiftSeriesId,
+        'expandedThrough': proposal.studyShiftExpandedThrough?.toString(),
+      },
+  ],
+  'notices': [
+    for (final notice in preview.notices)
+      {'message': notice.message, 'uid': notice.uid},
+  ],
+  'coworkerLinks': [
+    for (final link in preview.coworkerLinks)
+      {
+        'date': link.date.toString(),
+        'rosterCode': link.rosterCode,
+        'names': link.coworkerNames,
+        'interval': link.interval == null
+            ? null
+            : _encodeInterval(link.interval!),
+      },
+  ],
+};
+
+ScheduleImportPreview _decodePreview(Map<String, Object?> map) =>
+    ScheduleImportPreview(
+      proposals: [
+        for (final value in _draftList(map['proposals']))
+          _decodeProposal(_draftMap(value)),
+      ],
+      notices: [
+        for (final value in _draftList(map['notices']))
+          _decodeNotice(_draftMap(value)),
+      ],
+      coworkerLinks: [
+        for (final value in _draftList(map['coworkerLinks']))
+          _decodeCoworkerLink(_draftMap(value)),
+      ],
+    );
+
+ScheduleImportProposal _decodeProposal(Map<String, Object?> map) =>
+    ScheduleImportProposal(
+      item: _decodeScheduleItem(map['item']),
+      sourceText: _draftString(map['sourceText']) ?? '',
+      studyShiftSeriesId: _draftString(map['seriesId']),
+      studyShiftExpandedThrough: _draftCivilDate(map['expandedThrough']),
+    );
+
+ScheduleImportNotice _decodeNotice(Map<String, Object?> map) =>
+    ScheduleImportNotice(
+      _draftString(map['message']) ?? '',
+      uid: _draftString(map['uid']),
+    );
+
+ScheduleImportCoworkerLink _decodeCoworkerLink(Map<String, Object?> map) {
+  final date = _draftCivilDate(map['date']);
+  if (date == null) {
+    throw const FormatException('Saved coworker link date is invalid.');
+  }
+  return ScheduleImportCoworkerLink(
+    date: date,
+    rosterCode: _draftString(map['rosterCode']) ?? '',
+    coworkerNames: _draftList(map['names']).whereType<String>().toList(),
+    interval: map['interval'] == null ? null : _decodeInterval(map['interval']),
+  );
+}
+
+Map<String, Object?> _draftMap(Object? value) {
+  if (value is! Map || value.keys.any((key) => key is! String)) {
+    throw const FormatException('Saved import draft is invalid.');
+  }
+  return Map<String, Object?>.from(value);
+}
+
+List<Object?> _draftList(Object? value) =>
+    value is List ? value.cast<Object?>() : const [];
+
+String? _draftString(Object? value) => value is String ? value : null;
+int? _draftInt(Object? value) => value is int ? value : null;
+num? _draftNumber(Object? value) => value is num ? value : null;
+
+T? _draftEnum<T extends Enum>(List<T> values, Object? value) {
+  if (value is! String) return null;
+  for (final candidate in values) {
+    if (candidate.name == value) return candidate;
+  }
+  return null;
+}
+
+CivilDate? _draftCivilDate(Object? value) {
+  if (value is! String) return null;
+  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(value);
+  if (match == null) return null;
+  final date = CivilDate(
+    int.parse(match[1]!),
+    int.parse(match[2]!),
+    int.parse(match[3]!),
+  );
+  return date.isValid ? date : null;
+}
+
+DateTime? _draftDateTime(Object? value) =>
+    value is String ? DateTime.tryParse(value) : null;
 
 class _ProposalCard extends StatelessWidget {
   const _ProposalCard({
     required this.row,
     required this.onSelected,
     required this.onEdit,
+    this.compact = false,
   });
 
   final _ImportRow row;
   final ValueChanged<bool> onSelected;
   final VoidCallback onEdit;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -3109,7 +7717,9 @@ class _ProposalCard extends StatelessWidget {
     final changedFields = existing == null
         ? const <String>[]
         : _importedScheduleChanges(existing, item);
-    final coworkersToAdd = row.coworkerOnly && existing != null
+    final coworkersToAdd = row.coworkerOnly && row.rosterOccurrenceDate != null
+        ? item.coworkers
+        : row.coworkerOnly && existing != null
         ? item.coworkers
               .where(
                 (name) => !existing.coworkers.any(
@@ -3120,121 +7730,129 @@ class _ProposalCard extends StatelessWidget {
               .toSet()
               .toList(growable: false)
         : const <String>[];
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: row.included,
-              onChanged: row.ambiguousMatch
-                  ? null
-                  : (value) => onSelected(value ?? false),
-              title: Text(item.title),
-              subtitle: Text('$date · $time · $category'),
-            ),
-            if (row.ambiguousMatch)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.warning_amber_rounded,
-                      size: 18,
-                      color: Theme.of(context).colorScheme.error,
-                      semanticLabel: 'Ambiguous saved match',
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Ambiguous match: multiple saved events match this import. Review before adding.',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: row.included,
+            onChanged: row.ambiguousMatch
+                ? null
+                : (value) => onSelected(value ?? false),
+            title: Text(item.title),
+            subtitle: Text('$date · $time · $category'),
+          ),
+          if (row.ambiguousMatch)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.error,
+                    semanticLabel: 'Ambiguous saved match',
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Ambiguous match: multiple saved events match this import. Review before adding.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            if (item.code != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: Text('$codeLabel: ${item.code}'),
-              ),
-            if (item.codeMeaning != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: Text('Code assignment: ${item.codeMeaning}'),
-              ),
-            if (item.location != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: Text('Location: ${item.location}'),
-              ),
-            if (item.recurrence != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: Text(_recurrenceDescription(context, item.recurrence!)),
-              ),
-            if (row.coworkerOnly && existing != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: ExpansionTile(
-                  key: ValueKey('import-coworkers-${item.id}'),
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(
-                    left: 8,
-                    right: 8,
-                    bottom: 8,
                   ),
-                  title: Text(
-                    '${coworkersToAdd.length} ${coworkersToAdd.length == 1 ? 'coworker' : 'coworkers'} to add',
-                  ),
-                  subtitle: const Text('Saved shift details stay unchanged.'),
-                  children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          for (final name in coworkersToAdd)
-                            Chip(label: Text(name)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else if (existing != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 44, bottom: 4),
-                child: Text(
-                  changedFields.isEmpty
-                      ? 'Already saved with no schedule changes. Leave unchecked to keep it.'
-                      : 'Changed since saved: ${changedFields.join(', ')}. Leave unchecked to keep the saved event.',
-                  style: TextStyle(
-                    color: changedFields.isEmpty
-                        ? Theme.of(context).colorScheme.onSurfaceVariant
-                        : Theme.of(context).colorScheme.error,
-                  ),
-                ),
-              ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: onEdit,
-                icon: const Icon(Icons.edit_outlined),
-                label: const Text('Review or correct'),
+                ],
               ),
             ),
-          ],
-        ),
+          if (item.code != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Text('$codeLabel: ${item.code}'),
+            ),
+          if (item.codeMeaning != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Text('Code assignment: ${item.codeMeaning}'),
+            ),
+          if (!row.coworkerOnly && item.coworkers.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Text('Coworkers: ${item.coworkers.join(', ')}'),
+            ),
+          if (item.location != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Text('Location: ${item.location}'),
+            ),
+          if (item.recurrence != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Text(_recurrenceDescription(context, item.recurrence!)),
+            ),
+          if (row.coworkerOnly && existing != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: ExpansionTile(
+                key: ValueKey('import-coworkers-${item.id}'),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(
+                  left: 8,
+                  right: 8,
+                  bottom: 8,
+                ),
+                title: Text(
+                  '${coworkersToAdd.length} ${coworkersToAdd.length == 1 ? 'coworker' : 'coworkers'} ${row.rosterOccurrenceDate == null ? 'to add' : 'in reviewed roster'}',
+                ),
+                subtitle: Text(
+                  row.requiresCoworkerReplacementConfirmation
+                      ? 'Replaces saved coworkers. Check this row to confirm removals; shift time and code stay unchanged.'
+                      : 'Saved shift time and code stay unchanged.',
+                ),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final name in coworkersToAdd)
+                          Chip(label: Text(name)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else if (existing != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, bottom: 4),
+              child: Text(
+                changedFields.isEmpty
+                    ? 'Already saved with no schedule changes. Leave unchecked to keep it.'
+                    : 'Changed since saved: ${changedFields.join(', ')}. Leave unchecked to keep the saved event.',
+                style: TextStyle(
+                  color: changedFields.isEmpty
+                      ? Theme.of(context).colorScheme.onSurfaceVariant
+                      : Theme.of(context).colorScheme.error,
+                ),
+              ),
+            ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: onEdit,
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('Review or correct'),
+            ),
+          ),
+        ],
       ),
     );
+    return compact ? content : Card(child: content);
   }
 }
 
@@ -3295,7 +7913,8 @@ List<String> _importedScheduleChanges(
   if (!_sameRecurrence(saved.recurrence, proposed.recurrence)) {
     changes.add('recurrence');
   }
-  if (saved.reminderMinutesBefore != proposed.reminderMinutesBefore) {
+  if (proposed.reminderMinutesBefore != null &&
+      saved.reminderMinutesBefore != proposed.reminderMinutesBefore) {
     changes.add('reminder');
   }
   return changes;
@@ -3333,32 +7952,6 @@ class _NoticeCard extends StatelessWidget {
   );
 }
 
-class _ImportSummaryLine extends StatelessWidget {
-  const _ImportSummaryLine({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x1),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 104,
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-        ),
-        Expanded(child: Text(value)),
-      ],
-    ),
-  );
-}
-
 class _ImportProposalEditor extends StatefulWidget {
   const _ImportProposalEditor({required this.item, required this.deviceZone});
 
@@ -3374,7 +7967,9 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
   late final _title = TextEditingController(text: widget.item.title);
   late final _code = TextEditingController(text: widget.item.code ?? '');
   late final _codeMeaning = TextEditingController(
-    text: widget.item.codeMeaning ?? '',
+    text: widget.item.codeMeaning == null
+        ? ''
+        : generalizeWorkDetails(widget.item.codeMeaning!),
   );
   late final _reportingInstruction = TextEditingController(
     text: widget.item.reportingInstruction ?? '',
@@ -3443,6 +8038,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
       return switch (item.workCategory!) {
         WorkCategory.shift => _ImportCategory.shift,
         WorkCategory.overtime => _ImportCategory.overtime,
+        WorkCategory.callOut => _ImportCategory.callOut,
         WorkCategory.training => _ImportCategory.training,
         WorkCategory.restDay => _ImportCategory.restDay,
         WorkCategory.leave => _ImportCategory.leave,
@@ -3472,6 +8068,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
           _ImportCategory.personal,
           _ImportCategory.shift,
           _ImportCategory.overtime,
+          _ImportCategory.callOut,
           _ImportCategory.training,
           _ImportCategory.classSession,
           _ImportCategory.examination,
@@ -3481,6 +8078,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
     _ImportCategory.personal => 'Personal event',
     _ImportCategory.shift => 'Work shift',
     _ImportCategory.overtime => 'Overtime',
+    _ImportCategory.callOut => 'Call-out',
     _ImportCategory.training => 'Training',
     _ImportCategory.classSession => 'Class',
     _ImportCategory.examination => 'Examination',
@@ -3542,6 +8140,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
       _category = switch (_category) {
         _ImportCategory.shift ||
         _ImportCategory.overtime ||
+        _ImportCategory.callOut ||
         _ImportCategory.training => _ImportCategory.restDay,
         _ImportCategory.classSession ||
         _ImportCategory.examination => _ImportCategory.assignment,
@@ -3553,6 +8152,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
       _ImportCategory.personal => ScheduleKind.personal,
       _ImportCategory.shift ||
       _ImportCategory.overtime ||
+      _ImportCategory.callOut ||
       _ImportCategory.training ||
       _ImportCategory.restDay ||
       _ImportCategory.leave ||
@@ -3564,6 +8164,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
     final workCategory = switch (_category) {
       _ImportCategory.shift => WorkCategory.shift,
       _ImportCategory.overtime => WorkCategory.overtime,
+      _ImportCategory.callOut => WorkCategory.callOut,
       _ImportCategory.training => WorkCategory.training,
       _ImportCategory.restDay => WorkCategory.restDay,
       _ImportCategory.leave => WorkCategory.leave,
@@ -3742,7 +8343,7 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
                   key: const ValueKey('import-code-meaning'),
                   controller: _codeMeaning,
                   decoration: const InputDecoration(
-                    labelText: 'Code assignment details · optional',
+                    labelText: 'Work details · optional',
                     helperText:
                         'Use only the meaning confirmed by your source.',
                   ),

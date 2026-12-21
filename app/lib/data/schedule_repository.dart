@@ -248,7 +248,8 @@ class ScheduleRepository {
         final reviewedEmployer = update.employerName?.trim().toLowerCase();
         if (current == null ||
             current.kind != ScheduleKind.work ||
-            current.workCategory != WorkCategory.shift ||
+            (current.workCategory != WorkCategory.shift &&
+                current.workCategory != WorkCategory.callOut) ||
             current.hasNoTime ||
             !_isOccurrence(current, update.occurrenceDate) ||
             current.code?.trim().toUpperCase() !=
@@ -280,6 +281,67 @@ class ScheduleRepository {
         (recurrence.until == null || date.compareTo(recurrence.until!) <= 0) &&
         recurrence.weekdays.contains(date.weekday) &&
         !recurrence.exceptionDates.contains(date);
+  }
+
+  /// Keeps occurrence-level coworker links aligned with a source-identified
+  /// event when the owner confirms replacing that event from an import.
+  ///
+  /// The event ID is the persisted source identity. Retain links for dates that
+  /// still occur, updating their copied code/employer labels to the replacement
+  /// event, and remove only links whose dated occurrence no longer exists.
+  Future<void> _reconcileOccurrenceCoworkers(ScheduleItem replacement) async {
+    final table = database.workOccurrenceCoworkerRows;
+    final rows = await (database.select(
+      table,
+    )..where((row) => row.shiftItemId.equals(replacement.id))).get();
+    final replacementIsTimedShift =
+        replacement.kind == ScheduleKind.work &&
+        (replacement.workCategory == WorkCategory.shift ||
+            replacement.workCategory == WorkCategory.callOut) &&
+        !replacement.hasNoTime &&
+        (replacement.code?.trim().isNotEmpty ?? false);
+    for (final row in rows) {
+      final occurrenceDate = _parseOccurrenceDate(row.occurrenceDate);
+      if (!replacementIsTimedShift ||
+          occurrenceDate == null ||
+          !_isOccurrence(replacement, occurrenceDate)) {
+        await (database.delete(table)..where(
+              (candidate) =>
+                  candidate.shiftItemId.equals(row.shiftItemId) &
+                  candidate.occurrenceDate.equals(row.occurrenceDate),
+            ))
+            .go();
+        continue;
+      }
+
+      // These fields validate the link against its current event. Keep the
+      // coworker evidence intact while refreshing only its copied labels.
+      if (row.rosterCode != replacement.code ||
+          row.employerName != replacement.employerName) {
+        await (database.update(table)..where(
+              (candidate) =>
+                  candidate.shiftItemId.equals(row.shiftItemId) &
+                  candidate.occurrenceDate.equals(row.occurrenceDate),
+            ))
+            .write(
+              WorkOccurrenceCoworkerRowsCompanion(
+                rosterCode: Value(replacement.code!),
+                employerName: Value(replacement.employerName),
+              ),
+            );
+      }
+    }
+  }
+
+  CivilDate? _parseOccurrenceDate(String value) {
+    final parts = value.split('-');
+    if (parts.length != 3) return null;
+    final date = CivilDate(
+      int.tryParse(parts[0]) ?? 0,
+      int.tryParse(parts[1]) ?? 0,
+      int.tryParse(parts[2]) ?? 0,
+    );
+    return date.isValid ? date : null;
   }
 
   Future<ScheduleRestoreResult> restoreItems(
@@ -417,11 +479,21 @@ class ScheduleRepository {
         'The roster import contains an incomplete supervisor profile.',
       );
     }
+    final supervisorIds = supervisorProfiles
+        .map((profile) => profile.id)
+        .toSet();
+    if (supervisorIds.length != supervisorProfiles.length) {
+      throw const FormatException(
+        'The roster import contains duplicate supervisor identities.',
+      );
+    }
 
     var inserted = 0;
     var replaced = 0;
     var skipped = 0;
     var supervisorsAdded = 0;
+    var codeDefinitionsSaved = 0;
+    var codeDefinitionsSkipped = 0;
     await database.transaction(() async {
       final savedItems = await getItems();
       final byId = {for (final item in savedItems) item.id: item};
@@ -429,53 +501,76 @@ class ScheduleRepository {
       final legendRepository = WorkCodeLegendRepository(database);
       final supervisorRepository = SupervisorRepository(database);
       final existingSupervisors = await supervisorRepository.getItems();
-      final knownSupervisorNames = {
-        for (final profile in existingSupervisors)
-          profile.name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase(),
+      final knownSupervisorIds = {
+        for (final profile in existingSupervisors) profile.id,
       };
       final savedDefinitions = await legendRepository.getItems();
+      final definitionsToSave = <WorkCodeLegend>[];
       for (var index = 0; index < codeDefinitions.length; index++) {
         final definition = codeDefinitions[index];
         final windows = definition.timeWindows;
-        if (definition.code.trim().isEmpty ||
-            windows.isEmpty ||
-            windows.length > 2 ||
-            windows.any((window) => !window.isValid) ||
-            definition.effectiveStartDate == null ||
+        final code = definition.code.trim();
+        if (code.isEmpty) {
+          throw const FormatException(
+            'A roster shift-code definition has no code. Correct or exclude it before saving.',
+          );
+        }
+        if (windows.isEmpty && nonTimedRosterCategory(definition) == null) {
+          throw FormatException(
+            'Code $code has no working times or recognized non-working meaning. Correct or exclude this code before saving.',
+          );
+        }
+        if (windows.length > 2) {
+          throw FormatException(
+            'Code $code has ${windows.length} time blocks; review its pattern grouping before saving.',
+          );
+        }
+        if (windows.any((window) => !window.isValid)) {
+          throw FormatException(
+            'Code $code has an invalid working time. Correct or exclude this code before saving.',
+          );
+        }
+        if (definition.effectiveStartDate == null ||
             definition.effectiveEndDate == null ||
             definition.effectiveStartDate!.compareTo(
                   definition.effectiveEndDate!,
                 ) >
                 0) {
-          throw const FormatException(
-            'The roster import contains an incomplete shift-code definition.',
+          throw FormatException(
+            'Code $code has an invalid roster date range. Review this definition before saving.',
           );
         }
-        for (var other = index + 1; other < codeDefinitions.length; other++) {
-          final peer = codeDefinitions[other];
-          if (definition.employer.trim().toLowerCase() ==
-                  peer.employer.trim().toLowerCase() &&
-              definition.code.trim().toUpperCase() ==
-                  peer.code.trim().toUpperCase() &&
-              definition.overlapsEffectivePeriod(peer)) {
-            throw const FormatException(
-              'The roster import contains overlapping shift-code definitions.',
-            );
-          }
+        // Keep the current legend independent of import order. The older
+        // roster's shifts and coworker links are still imported below.
+        // Compare with the saved directory only. Distinct seasonal windows
+        // reviewed together must remain available for their respective dates.
+        if (savedDefinitions.any(
+          (saved) => _isNewerRosterDefinition(saved, definition),
+        )) {
+          codeDefinitionsSkipped++;
+          continue;
         }
         if (savedDefinitions.any(
           (saved) =>
-              saved.id == definition.id ||
-              (saved.employer.trim().toLowerCase() ==
-                      definition.employer.trim().toLowerCase() &&
-                  saved.code.trim().toUpperCase() ==
-                      definition.code.trim().toUpperCase() &&
-                  saved.overlapsEffectivePeriod(definition)),
+              saved.id == definition.id &&
+              !_sameExactRosterCodeIdentity(saved, definition),
         )) {
-          throw const FormatException(
-            'A shift-code definition changed or conflicts with saved data. Review the roster again before applying.',
+          throw FormatException(
+            'Code $code shares a saved ID with another code or employer.',
           );
         }
+        var duplicateIncoming = false;
+        for (final peer in definitionsToSave) {
+          if (!_sameExactRosterCodeIdentity(definition, peer)) continue;
+          if (_sameRosterCodeContent(definition, peer) &&
+              _sameRosterCodePeriod(definition, peer)) {
+            duplicateIncoming = true;
+            break;
+          }
+        }
+        if (duplicateIncoming) continue;
+
+        definitionsToSave.add(definition);
       }
       for (final reviewed in coworkerUpdates) {
         final current = byId[reviewed.id];
@@ -488,15 +583,54 @@ class ScheduleRepository {
       }
 
       final existingIds = byId.keys.toSet();
-      for (final definition in codeDefinitions) {
+      // A newly reviewed roster is authoritative for each code it contains.
+      // Keep other codes and historical occurrence snapshots intact.
+      for (final definition in definitionsToSave) {
+        final previous = savedDefinitions
+            .where((saved) => _sameExactRosterCodeIdentity(saved, definition))
+            .toList();
+        for (final item in savedItems) {
+          if (item.kind != ScheduleKind.work ||
+              item.codeMeaning?.trim().isNotEmpty == true ||
+              _normalizeRosterCode(item.code) !=
+                  _normalizeRosterCode(definition.code) ||
+              item.employerName?.trim().toLowerCase() !=
+                  definition.employer.trim().toLowerCase()) {
+            continue;
+          }
+          if (item.recurrence != null) {
+            throw FormatException(
+              'Code ${definition.code} is used by an older repeating shift without a saved meaning. Save that meaning before replacing this code.',
+            );
+          }
+          final applicable = previous.where(
+            (saved) => saved.appliesOn(item.startDate),
+          );
+          if (applicable.isEmpty) continue;
+          final historical = selectEffectiveWorkCodeDefinition(
+            applicable,
+            item.startDate,
+          );
+          if (historical == null) {
+            throw FormatException(
+              'Code ${definition.code} has conflicting saved meanings for an older shift. Resolve that history before replacing this code.',
+            );
+          }
+          final meaning = historical.assignmentDetails.trim();
+          if (meaning.isNotEmpty) {
+            await save(item.copyWith(codeMeaning: meaning));
+          }
+        }
+        for (final saved in previous) {
+          await legendRepository.delete(saved.id);
+        }
+      }
+      for (final definition in definitionsToSave) {
         await legendRepository.save(definition);
       }
+      codeDefinitionsSaved = definitionsToSave.length;
       for (final profile in supervisorProfiles) {
-        final normalizedName = profile.name
-            .trim()
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .toLowerCase();
-        if (!knownSupervisorNames.add(normalizedName)) continue;
+        if (!knownSupervisorIds.add(profile.id)) continue;
         await supervisorRepository.save(profile);
         supervisorsAdded++;
       }
@@ -506,11 +640,74 @@ class ScheduleRepository {
             skipped++;
             continue;
           }
+          final previous = byId[item.id]!;
+          final linkedSessions =
+              await (database.select(database.workSessionRows)
+                    ..where((row) => row.scheduleItemId.equals(item.id))
+                    ..limit(1))
+                  .get();
+          if (previous.isCompleted || linkedSessions.isNotEmpty) {
+            if (!_sameImportedOccurrence(previous, item)) {
+              throw const FormatException(
+                'This saved shift has completed or tracked work. Keep its recorded hours and review the roster change separately.',
+              );
+            }
+            // The source can be imported again without resetting completion,
+            // actual intervals, active work or verified historical details.
+            skipped++;
+            continue;
+          }
           replaced++;
+          await _reconcileOccurrenceCoworkers(item);
         } else {
           inserted++;
         }
         await save(item);
+        // Only an accepted, source-identified roster event may establish its
+        // own dated coworker history. Physical grid cells have a distinct
+        // importer UID; generic OCR text and manual events do not qualify.
+        final provenance = item.importProvenance;
+        final code = item.code?.trim();
+        final sourceBackedRow =
+            provenance != null &&
+            (provenance.format == 'Shift & Study CSV v1' ||
+                (const {
+                      'pdf-ocr',
+                      'csv-roster-table',
+                      'xlsx-roster-table',
+                      'image-ocr',
+                    }.contains(provenance.format) &&
+                    ((provenance.uid.startsWith('roster-cell-') &&
+                            item.id.startsWith('roster-ocr-') &&
+                            provenance.sourceText.startsWith('Roster cell ')) ||
+                        (provenance.uid.startsWith('roster-correction-') &&
+                            item.id == provenance.uid &&
+                            provenance.sourceText.startsWith(
+                              'Roster cell ',
+                            )))));
+        if (provenance != null &&
+            sourceBackedRow &&
+            provenance.sourceText.trim().isNotEmpty &&
+            item.kind == ScheduleKind.work &&
+            (item.workCategory == WorkCategory.shift ||
+                item.workCategory == WorkCategory.callOut) &&
+            item.recurrence == null &&
+            !item.hasNoTime &&
+            code != null &&
+            code.isNotEmpty &&
+            item.coworkers.isNotEmpty) {
+          await database
+              .into(database.workOccurrenceCoworkerRows)
+              .insertOnConflictUpdate(
+                WorkOccurrenceCoworkerRowsCompanion.insert(
+                  shiftItemId: item.id,
+                  occurrenceDate: item.startDate.toString(),
+                  rosterCode: code,
+                  employerName: Value(item.employerName),
+                  coworkersJson: jsonEncode(item.coworkers),
+                ),
+              );
+        }
       }
       for (final updated in coworkerTargets) {
         await save(updated);
@@ -521,7 +718,8 @@ class ScheduleRepository {
         final reviewedEmployer = update.employerName?.trim().toLowerCase();
         if (current == null ||
             current.kind != ScheduleKind.work ||
-            current.workCategory != WorkCategory.shift ||
+            (current.workCategory != WorkCategory.shift &&
+                current.workCategory != WorkCategory.callOut) ||
             current.hasNoTime ||
             !_isOccurrence(current, update.occurrenceDate) ||
             _normalizeRosterCode(current.code) !=
@@ -550,10 +748,12 @@ class ScheduleRepository {
               inserted +
               replaced +
               coworkerTargets.length +
-              occurrenceCoworkerUpdates.length +
-              codeDefinitions.length +
+              occurrenceCoworkerUpdates
+                  .where((update) => !coworkerIds.contains(update.shiftItemId))
+                  .length +
+              definitionsToSave.length +
               supervisorsAdded,
-          additionalSkippedCount: skipped,
+          additionalSkippedCount: skipped + codeDefinitionsSkipped,
         );
       }
     });
@@ -562,6 +762,8 @@ class ScheduleRepository {
       replaced: replaced,
       skipped: skipped,
       supervisorsAdded: supervisorsAdded,
+      codeDefinitionsSaved: codeDefinitionsSaved,
+      codeDefinitionsSkipped: codeDefinitionsSkipped,
     );
   }
 
@@ -587,6 +789,96 @@ class ScheduleRepository {
           (index) => current.intervals[index] == reviewed.intervals[index],
         );
   }
+
+  bool _sameImportedOccurrence(ScheduleItem saved, ScheduleItem incoming) {
+    if (saved.kind != incoming.kind ||
+        saved.workCategory != incoming.workCategory ||
+        saved.startDate != incoming.startDate ||
+        saved.timeZoneId != incoming.timeZoneId ||
+        saved.deadlineType != incoming.deadlineType ||
+        saved.employerName?.trim().toLowerCase() !=
+            incoming.employerName?.trim().toLowerCase() ||
+        _normalizeRosterCode(saved.code) !=
+            _normalizeRosterCode(incoming.code) ||
+        !_sameRecurrence(saved.recurrence, incoming.recurrence) ||
+        saved.intervals.length != incoming.intervals.length) {
+      return false;
+    }
+    for (var index = 0; index < saved.intervals.length; index++) {
+      if (saved.intervals[index] != incoming.intervals[index]) return false;
+    }
+    return true;
+  }
+
+  bool _sameRecurrence(WeeklyRecurrence? left, WeeklyRecurrence? right) {
+    if (left == null || right == null) return left == null && right == null;
+    return left.until == right.until &&
+        left.weekdays.length == right.weekdays.length &&
+        left.weekdays.containsAll(right.weekdays) &&
+        left.exceptionDates.length == right.exceptionDates.length &&
+        left.exceptionDates.containsAll(right.exceptionDates);
+  }
+
+  bool _isNewerRosterDefinition(
+    WorkCodeLegend other,
+    WorkCodeLegend incoming,
+  ) {
+    final end = other.effectiveEndDate;
+    final start = other.effectiveStartDate;
+    if (end == null ||
+        start == null ||
+        !_sameExactRosterCodeIdentity(other, incoming)) {
+      return false;
+    }
+    final order = end.compareTo(incoming.effectiveEndDate!);
+    return order > 0 ||
+        (order == 0 && start.compareTo(incoming.effectiveStartDate!) > 0);
+  }
+
+  bool _sameExactRosterCodeIdentity(
+    WorkCodeLegend left,
+    WorkCodeLegend right,
+  ) =>
+      _normalizeRosterCode(left.code) == _normalizeRosterCode(right.code) &&
+      left.employer.trim().toLowerCase() == right.employer.trim().toLowerCase();
+
+  bool _sameRosterCodeTimes(WorkCodeLegend left, WorkCodeLegend right) {
+    final leftWindows = _normalizedWindows(left);
+    final rightWindows = _normalizedWindows(right);
+    return leftWindows.length == rightWindows.length &&
+        List.generate(
+          leftWindows.length,
+          (index) => index,
+        ).every((index) => leftWindows[index] == rightWindows[index]);
+  }
+
+  bool _sameRosterCodePeriod(WorkCodeLegend left, WorkCodeLegend right) =>
+      left.effectiveStartDate == right.effectiveStartDate &&
+      left.effectiveEndDate == right.effectiveEndDate;
+
+  bool _sameRosterCodeContent(WorkCodeLegend left, WorkCodeLegend right) {
+    if (!_sameRosterCodeTimes(left, right) ||
+        left.assignmentDetails.trim() != right.assignmentDetails.trim()) {
+      return false;
+    }
+    final leftReferences = left.flightIds
+        .map((id) => id.trim().toUpperCase())
+        .toSet();
+    final rightReferences = right.flightIds
+        .map((id) => id.trim().toUpperCase())
+        .toSet();
+    return leftReferences.length == rightReferences.length &&
+        leftReferences.containsAll(rightReferences);
+  }
+
+  List<WorkCodeTimeWindow> _normalizedWindows(WorkCodeLegend definition) =>
+      [...definition.timeWindows]..sort((left, right) {
+        final start = left.startMinute.compareTo(right.startMinute);
+        if (start != 0) return start;
+        final end = left.endMinute.compareTo(right.endMinute);
+        if (end != 0) return end;
+        return left.endDayOffset.compareTo(right.endDayOffset);
+      });
 
   String _normalizeRosterCode(String? code) =>
       (code ?? '').trim().replaceAll(RegExp(r'\s+'), '').toUpperCase();
@@ -716,12 +1008,16 @@ class ScheduleImportResult {
     required this.replaced,
     required this.skipped,
     this.supervisorsAdded = 0,
+    this.codeDefinitionsSaved = 0,
+    this.codeDefinitionsSkipped = 0,
   });
 
   final int inserted;
   final int replaced;
   final int skipped;
   final int supervisorsAdded;
+  final int codeDefinitionsSaved;
+  final int codeDefinitionsSkipped;
 }
 
 DeadlineType _deadlineType(int? index) {

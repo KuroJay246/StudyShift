@@ -19,7 +19,9 @@ IconData weatherIconFor({
   if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
     return Icons.water_drop_rounded;
   }
-  if (code >= 71 && code <= 86) return Icons.cloud_rounded;
+  if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+    return Icons.ac_unit_rounded;
+  }
   if (code == 45 || code == 48) return Icons.foggy;
   if (windSpeedKmh >= 35) return Icons.air_rounded;
   if (code == 0 || code == 1) {
@@ -41,7 +43,9 @@ Color weatherIconColorFor({
   if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
     return const Color(0xFF3487D8);
   }
-  if (code >= 71 && code <= 86) return const Color(0xFF73B9E8);
+  if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+    return const Color(0xFF73B9E8);
+  }
   if (code == 45 || code == 48) return const Color(0xFF74869C);
   if (windSpeedKmh >= 35) return const Color(0xFF36AAB5);
   if (code == 0 || code == 1 || code == 2) {

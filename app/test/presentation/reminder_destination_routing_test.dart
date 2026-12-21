@@ -44,7 +44,31 @@ void main() {
     await tester.pump();
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.text('Class detail'), findsOneWidget);
+    expect(find.text('Reminder event'), findsOneWidget);
+  });
+
+  testWidgets('the same reminder can reopen details after the page closes', (
+    tester,
+  ) async {
+    final taps = StreamController<ReminderDestination>();
+    addTearDown(taps.close);
+    await _showApp(tester, taps.stream, [_event()]);
+
+    taps.add(_destination());
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Class detail'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Class detail'), findsNothing);
+
+    taps.add(_destination());
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Class detail'), findsOneWidget);
   });
 
   testWidgets('a cold-start reminder opens its event after schedule load', (
@@ -53,7 +77,9 @@ void main() {
     await _showApp(tester, Stream.value(_destination()), [_event()]);
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.text('Class detail'), findsOneWidget);
+    expect(find.text('Reminder event'), findsOneWidget);
   });
 
   testWidgets('a reminder for a deleted event is safely ignored', (
@@ -100,7 +126,7 @@ Future<void> _showApp(
   await tester.pumpAndSettle();
 }
 
-ReminderDestination _destination() => const ReminderDestination(
+ReminderDestination _destination() => ReminderDestination(
   itemId: 'reminder-event',
   occurrenceDate: CivilDate(2026, 11, 16),
 );

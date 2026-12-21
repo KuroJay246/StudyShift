@@ -17,6 +17,98 @@ internal enum class ScheduleWidgetContentAlignment {
 
 internal data class ScheduleWidgetInterval(val startMillis: Long, val endMillis: Long)
 
+internal data class WidgetActualWork(
+    val actualMinutes: Int,
+    val state: String,
+    val unscheduled: Boolean,
+)
+
+internal fun formatWidgetTrackedDuration(minutes: Int): String {
+    val safeMinutes = minutes.coerceAtLeast(0)
+    val hours = safeMinutes / 60
+    val remainingMinutes = safeMinutes % 60
+    return when {
+        hours == 0 -> "${remainingMinutes}m"
+        remainingMinutes == 0 -> "${hours}h"
+        else -> "${hours}h ${remainingMinutes}m"
+    }
+}
+
+internal fun widgetActualWorkDetail(actualWork: WidgetActualWork?, includeState: Boolean = true): String? {
+    actualWork ?: return null
+    val duration = formatWidgetTrackedDuration(actualWork.actualMinutes)
+    val status = when (actualWork.state) {
+        "active" -> "In progress"
+        "paused" -> "Paused"
+        "completed" -> "Finished"
+        else -> "Tracked"
+    }
+    val prefix = if (actualWork.unscheduled) "Unscheduled" else "Actual"
+    return if (includeState) "$prefix · $duration · $status" else "$prefix · $duration"
+}
+
+internal fun widgetTodayLineDetail(
+    scheduleDetail: String?,
+    actualWork: WidgetActualWork?,
+    ongoing: Boolean,
+): String = listOfNotNull(
+    scheduleDetail,
+    widgetActualWorkDetail(
+        actualWork,
+        includeState = !(ongoing && actualWork?.state == "active"),
+    ),
+).joinToString(" · ")
+
+internal fun widgetUnscheduledWorkTitle() = "Unscheduled work"
+
+internal data class ScheduleWidgetPreviewBounds(val widthDp: Float, val heightDp: Float)
+
+/** Prefer the launcher's current allocation so configuration and saved widgets choose the same layout. */
+internal fun scheduleWidgetPreviewBounds(
+    actualWidthDp: Float,
+    actualHeightDp: Float,
+    fallbackWidthDp: Float,
+    fallbackHeightDp: Float,
+): ScheduleWidgetPreviewBounds {
+    val hasActualBounds = actualWidthDp.isFinite() && actualHeightDp.isFinite() &&
+        actualWidthDp > 0f && actualHeightDp > 0f
+    return if (hasActualBounds) {
+        ScheduleWidgetPreviewBounds(actualWidthDp, actualHeightDp)
+    } else {
+        ScheduleWidgetPreviewBounds(
+            fallbackWidthDp.takeIf { it.isFinite() && it > 0f } ?: 110f,
+            fallbackHeightDp.takeIf { it.isFinite() && it > 0f } ?: 110f,
+        )
+    }
+}
+
+/** New configurable layouts use their recommended size; reconfiguration uses
+ * the launcher's current allocation so the preview selects the same layout as
+ * the placed widget. */
+internal fun scheduleWidgetConfigurationPreviewBounds(
+    hasSavedConfiguration: Boolean,
+    recommendedBounds: ScheduleWidgetPreviewBounds,
+    actualWidthDp: Float,
+    actualHeightDp: Float,
+    maxPreviewWidthDp: Float,
+): ScheduleWidgetPreviewBounds {
+    if (!hasSavedConfiguration) return recommendedBounds
+
+    val allocated = scheduleWidgetPreviewBounds(
+        actualWidthDp = actualWidthDp,
+        actualHeightDp = actualHeightDp,
+        fallbackWidthDp = recommendedBounds.widthDp,
+        fallbackHeightDp = recommendedBounds.heightDp,
+    )
+    val maxWidth = maxPreviewWidthDp.takeIf { it.isFinite() && it > 0f }
+        ?: allocated.widthDp
+    val scale = minOf(1f, maxWidth / allocated.widthDp)
+    return ScheduleWidgetPreviewBounds(
+        widthDp = allocated.widthDp * scale,
+        heightDp = allocated.heightDp * scale,
+    )
+}
+
 internal data class ScheduleWidgetEvent(
     val id: String,
     val kind: String,
@@ -24,6 +116,8 @@ internal data class ScheduleWidgetEvent(
     val localDate: LocalDate,
     val isDayOff: Boolean,
     val intervals: List<ScheduleWidgetInterval>,
+    val isCompleted: Boolean = false,
+    val actualWork: WidgetActualWork? = null,
 )
 
 internal data class ScheduleWidgetEventLine(
@@ -37,6 +131,80 @@ internal data class WeekWidgetSelection(
     val date: LocalDate,
     val events: List<ScheduleWidgetEventLine>,
 )
+
+internal data class WeekWidgetDay(
+    val date: LocalDate,
+    val events: List<ScheduleWidgetEventLine>,
+)
+
+/** Returns all local Monday-to-Sunday dates, retaining empty days and past scheduled entries. */
+internal fun weekWidgetDays(
+    events: List<ScheduleWidgetEvent>,
+    today: LocalDate,
+    nowMillis: Long,
+    contentFilter: Int,
+): List<WeekWidgetDay> {
+    val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
+    val sunday = monday.plusDays(6)
+    val grouped = events.asSequence()
+        .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
+        .filterNot { it.isCompleted || it.actualWork?.state == "completed" }
+        .filter { !it.localDate.isBefore(monday) && !it.localDate.isAfter(sunday) }
+        .distinctBy { it.id to it.localDate }
+        .groupBy { it.localDate }
+
+    return (0L..6L).map { offset ->
+        val date = monday.plusDays(offset)
+        val lines = grouped[date].orEmpty().map { event ->
+            val interval = event.intervals
+                .filter { it.startMillis > 0L && it.endMillis > it.startMillis }
+                .minByOrNull { it.startMillis }
+            ScheduleWidgetEventLine(
+                event = event,
+                startMillis = interval?.startMillis,
+                endMillis = interval?.endMillis,
+                ongoing = interval != null && interval.startMillis <= nowMillis &&
+                    interval.endMillis > nowMillis,
+            )
+        }.sortedWith(
+            compareBy<ScheduleWidgetEventLine> { it.startMillis ?: Long.MAX_VALUE }
+                .thenBy { it.event.title.lowercase() }
+                .thenBy { it.event.id },
+        )
+        WeekWidgetDay(date, lines)
+    }
+}
+
+internal fun weekWidgetDaySummary(day: WeekWidgetDay): String = when (day.events.size) {
+    0 -> "Nothing planned"
+    1 -> day.events.first().event.title
+    else -> "${day.events.first().event.title} +${day.events.size - 1}"
+}
+
+internal fun weekWidgetTodayCount(days: List<WeekWidgetDay>, today: LocalDate): String {
+    val count = days.firstOrNull { it.date == today }?.events?.size ?: 0
+    return "$count ${if (count == 1) "event" else "events"}"
+}
+
+/** Counts only today's entries that are still pending or in progress. */
+internal fun todayWidgetEventCount(
+    events: List<ScheduleWidgetEvent>,
+    today: LocalDate,
+    contentFilter: Int,
+): Int = events.asSequence()
+    .filter { it.localDate == today }
+    .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
+    .filterNot { it.isCompleted || it.actualWork?.state == "completed" }
+    .distinctBy { it.id to it.localDate }
+    .count()
+
+internal fun weekWidgetTotalCount(days: List<WeekWidgetDay>): String {
+    val count = days.sumOf { it.events.size }
+    return "$count this week"
+}
+
+internal fun weekWidgetShowsExpandedAgenda(layout: ScheduleWidgetLayout): Boolean =
+    layout == ScheduleWidgetLayout.TALL_EXPANDED
 
 /** The compact 4x1 strip keeps counts; taller sizes add a short event preview. */
 internal fun weekWidgetEventLimit(layout: ScheduleWidgetLayout): Int = when (layout) {
@@ -55,6 +223,7 @@ internal fun weekWidgetSelection(
     require(limit >= 0)
     val weekEnd = today.minusDays((today.dayOfWeek.value - 1).toLong()).plusDays(6)
     val eventsByDate = events.asSequence()
+        .filterNot { it.isCompleted }
         .filter { !it.localDate.isBefore(today) && !it.localDate.isAfter(weekEnd) }
         .distinctBy { it.id to it.localDate }
         .groupBy { it.localDate }
@@ -96,7 +265,10 @@ internal fun nextAllDayDeadline(
     yieldAll(events)
     nextBeyondVisibleProjection?.let { yield(it) }
 }
-    .filter { it.kind == "deadline" && it.intervals.isEmpty() && !it.localDate.isBefore(today) }
+    .filter {
+        it.kind == "deadline" && it.intervals.isEmpty() && !it.isCompleted &&
+            !it.localDate.isBefore(today)
+    }
     .minByOrNull { it.localDate }
 
 /** Picks unique schedule entries that still intersect the current local day. */
@@ -109,17 +281,17 @@ internal fun todayWidgetEvents(
     contentFilter: Int,
     limit: Int = 2,
 ): List<ScheduleWidgetEventLine> {
-    fun matches(event: ScheduleWidgetEvent): Boolean = when (contentFilter) {
-        ScheduleWidgetConfigureActivity.CONTENT_WORK -> event.kind == "work"
-        ScheduleWidgetConfigureActivity.CONTENT_STUDY ->
-            event.kind == "classSession" || event.kind == "deadline"
-        else -> true
-    }
-
     return events.asSequence()
-        .filter(::matches)
+        // Use the same category predicate as the native RemoteViews renderer
+        // so configuration previews and saved widgets project identical rows.
+        .filter { event -> matchesWidgetContentFilter(contentFilter, event.kind) }
         .mapNotNull { event ->
-            if (event.isDayOff) {
+            if (event.isCompleted || event.actualWork?.state == "completed") {
+                return@mapNotNull null
+            }
+            if (event.actualWork?.unscheduled == true) {
+                ScheduleWidgetEventLine(event, null, null, false)
+            } else if (event.isDayOff) {
                 if (event.localDate == today) ScheduleWidgetEventLine(event, null, null, false)
                 else null
             } else {
@@ -141,17 +313,26 @@ internal fun todayWidgetEvents(
         .toList()
 }
 
+/** A day off is useful Next Event content even though it has no timed interval. */
+internal fun nextEventDayOffFallback(
+    todayEvents: List<ScheduleWidgetEventLine>,
+): ScheduleWidgetEventLine? = todayEvents.firstOrNull { it.event.isDayOff }
+
 internal fun scheduleWidgetShowsSecondTodayEvent(
     widgetType: Int,
     layout: ScheduleWidgetLayout,
-): Boolean = widgetType == ScheduleWidgetConfigureActivity.TYPE_TODAY &&
+): Boolean = isTodayScheduleWidgetType(widgetType) &&
     scheduleWidgetTodayEventLimit(layout) >= 2
 
 internal fun scheduleWidgetShowsThirdTodayEvent(
     widgetType: Int,
     layout: ScheduleWidgetLayout,
-): Boolean = widgetType == ScheduleWidgetConfigureActivity.TYPE_TODAY &&
+): Boolean = isTodayScheduleWidgetType(widgetType) &&
     scheduleWidgetTodayEventLimit(layout) >= 3
+
+internal fun isTodayScheduleWidgetType(widgetType: Int): Boolean =
+    widgetType == ScheduleWidgetConfigureActivity.TYPE_TODAY ||
+        widgetType == ScheduleWidgetConfigureActivity.TYPE_EXPANDED_TODAY
 
 /** Visible Today rows follow real launcher height; empty space is never filled. */
 internal fun scheduleWidgetTodayEventLimit(layout: ScheduleWidgetLayout): Int = when (layout) {
@@ -197,14 +378,32 @@ internal fun scheduleWidgetEmptyResources(contentFilter: Int, compact: Boolean):
             if (compact) R.string.schedule_widget_empty_deadlines_compact else R.string.schedule_widget_empty_deadlines
         else -> if (compact) R.string.schedule_widget_empty_compact else R.string.schedule_widget_no_events
     }
-    val detail = if (compact && contentFilter != ScheduleWidgetConfigureActivity.CONTENT_ALL) {
-        R.string.schedule_widget_empty_hint_compact
-    } else if (compact) {
-        R.string.schedule_widget_no_upcoming_compact
-    } else {
-        R.string.schedule_widget_no_upcoming
+    val detail = when {
+        compact && contentFilter != ScheduleWidgetConfigureActivity.CONTENT_ALL ->
+            R.string.schedule_widget_empty_hint_compact
+        compact -> R.string.schedule_widget_no_upcoming_compact
+        contentFilter == ScheduleWidgetConfigureActivity.CONTENT_WORK ->
+            R.string.schedule_widget_empty_hint_work
+        contentFilter == ScheduleWidgetConfigureActivity.CONTENT_STUDY ->
+            R.string.schedule_widget_empty_hint_study
+        contentFilter == ScheduleWidgetConfigureActivity.CONTENT_CLASSES ->
+            R.string.schedule_widget_empty_hint_classes
+        contentFilter == ScheduleWidgetConfigureActivity.CONTENT_DEADLINES ->
+            R.string.schedule_widget_empty_hint_deadlines
+        else -> R.string.schedule_widget_empty_hint_all
     }
     return title to detail
+}
+
+/** Avoids an add prompt when today's entries exist but none are upcoming. */
+internal fun scheduleWidgetEmptyHintResource(
+    contentFilter: Int,
+    compact: Boolean,
+    hasTodayItems: Boolean,
+): Int = when {
+    hasTodayItems && compact -> R.string.schedule_widget_no_upcoming_today_compact
+    hasTodayItems -> R.string.schedule_widget_no_upcoming_today
+    else -> scheduleWidgetEmptyResources(contentFilter, compact).second
 }
 
 /** Classifies actual launcher-provided dp bounds, not a guessed cell count. */
@@ -219,7 +418,7 @@ internal fun scheduleWidgetLayout(widthDp: Float, heightDp: Float): ScheduleWidg
         widthDp < 220f -> ScheduleWidgetLayout.TALL_NARROW
         // Expand row count only when the launcher provides both the vertical
         // room and enough width for three compact event rows.
-        heightDp >= 220f -> ScheduleWidgetLayout.TALL_EXPANDED
+        heightDp >= 200f -> ScheduleWidgetLayout.TALL_EXPANDED
         else -> ScheduleWidgetLayout.EXPANDED
     }
 
@@ -237,7 +436,7 @@ internal fun scheduleWidgetTextScaleForType(
     widgetType: Int,
     layout: ScheduleWidgetLayout,
 ): ScheduleWidgetTextScale {
-    if (widgetType != ScheduleWidgetConfigureActivity.TYPE_TODAY) {
+    if (!isTodayScheduleWidgetType(widgetType)) {
         return scheduleWidgetTextScale(layout)
     }
     return when (layout) {
@@ -254,19 +453,13 @@ internal fun scheduleWidgetTextScaleForType(
     }
 }
 
-internal fun scheduleWidgetHeadingText(
-    title: String,
+internal fun scheduleWidgetHeadingMaxLines(
+    @Suppress("UNUSED_PARAMETER")
     widgetType: Int,
+    @Suppress("UNUSED_PARAMETER")
     layout: ScheduleWidgetLayout,
-): String = if (
-    widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT &&
-    layout == ScheduleWidgetLayout.TALL_NARROW &&
-    title.length > 16 && title.none(Char::isWhitespace)
-) {
-    "${title.take(16)}…"
-} else {
-    title
-}
+    defaultMaxLines: Int,
+): Int = defaultMaxLines.coerceAtLeast(1) // Let tall 2 × 2 tiles use their second line.
 
 internal fun scheduleWidgetContentAlignment(
     widgetType: Int,
@@ -284,6 +477,53 @@ internal fun scheduleWidgetContentAlignment(
         else -> ScheduleWidgetContentAlignment.TOP
     }
 
+internal fun monthWidgetTextPalette(
+    appearance: Int,
+    systemDark: Boolean,
+    savedTheme: String,
+): WidgetTextPalette = when (appearance) {
+    ScheduleWidgetConfigureActivity.APPEARANCE_LIGHT ->
+        WidgetTextPalette(0xFF0F172A.toInt(), 0xFF475569.toInt())
+    ScheduleWidgetConfigureActivity.APPEARANCE_DARK ->
+        WidgetTextPalette(0xFFF8FAFF.toInt(), 0xFFB8C6DE.toInt())
+    ScheduleWidgetConfigureActivity.APPEARANCE_GLASS -> if (systemDark) {
+        WidgetTextPalette(0xFFFFFFFF.toInt(), 0xFFE2E8F0.toInt())
+    } else {
+        WidgetTextPalette(0xFF0F172A.toInt(), 0xFF334155.toInt())
+    }
+    ScheduleWidgetConfigureActivity.APPEARANCE_TRANSPARENT -> {
+        val darkBackground = when (savedTheme) {
+            "dark" -> true
+            "light" -> false
+            else -> systemDark
+        }
+        if (darkBackground) {
+            WidgetTextPalette(0xFFFFFFFF.toInt(), 0xFFE2E8F0.toInt())
+        } else {
+            WidgetTextPalette(0xFF0F172A.toInt(), 0xFF334155.toInt())
+        }
+    }
+    else -> WidgetTextPalette(
+        monthWidgetSystemTextColor(systemDark),
+        monthWidgetSystemTextColor(systemDark, secondary = true),
+    )
+}
+
+/** System appearance uses these values for both initial render and RemoteViews night re-application. */
+internal fun monthWidgetSystemTextColor(systemDark: Boolean, secondary: Boolean = false): Int = when {
+    systemDark && secondary -> 0xFFB8C6DE.toInt()
+    systemDark -> 0xFFF8FAFF.toInt()
+    secondary -> 0xFF475569.toInt()
+    else -> 0xFF0F172A.toInt()
+}
+
+internal fun workSummaryEmptyValueTextSizeSp(layout: ScheduleWidgetLayout): Float =
+    when (layout) {
+        ScheduleWidgetLayout.COMPACT, ScheduleWidgetLayout.SHORT_WIDE -> 22f
+        ScheduleWidgetLayout.TALL_NARROW -> 28f
+        ScheduleWidgetLayout.EXPANDED, ScheduleWidgetLayout.TALL_EXPANDED -> 30f
+    }
+
 internal fun scheduleWidgetUsesCompactEmptyCopy(
     widthDp: Float,
     layout: ScheduleWidgetLayout,
@@ -299,6 +539,6 @@ internal fun weekWidgetSummary(counts: IntArray, compact: Boolean): String {
 
 internal fun todayWidgetEventCountLabel(count: Int): String {
     val safeCount = count.coerceAtLeast(0)
-    val noun = if (safeCount == 1) "event" else "events"
+    val noun = if (safeCount == 1) "schedule item" else "schedule items"
     return "Today · $safeCount $noun"
 }

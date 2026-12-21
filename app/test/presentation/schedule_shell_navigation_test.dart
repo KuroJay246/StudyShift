@@ -15,7 +15,9 @@ import 'package:shift_study/presentation/app.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/event_editor_page.dart';
 import 'package:shift_study/presentation/screens/schedule_pages.dart';
+import 'package:shift_study/presentation/screens/settings_page.dart';
 import 'package:shift_study/presentation/widgets/schedule_event_tile.dart';
+import 'package:shift_study/presentation/widgets/study_shift_navigation_bar.dart';
 import 'package:shift_study/presentation/widgets/today_hero.dart';
 
 class _TestTimeZone implements DeviceTimeZone {
@@ -57,6 +59,97 @@ void main() {
         .clearAccessibilityFeaturesTestValue();
   });
 
+  testWidgets('mode changes keep the selected destination and page aligned', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    double destinationOffset(int index) {
+      final transform = tester.widget<Transform>(
+        find.byKey(Key('navigation-page-transform-$index')),
+      );
+      return MatrixUtils.getAsTranslation(transform.transform)!.dx;
+    }
+
+    Widget shell(ScheduleMode mode, {String destination = 'today'}) =>
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ScheduleShell(
+              key: const ValueKey('persistent-schedule-shell'),
+              mode: mode,
+              initialDestination: destination,
+              clock: () => DateTime(2026, 11, 8, 10),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(
+      shell(ScheduleMode.workAndSchool, destination: 'work'),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<StudyShiftNavigationBar>(find.byType(StudyShiftNavigationBar))
+          .selectedIndex,
+      2,
+    );
+
+    await tester.pumpWidget(shell(ScheduleMode.schoolOnly));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<StudyShiftNavigationBar>(find.byType(StudyShiftNavigationBar))
+          .selectedIndex,
+      0,
+    );
+    expect(destinationOffset(0), 0);
+    expect(find.text('Today’s schedule'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(StudyShiftNavigationBar),
+        matching: find.text('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Plan & organize'), findsOneWidget);
+
+    await tester.pumpWidget(shell(ScheduleMode.workAndSchool));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(StudyShiftNavigationBar),
+        matching: find.text('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<StudyShiftNavigationBar>(find.byType(StudyShiftNavigationBar))
+          .selectedIndex,
+      4,
+    );
+    expect(destinationOffset(4), 0);
+    expect(find.text('Plan & organize'), findsOneWidget);
+  });
+
   testWidgets('a Calendar widget launch opens the Week destination', (
     tester,
   ) async {
@@ -94,7 +187,7 @@ void main() {
 
     expect(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Calendar'),
       ),
       findsOneWidget,
@@ -105,16 +198,17 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Today'),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Set up reminders'), findsOneWidget);
+    expect(find.byTooltip('Set up reminders'), findsNothing);
+    expect(find.byTooltip('Add event'), findsNothing);
 
     await tester.tap(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Work'),
       ),
     );
@@ -155,11 +249,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byType(ExpansionTile), findsNothing);
+    expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+
     expect(
       tester
           .getSemantics(
             find.descendant(
-              of: find.byType(NavigationBar),
+              of: find.byType(StudyShiftNavigationBar),
               matching: find.text('More'),
             ),
           )
@@ -167,7 +264,20 @@ void main() {
           .isSelected,
       Tristate.isTrue,
     );
+    await tester.scrollUntilVisible(
+      find.text('Find an event'),
+      180,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsPage).first,
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     expect(find.text('Find an event'), findsOneWidget);
+    expect(find.text('Plan & organize'), findsOneWidget);
+    expect(find.text('Home-screen widgets'), findsOneWidget);
+    expect(find.byType(ExpansionTile), findsNothing);
     expect(find.byTooltip('Set up reminders'), findsNothing);
   });
 
@@ -253,12 +363,23 @@ void main() {
         of: selectedTimeline,
         matching: find.text('2 overlapping events'),
       ),
-      findsOneWidget,
+      findsNothing,
+      reason: 'The selected-day timeline shows simultaneous events in separate lanes.',
     );
-    await tester.tap(find.byKey(Key('week-overlap-group-$selectedDay-2')));
-    await tester.pumpAndSettle();
-    expect(find.text('Synthetic ramp shift'), findsNWidgets(2));
-    expect(find.text('Synthetic study class'), findsNWidgets(2));
+    final workTitle = find.descendant(
+      of: selectedTimeline,
+      matching: find.text('Synthetic ramp shift'),
+    );
+    final classTitle = find.descendant(
+      of: selectedTimeline,
+      matching: find.text('Synthetic study class'),
+    );
+    expect(workTitle, findsOneWidget);
+    expect(classTitle, findsOneWidget);
+    expect(
+      tester.getRect(workTitle).overlaps(tester.getRect(classTitle)),
+      isFalse,
+    );
   });
 
   testWidgets(
@@ -304,14 +425,22 @@ void main() {
       }
 
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         0,
       );
       final weekPage = find.byType(WeekPage, skipOffstage: false);
       expect(tester.getTopLeft(weekPage).dx, greaterThan(0));
       await swipeCurrentPageLeft();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         1,
       );
       expect(tester.getTopLeft(weekPage).dx, closeTo(0, 0.1));
@@ -322,7 +451,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         2,
       );
       expect(
@@ -330,19 +463,81 @@ void main() {
         closeTo(0, 0.1),
       );
 
-      await tester.dragFrom(const Offset(206, 500), const Offset(120, 0));
-      await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
-        1,
+        find.byKey(const ValueKey('work-filter-scroll-cue')),
+        findsNothing,
       );
+      for (final label in [
+        'Shifts',
+        'Call-outs',
+        'Days Off',
+        'Overtime',
+        'Leave',
+        'Training',
+      ]) {
+        expect(find.widgetWithText(ChoiceChip, label), findsOneWidget);
+      }
+
+      final workViewport = find.byKey(const Key('schedule-page-viewport'));
+      await tester.dragFrom(
+        tester.getCenter(workViewport),
+        const Offset(-120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        3,
+        reason: 'a horizontal swipe in Work content should open More',
+      );
+      await tester.dragFrom(
+        tester.getCenter(find.byKey(const Key('schedule-page-viewport'))),
+        const Offset(120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        2,
+        reason: 'a horizontal swipe should return from More to Work',
+      );
+
       await tester.dragFrom(const Offset(206, 500), const Offset(120, 0));
       await tester.pumpAndSettle();
-      // Week-body swipes belong to the calendar. Use its header swipe handle
-      // when the intent is to change the main destination.
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         1,
+        reason: 'a body swipe from Work should navigate to Calendar',
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(StudyShiftNavigationBar),
+          matching: find.text('Work'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('schedule-primary-swipe-handle')),
+        const Offset(-120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        3,
       );
       await tester.drag(
         find.byKey(const Key('schedule-primary-swipe-handle')),
@@ -350,8 +545,69 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        2,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(StudyShiftNavigationBar),
+          matching: find.text('Calendar'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        1,
+      );
+      await tester.dragFrom(
+        tester.getCenter(find.byKey(const Key('schedule-page-viewport'))),
+        const Offset(120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        1,
+        reason: 'Calendar body gestures remain available to its own controls',
+      );
+      await tester.drag(
+        find.byKey(const Key('schedule-primary-swipe-handle')),
+        const Offset(120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         0,
+        reason: 'a right app-bar swipe on Calendar returns to Today',
+      );
+      await tester.drag(
+        find.byKey(const Key('schedule-primary-swipe-handle')),
+        const Offset(120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        4,
+        reason: 'swiping backward from Today wraps to More',
       );
 
       await tester.drag(
@@ -360,23 +616,49 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
-        1,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        0,
+        reason: 'swiping forward from More wraps back to Today',
       );
 
       await swipeCurrentPageLeft();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        1,
+      );
+      await swipeCurrentPageLeft();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         2,
       );
       await swipeCurrentPageLeft();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         3,
       );
       await swipeCurrentPageLeft();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         4,
       );
       await tester.drag(
@@ -385,19 +667,27 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         3,
       );
 
       await tester.tap(
         find.descendant(
-          of: find.byType(NavigationBar),
+          of: find.byType(StudyShiftNavigationBar),
           matching: find.text('Today'),
         ),
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         0,
       );
 
@@ -407,8 +697,54 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         1,
+      );
+
+      await tester.drag(
+        find.byKey(const Key('schedule-primary-swipe-handle')),
+        const Offset(120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        0,
+      );
+      await tester.drag(
+        find.byKey(const Key('schedule-primary-swipe-handle')),
+        const Offset(120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        4,
+        reason: 'A right swipe on Today should wrap to More.',
+      );
+      await tester.drag(
+        find.byKey(const Key('schedule-primary-swipe-handle')),
+        const Offset(-120, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
+        0,
+        reason: 'A left swipe on More should wrap to Today.',
       );
     },
   );
@@ -465,7 +801,9 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<StudyShiftNavigationBar>(find.byType(StudyShiftNavigationBar))
+          .selectedIndex,
       1,
     );
   });
@@ -542,7 +880,11 @@ void main() {
       await verticalDrag.up();
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         1,
         reason: 'A mostly vertical Calendar drag must remain a scroll gesture.',
       );
@@ -550,7 +892,11 @@ void main() {
 
       await swipeAppBar(const Offset(-120, 0));
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         2,
         reason: 'A left swipe on the app-bar handle should open Work.',
       );
@@ -558,7 +904,7 @@ void main() {
 
       await tester.tap(
         find.descendant(
-          of: find.byType(NavigationBar),
+          of: find.byType(StudyShiftNavigationBar),
           matching: find.text('Calendar'),
         ),
       );
@@ -566,7 +912,11 @@ void main() {
       await tester.dragFrom(const Offset(206, 380), const Offset(-120, 0));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         1,
         reason: 'A calendar-body swipe must not change destinations.',
       );
@@ -574,14 +924,18 @@ void main() {
       expect(tester.getTopLeft(workPage).dx, greaterThan(0));
       await swipeAppBar(const Offset(120, 0));
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         0,
         reason: 'A right swipe on the app-bar handle should return to Today.',
       );
 
       await tester.tap(
         find.descendant(
-          of: find.byType(NavigationBar),
+          of: find.byType(StudyShiftNavigationBar),
           matching: find.text('Calendar'),
         ),
       );
@@ -589,7 +943,7 @@ void main() {
 
       await tester.tap(
         find.descendant(
-          of: find.byType(NavigationBar),
+          of: find.byType(StudyShiftNavigationBar),
           matching: find.text('Calendar'),
         ),
       );
@@ -602,7 +956,11 @@ void main() {
       await tester.drag(rangeHeader, const Offset(-120, 0));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        tester
+            .widget<StudyShiftNavigationBar>(
+              find.byType(StudyShiftNavigationBar),
+            )
+            .selectedIndex,
         1,
         reason: 'Range controls must not switch destinations.',
       );
@@ -728,7 +1086,7 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Work'),
       ),
     );
@@ -737,7 +1095,7 @@ void main() {
     expect(TickerMode.valuesOf(tester.element(today)).enabled, isFalse);
   });
 
-  testWidgets('the reminder bell explains reminders before asking permission', (
+  testWidgets('Today has no redundant reminder or add header action', (
     tester,
   ) async {
     var requests = 0;
@@ -766,17 +1124,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Set up reminders'));
-    await tester.pumpAndSettle();
-
+    expect(find.byTooltip('Set up reminders'), findsNothing);
+    expect(find.byTooltip('Add event'), findsNothing);
     expect(requests, 0);
-    expect(find.text('Shift and class reminders'), findsOneWidget);
-    expect(find.textContaining('when you add a reminder'), findsOneWidget);
-    await tester.tap(find.text('Enable reminders'));
-    await tester.pumpAndSettle();
-
-    expect(requests, 1);
-    expect(find.text('Reminder notifications are enabled.'), findsOneWidget);
   });
   testWidgets('short landscape layout adapts navigation to a compact rail', (
     tester,
@@ -818,24 +1168,26 @@ void main() {
     await tester.pumpAndSettle();
 
     final emptyTitle = TodayHero.isNightForHour(DateTime.now().hour)
-        ? 'A quiet night ahead'
-        : 'A little room in your day';
+        ? 'Nothing planned tonight'
+        : 'Nothing planned today';
     expect(find.byType(TodayHero), findsOneWidget);
     expect(
       find.text(greetingForLocalHour(DateTime.now().hour)),
       findsOneWidget,
     );
-    expect(find.text('Next up'), findsOneWidget);
-    expect(find.text('Nothing scheduled yet'), findsOneWidget);
+    expect(find.text('Next up'), findsNothing);
+    expect(find.text('Nothing scheduled yet'), findsNothing);
     expect(find.text(emptyTitle), findsOneWidget);
     expect(
-      find.text('Add a shift, class or plan whenever you’re ready.'),
+      find.text('Add a shift, class, or plan when you’re ready.'),
       findsOneWidget,
     );
     expect(find.byType(NavigationRail), findsOneWidget);
-    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(StudyShiftNavigationBar), findsNothing);
     expect(find.byType(FloatingActionButton), findsNothing);
-    expect(find.byTooltip('Add event'), findsOneWidget);
+    expect(find.byTooltip('Add event'), findsNothing);
+    await tester.tap(find.text('Calendar').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add event'));
     await tester.pumpAndSettle();
     expect(find.text('Add to your schedule'), findsOneWidget);
@@ -847,13 +1199,7 @@ void main() {
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.byIcon(Icons.calendar_month_outlined),
-      ),
-    );
-    await tester.pumpAndSettle();
+    // Calendar was selected before the Add sheet opened.
     expect(find.text('This week is open'), findsOneWidget);
     expect(find.byKey(const Key('schedule-page-viewport')), findsOneWidget);
     expect(
@@ -862,6 +1208,21 @@ void main() {
       reason: 'A short landscape viewport should keep more of the time grid visible.',
     );
     expect(find.byKey(const Key('week-day-header-scroll')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SegmentedButton<bool>),
+        matching: find.text('Month'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('month-calendar-scroll')), findsOneWidget);
+    await tester.drag(
+      find.byKey(const Key('month-calendar-scroll')),
+      const Offset(0, -180),
+    );
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -897,13 +1258,29 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(FloatingActionButton), findsNothing);
-    expect(find.byTooltip('Add event'), findsOneWidget);
+    expect(find.byTooltip('Add event'), findsNothing);
 
     await tester.tap(find.text('Work').last);
     await tester.pumpAndSettle();
 
     expect(find.byType(FloatingActionButton), findsNothing);
-    expect(find.byTooltip('Add shift'), findsOneWidget);
+    expect(find.byTooltip('Add work entry'), findsOneWidget);
+    expect(find.text('Work sessions'), findsNothing);
+    expect(find.text('Start unplanned work'), findsNothing);
+    await tester.tap(find.text('Call-outs'));
+    await tester.pumpAndSettle();
+    expect(find.text('No upcoming call-outs'), findsOneWidget);
+    expect(find.text('Add a call-out for work on a day off.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Add work entry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add work entry'), findsOneWidget);
+    expect(find.byIcon(Icons.event_available_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.call_outlined), findsNothing);
+    await tester.tap(find.text('Call-out'));
+    await tester.pumpAndSettle();
+    expect(find.byType(EventEditorPage), findsOneWidget);
+    expect(find.text('Add call-out'), findsOneWidget);
+    expect(find.text('Shift title'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -944,13 +1321,15 @@ void main() {
     await tester.tap(find.text('Exams'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Add exam'), findsOneWidget);
+    expect(find.text('No upcoming exams'), findsOneWidget);
+    expect(find.text('Add exam'), findsNothing);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
     expect(find.byTooltip('Add class'), findsNothing);
     expect(find.byTooltip('Add a class, assignment, or exam'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Today moves Add to the toolbar when event cards are visible', (
+  testWidgets('Today omits Add even when event cards are visible', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 800);
@@ -1002,7 +1381,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(FloatingActionButton), findsNothing);
-    expect(find.byTooltip('Add event'), findsOneWidget);
+    expect(find.byTooltip('Add event'), findsNothing);
 
     final lastEvent = find.byWidgetPredicate(
       (widget) =>
@@ -1016,12 +1395,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(lastEvent, findsOneWidget);
-    expect(
-      tester
-          .getRect(lastEvent)
-          .overlaps(tester.getRect(find.byTooltip('Add event'))),
-      isFalse,
-    );
+    expect(find.byTooltip('Add event'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -1162,6 +1536,11 @@ void main() {
     final todayLabel = localizations.formatFullDate(today.toDateTime());
     await tester.tap(find.text(todayLabel));
     await tester.pumpAndSettle();
+    final nextDate = today.addDays(1);
+    if (nextDate.month != today.month || nextDate.year != today.year) {
+      await tester.tap(find.byTooltip('Next month'));
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.text('${today.addDays(1).day}').last);
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
@@ -1175,7 +1554,7 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Calendar'),
       ),
     );
@@ -1184,7 +1563,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Today'),
       ),
     );
@@ -1200,7 +1579,7 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(NavigationBar),
+        of: find.byType(StudyShiftNavigationBar),
         matching: find.text('Calendar'),
       ),
     );
@@ -1208,12 +1587,14 @@ void main() {
 
     await tester.tap(find.text('Month'));
     await tester.pumpAndSettle();
+    final monthLocalizations = MaterialLocalizations.of(
+      tester.element(find.byType(ScheduleShell)),
+    );
+    final visibleMonthLabel = find.byKey(const Key('week-range-label'));
+    expect(visibleMonthLabel, findsOneWidget);
     expect(
-      find.text(
-        MaterialLocalizations.of(tester.element(find.byType(ScheduleShell)))
-            .formatMonthYear(today.addDays(8).toDateTime()),
-      ),
-      findsOneWidget,
+      tester.widget<Text>(visibleMonthLabel).data,
+      monthLocalizations.formatMonthYear(today.addDays(8).toDateTime()),
     );
     expect(find.textContaining('1 shift · 1 class'), findsOneWidget);
     expect(
@@ -1233,7 +1614,12 @@ void main() {
 
     await tester.tap(find.byTooltip('Add event'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Class'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet).last,
+        matching: find.text('Class'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       find.descendant(

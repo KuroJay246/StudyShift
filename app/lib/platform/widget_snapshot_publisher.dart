@@ -1,5 +1,7 @@
 import '../application/schedule_queries.dart';
 import '../domain/schedule.dart';
+import '../domain/work_overtime.dart';
+import '../domain/work_session.dart';
 import 'widget_snapshot.dart';
 import 'widget_snapshot_store.dart';
 
@@ -11,11 +13,22 @@ class WidgetSnapshotPublisher {
   final ScheduleQueries queries;
   final WidgetSnapshotStore store;
 
-  Future<void> publish(Iterable<ScheduleItem> items, DateTime now) {
+  Future<void> publish(
+    Iterable<ScheduleItem> items,
+    DateTime now, {
+    List<WorkOvertimeAdjustment> overtimeAdjustments = const [],
+    List<WorkSession> workSessions = const [],
+    String? Function(ScheduleItem item)? overtimeEmployerForItem,
+    int? Function(ScheduleItem item)? overtimeThresholdForItem,
+  }) {
     final snapshot = WidgetSnapshot.forSchedule(
       items: items,
       queries: queries,
       now: now,
+      overtimeAdjustments: overtimeAdjustments,
+      workSessions: workSessions,
+      overtimeEmployerForItem: overtimeEmployerForItem,
+      overtimeThresholdForItem: overtimeThresholdForItem,
     );
     return store.save(snapshot.encode());
   }

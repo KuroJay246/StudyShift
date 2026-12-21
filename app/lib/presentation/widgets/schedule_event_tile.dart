@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../domain/schedule.dart';
+import '../../domain/work_details_text.dart';
 import '../app_theme.dart';
 import '../motion.dart';
 import '../schedule_format.dart';
@@ -17,6 +18,7 @@ class ScheduleEventTile extends StatefulWidget {
     this.dateLabel,
     this.countdownLabel,
     this.statusLabel,
+    this.isNext = false,
     this.workHoursLabel,
     this.staggerIndex = 0,
     this.showExtendedWorkDetails = false,
@@ -29,6 +31,7 @@ class ScheduleEventTile extends StatefulWidget {
   final String? dateLabel;
   final String? countdownLabel;
   final String? statusLabel;
+  final bool isNext;
   final String? workHoursLabel;
   final int staggerIndex;
   final bool showExtendedWorkDetails;
@@ -89,6 +92,8 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
     final categoryColor = _categoryColor(context);
     final categoryInk = _categoryInk(context);
     final contextLabel = scheduleItemContextLabel(widget.item);
+    final statusLabel =
+        widget.statusLabel ?? (widget.isNext ? 'Next up' : null);
     final code = widget.item.code?.trim();
     final reportingInstruction = widget.item.kind == ScheduleKind.work
         ? widget.item.reportingInstruction?.trim()
@@ -106,13 +111,25 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
     final codeMeaning = widget.item.kind == ScheduleKind.work
         ? widget.item.codeMeaning?.trim()
         : null;
+    final displayTitle = widget.item.kind == ScheduleKind.work
+        ? displayWorkShiftTitle(
+            title: widget.item.title,
+            code: widget.item.code,
+            employer: widget.item.employerName,
+            codeMeaning: widget.item.codeMeaning,
+          )
+        : widget.item.title;
     final compactWork =
         widget.item.kind == ScheduleKind.work &&
         !widget.showExtendedWorkDetails;
+    final splitWork =
+        compactWork && !widget.reviewTime && widget.item.intervals.length > 1;
     final timeText = widget.item.hasNoTime
         ? widget.item.workCategory != null
               ? '${workCategoryName(widget.item.workCategory!)} · all day'
-              : '${deadlineTypeName(widget.item.deadlineType!)} · due this day'
+              : widget.item.deadlineType != null
+              ? '${deadlineTypeName(widget.item.deadlineType!)} · due this day'
+              : '${scheduleKindName(widget.item.kind)} · all day'
         : widget.reviewTime
         ? 'Time needs review'
         : widget.item.intervals
@@ -120,10 +137,10 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                 (interval) =>
                     formatInterval(interval, use24Hour: widget.use24Hour),
               )
-              .join(' · ');
+              .join(splitWork ? '\n' : ' · ');
     final semanticsLabel = <String>[
-      '${scheduleKindName(widget.item.kind)}: ${widget.item.title}',
-      if (widget.statusLabel != null) widget.statusLabel!,
+      '${scheduleKindName(widget.item.kind)}: $displayTitle',
+      ?statusLabel,
       contextLabel,
       if (code?.isNotEmpty == true) '$codeLabel $code',
       if (codeMeaning?.isNotEmpty == true) 'code assignment $codeMeaning',
@@ -165,7 +182,10 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     border: Border(
-                      left: BorderSide(color: categoryColor, width: 4),
+                      left: BorderSide(
+                        color: categoryColor,
+                        width: widget.isNext ? 6 : 4,
+                      ),
                     ),
                   ),
                   child: Padding(
@@ -197,7 +217,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              if (widget.statusLabel != null) ...[
+                              if (statusLabel != null) ...[
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
@@ -208,7 +228,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Text(
-                                    widget.statusLabel!,
+                                    statusLabel,
                                     style: theme.textTheme.labelSmall?.copyWith(
                                       color:
                                           theme.colorScheme.onPrimaryContainer,
@@ -222,7 +242,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      widget.item.title,
+                                      displayTitle,
                                       maxLines: compactWork ? 1 : 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.titleMedium
@@ -275,6 +295,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                               if (widget.countdownLabel != null) ...[
                                 const SizedBox(height: 3),
                                 Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Icon(
                                       Icons.hourglass_bottom_rounded,
@@ -282,13 +303,15 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                       color: categoryInk,
                                     ),
                                     const SizedBox(width: 5),
-                                    Text(
-                                      widget.countdownLabel!,
-                                      style: theme.textTheme.labelMedium
-                                          ?.copyWith(
-                                            color: categoryInk,
-                                            fontWeight: FontWeight.w600,
-                                          ),
+                                    Expanded(
+                                      child: Text(
+                                        widget.countdownLabel!,
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: categoryInk,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -304,7 +327,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                       code,
                                     if (widget.dateLabel != null)
                                       widget.dateLabel!,
-                                    timeText,
+                                    if (!splitWork) timeText,
                                   ].join(' · '),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
@@ -315,6 +338,16 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                     ],
                                   ),
                                 ),
+                                if (splitWork)
+                                  Text(
+                                    timeText,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
                                 if (widget.workHoursLabel != null) ...[
                                   const SizedBox(height: 3),
                                   Text(

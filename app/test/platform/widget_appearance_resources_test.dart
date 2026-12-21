@@ -7,9 +7,12 @@ void main() {
   test('expanded widget content starts at the top of its cell', () {
     final file = File('android/app/src/main/res/layout/schedule_widget.xml');
     final document = XmlDocument.parse(file.readAsStringSync());
-    final root = document.rootElement;
-
-    expect(root.getAttribute('android:gravity'), 'top');
+    final card = document
+        .findAllElements('LinearLayout')
+        .singleWhere(
+          (element) => element.getAttribute('android:id') == '@+id/widget_card',
+        );
+    expect(card.getAttribute('android:gravity'), 'top');
     final detail = document
         .findAllElements('TextView')
         .singleWhere(
@@ -38,14 +41,35 @@ void main() {
     final card = document
         .findAllElements('LinearLayout')
         .singleWhere(
-          (element) =>
-              element.getAttribute('android:id') == '@+id/widget_card',
+          (element) => element.getAttribute('android:id') == '@+id/widget_card',
         );
 
-    expect(root.getAttribute('android:background'), '@android:color/transparent');
+    expect(
+      root.getAttribute('android:background'),
+      '@android:color/transparent',
+    );
     expect(card.getAttribute('android:layout_height'), 'match_parent');
     expect(card.getAttribute('android:gravity'), 'top');
-    expect(card.getAttribute('android:background'), '@drawable/studyshift_widget_background');
+    expect(
+      card.getAttribute('android:background'),
+      '@android:color/transparent',
+    );
+    final cardBackground = document
+        .findAllElements('ImageView')
+        .singleWhere(
+          (element) =>
+              element.getAttribute('android:id') ==
+              '@+id/widget_card_background',
+        );
+    expect(cardBackground.getAttribute('android:layout_width'), 'match_parent');
+    expect(
+      cardBackground.getAttribute('android:layout_height'),
+      'match_parent',
+    );
+    expect(
+      cardBackground.getAttribute('android:background'),
+      '@drawable/studyshift_widget_background',
+    );
   });
 
   test('widget setup exposes a transparent background appearance', () {
@@ -64,7 +88,7 @@ void main() {
         .map((item) => item.innerText)
         .toList();
 
-    expect(options, ['System', 'Light', 'Dark', 'Glass', 'Transparent']);
+    expect(options, ['Match device', 'Light', 'Dark', 'Glass', 'Transparent']);
   });
 
   test('widget picker presents a schedule preview instead of the app icon', () {
@@ -94,24 +118,21 @@ void main() {
     final previewCard = preview.findAllElements('LinearLayout').single;
     expect(previewCard.getAttribute('android:layout_height'), 'match_parent');
     expect(previewCard.getAttribute('android:layout_gravity'), 'top');
-    expect(previewCard.getAttribute('android:background'), '@drawable/studyshift_widget_background');
+    expect(
+      previewCard.getAttribute('android:background'),
+      '@drawable/studyshift_widget_background',
+    );
     final labels = preview
         .findAllElements('TextView')
         .map((element) => element.getAttribute('android:text'))
         .whereType<String>()
         .toList();
 
-    expect(labels, contains('NEXT UP'));
-    expect(labels, contains('Your next event'));
-    expect(labels, contains('Add a shift, class or plan to see it here.'));
-    final previewTitle = preview
-        .findAllElements('TextView')
-        .singleWhere(
-          (element) =>
-              element.getAttribute('android:text') == 'Your schedule',
-        );
-    expect(previewTitle.getAttribute('android:maxLines'), '2');
-    expect(previewTitle.getAttribute('android:textSize'), '19sp');
+    expect(labels, [
+      'NEXT EVENT',
+      'No event yet',
+      'Add a shift, class or plan to see it here.',
+    ]);
     expect(labels, isNot(contains('Sat, Nov 14')));
     expect(labels, isNot(contains('IN 2H 30M')));
     expect(labels, isNot(contains('Work shift')));
@@ -127,8 +148,8 @@ void main() {
         .whereType<String>()
         .toList();
     expect(todayLabels, contains('TODAY'));
-    expect(todayLabels, contains('Your schedule'));
-    expect(todayLabels, contains('Work, study and plans at a glance'));
+    expect(todayLabels, contains('Nothing scheduled today'));
+    expect(todayLabels, contains('Add schedule items to see them here.'));
     expect(todayLabels, isNot(contains('Class session')));
 
     const remainingPreviews = <String, List<String>>{
@@ -157,7 +178,13 @@ void main() {
       }
       expect(
         copy.join(' '),
-        isNot(contains(RegExp(r'Sat, Nov 14|1:00 PM|5:30 PM|Operations Management|Operations assignment|6 EVENTS'))),
+        isNot(
+          contains(
+            RegExp(
+              r'Sat, Nov 14|1:00 PM|5:30 PM|Operations Management|Operations assignment|6 EVENTS',
+            ),
+          ),
+        ),
         reason: entry.key,
       );
     }

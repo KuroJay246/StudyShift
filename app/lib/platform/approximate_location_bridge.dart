@@ -9,6 +9,17 @@ class ApproximateWeatherLocationBridge {
 
   static const _channel = MethodChannel('app.shiftstudy/location');
 
+  /// Reads the current approximate-location permission without prompting.
+  Future<bool?> hasPermission() async {
+    try {
+      return await _channel.invokeMethod<bool>(
+        'hasApproximateLocationPermission',
+      );
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<WeatherPlace> currentPlace() async {
     final value = await _channel.invokeMapMethod<String, Object?>(
       'getApproximateLocation',
@@ -25,9 +36,14 @@ class ApproximateWeatherLocationBridge {
         longitude > 180) {
       throw const FormatException('The device returned an invalid location.');
     }
+    final areaName = value?['areaName']?.toString().trim();
+    final areaLabel = value?['areaLabel']?.toString().trim();
+    final displayName = areaName == null || areaName.isEmpty
+        ? 'Approximate location'
+        : areaName;
     return WeatherPlace(
-      name: 'Current area',
-      label: 'Approximate device location',
+      name: displayName,
+      label: areaLabel == null || areaLabel.isEmpty ? displayName : areaLabel,
       latitude: latitude,
       longitude: longitude,
     );

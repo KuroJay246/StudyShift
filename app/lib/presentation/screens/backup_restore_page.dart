@@ -1,10 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 
 import '../../application/dependencies.dart';
 import '../../data/schedule_backup.dart';
+import '../../data/schedule_backup_metadata_repository.dart';
+import '../../data/schedule_backup_restore_service.dart';
 import '../../data/schedule_repository.dart';
+import '../../domain/schedule.dart';
+import '../../domain/work_code_legend.dart';
+import '../../platform/app_owned_state_reset_bridge.dart';
 import '../../platform/schedule_backup_file_bridge.dart';
 import '../design/studyshift_spacing.dart';
 
@@ -17,12 +24,131 @@ class BackupRestorePage extends ConsumerStatefulWidget {
   ConsumerState<BackupRestorePage> createState() => _BackupRestorePageState();
 }
 
-class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
+class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
+    with WidgetsBindingObserver {
   final _codec = const ScheduleBackupCodec();
   final _files = const ScheduleBackupFileBridge();
   bool _working = false;
   String? _message;
   bool _messageIsError = false;
+  ScheduleBackupMetadata? _backupMetadata;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadBackupMetadata());
+    unawaited(_restorePendingSaveOutcome());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_working) {
+      unawaited(_restorePendingSaveOutcome());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _restorePendingSaveOutcome() async {
+    final outcome = await _takePendingSaveOutcome();
+    if (!mounted || outcome == null) return;
+    await _showSaveOutcome(outcome);
+  }
+
+  Future<String?> _takePendingSaveOutcome() async {
+    try {
+      return await _files.consumePendingSaveOutcome();
+    } on Object catch (_) {
+      // A stale or unavailable recovery status must not block backup access.
+      return null;
+    }
+  }
+
+  Future<void> _showSaveOutcome(String outcome) async {
+    switch (outcome) {
+      case 'saved':
+        await _recordBackupOutcome(saved: true);
+        _showMessage(
+          'Encrypted backup saved. Keep the passphrase safe; it cannot be recovered.',
+        );
+      case 'cancelled':
+        _showMessage('Backup save cancelled.');
+      case 'failed':
+        await _recordBackupOutcome(saved: false);
+        _showMessage('Backup could not be saved. Try again.', isError: true);
+    }
+  }
+
+  Future<void> _loadBackupMetadata() async {
+    try {
+      final database = ref.read(scheduleDatabaseProvider);
+      final metadata = await ScheduleBackupMetadataRepository(database).load();
+      if (mounted && _backupMetadata == null) {
+        setState(() => _backupMetadata = metadata);
+      }
+    } on Object catch (_) {
+      // Backup history is informative only; it must never block manual backup.
+    }
+  }
+
+  Future<void> _recordBackupOutcome({required bool saved}) async {
+    try {
+      final database = ref.read(scheduleDatabaseProvider);
+      final repository = ScheduleBackupMetadataRepository(database);
+      final now = DateTime.now();
+      if (saved) {
+        await repository.recordSuccess(now);
+      } else {
+        await repository.recordFailure(now);
+      }
+      if (mounted) {
+        setState(() {
+          final current = _backupMetadata;
+          _backupMetadata = ScheduleBackupMetadata(
+            lastSuccessAt: saved ? now.toUtc() : current?.lastSuccessAt,
+            lastFailureAt: saved ? current?.lastFailureAt : now.toUtc(),
+          );
+        });
+      }
+    } on Object catch (_) {
+      // A history write failure must not turn a completed backup into a failure.
+    }
+  }
+
+  String _formatBackupTime(DateTime value) {
+    final local = value.toLocal();
+    final date = MaterialLocalizations.of(context).formatMediumDate(local);
+    final time = MaterialLocalizations.of(context)
+        .formatTimeOfDay(TimeOfDay.fromDateTime(local));
+    return '$date at $time';
+  }
+
+  Widget _backupHistory() {
+    final metadata = _backupMetadata;
+    if (metadata == null) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Last successful backup save: ${metadata.lastSuccessAt == null ? 'None yet' : _formatBackupTime(metadata.lastSuccessAt!)}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (metadata.lastFailureAt case final failedAt?) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Last failed backup attempt: ${_formatBackupTime(failedAt)}',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
+      ],
+    );
+  }
 
   Future<void> _createBackup() async {
     final passphrase = await _askForPassphrase(confirm: true);
@@ -33,9 +159,14 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
     });
     try {
       final items = await ref.read(scheduleRepositoryProvider).getItems();
-      final legends = await ref
-          .read(workCodeLegendRepositoryProvider)
-          .getItems();
+      final List<WorkCodeLegend> legends;
+      try {
+        legends = await ref.read(workCodeLegendRepositoryProvider).getItems();
+      } on FormatException {
+        throw const FormatException(
+          'A saved shift-code definition could not be read. No backup file was created. Check Work > Shift codes and try again.',
+        );
+      }
       final terms = await ref.read(academicTermRepositoryProvider).getItems();
       final supervisors = await ref
           .read(supervisorRepositoryProvider)
@@ -43,12 +174,15 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
       final overtimeAdjustments = await ref
           .read(workOvertimeRepositoryProvider)
           .getAll();
+      final finishTimeCorrections = await ref
+          .read(workOvertimeRepositoryProvider)
+          .getFinishTimeCorrections();
       final occurrenceCoworkers = await ref
           .read(workOccurrenceCoworkerRepositoryProvider)
           .getAll();
-      final preferences = await ref
-          .read(scheduleDatabaseProvider)
-          .getPreferences();
+      final workSessions = await ref
+          .read(workSessionRepositoryProvider)
+          .getAll();
       final bytes = await _codec.encode(
         items,
         passphrase: passphrase,
@@ -56,8 +190,9 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
         academicTerms: terms,
         supervisors: supervisors,
         overtimeAdjustments: overtimeAdjustments,
+        finishTimeCorrections: finishTimeCorrections,
         occurrenceCoworkers: occurrenceCoworkers,
-        preferences: preferences,
+        workSessions: workSessions,
       );
       final now = DateTime.now();
       final saved = await _files.save(
@@ -66,13 +201,28 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
             'shift-study-${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}.ssbackup',
       );
       if (!mounted) return;
-      _showMessage(
-        saved
-            ? 'Encrypted backup saved. Keep the passphrase somewhere safe; it cannot be recovered.'
-            : 'Backup save cancelled.',
-      );
+      final recoveredOutcome = await _takePendingSaveOutcome();
+      if (!mounted) return;
+      if (recoveredOutcome != null) {
+        await _showSaveOutcome(recoveredOutcome);
+      } else if (saved) {
+        await _recordBackupOutcome(saved: true);
+        _showMessage(
+          'Encrypted backup saved. Keep the passphrase safe; it cannot be recovered.',
+        );
+      } else {
+        _showMessage('Backup save cancelled.');
+      }
     } on Object catch (error) {
-      if (mounted) _showMessage(_safeError(error), isError: true);
+      if (!mounted) return;
+      final recoveredOutcome = await _takePendingSaveOutcome();
+      if (!mounted) return;
+      if (recoveredOutcome != null) {
+        await _showSaveOutcome(recoveredOutcome);
+      } else {
+        await _recordBackupOutcome(saved: false);
+        _showMessage(_safeError(error), isError: true);
+      }
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -105,83 +255,28 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
         backup.workCodeLegends.length,
         backup.academicTerms.length,
         backup.supervisors.length,
-        backup.overtimeAdjustments.length,
+        // Finishing a shift also creates an adjustment with zero extra time.
+        backup.overtimeAdjustments.where((entry) => entry.minutes > 0).length,
+        backup.finishTimeCorrections.length,
         backup.occurrenceCoworkers.length,
-        backup.preferences.length,
+        backup.workSessions.length,
         backup.createdAt,
       );
       if (choice == null || !mounted) return;
-      late final ScheduleRestoreResult result;
-      await ref.read(scheduleDatabaseProvider).transaction(() async {
-        final termIds = await ref
-            .read(academicTermRepositoryProvider)
-            .restoreItems(
-              backup.academicTerms,
-              replaceExisting: choice == _RestoreChoice.replace,
-            );
-        final restoredItems = backup.items
-            .map((item) {
-              final termId = item.academicTermId;
-              return termId == null
-                  ? item
-                  : item.copyWith(academicTermId: termIds[termId]);
-            })
-            .toList(growable: false);
-        result = await ref
-            .read(scheduleRepositoryProvider)
-            .restoreItems(
-              restoredItems,
-              replaceExisting: choice == _RestoreChoice.replace,
-            );
-        await ref
-            .read(workCodeLegendRepositoryProvider)
-            .restoreItems(
-              backup.workCodeLegends,
-              replaceExisting: choice == _RestoreChoice.replace,
-            );
-        await ref
-            .read(supervisorRepositoryProvider)
-            .restoreItems(
-              backup.supervisors,
-              replaceExisting: choice == _RestoreChoice.replace,
-            );
-        await ref
-            .read(workOvertimeRepositoryProvider)
-            .restoreItems(
-              backup.overtimeAdjustments,
-              replaceExisting: choice == _RestoreChoice.replace,
-            );
-        await ref
-            .read(workOccurrenceCoworkerRepositoryProvider)
-            .restoreItems(
-              backup.occurrenceCoworkers,
-              replaceExisting: choice == _RestoreChoice.replace,
-            );
-        final database = ref.read(scheduleDatabaseProvider);
-        final existingPreferences = await database.getPreferences();
-        if (choice == _RestoreChoice.replace) {
-          for (final key in existingPreferences.keys) {
-            await database.deletePreference(key);
-          }
-        }
-        for (final entry in backup.preferences.entries) {
-          if (choice == _RestoreChoice.replace ||
-              !existingPreferences.containsKey(entry.key)) {
-            await database.setPreference(entry.key, entry.value);
-          }
-        }
-      });
+      final result = await const ScheduleBackupRestoreService().restore(
+        ref.read(scheduleDatabaseProvider),
+        backup,
+        replaceExisting: choice == _RestoreChoice.replace,
+      );
       ref.invalidate(scheduleItemsProvider);
       ref.invalidate(workCodeLegendsProvider);
       ref.invalidate(academicTermsProvider);
       ref.invalidate(supervisorProfilesProvider);
       ref.invalidate(workOvertimeAdjustmentsProvider);
       ref.invalidate(workOccurrenceCoworkersProvider);
-      ref.invalidate(appPreferencesProvider);
+      ref.invalidate(workSessionsProvider);
       if (mounted) {
-        _showMessage(
-          _restoreSummary(result, choice, backup.preferences.length),
-        );
+        _showMessage(_restoreSummary(result, choice));
       }
     } on Object catch (error) {
       if (mounted) _showMessage(_safeError(error), isError: true);
@@ -200,7 +295,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
         ),
         title: const Text('Reset StudyShift?'),
         content: const Text(
-          'This permanently clears all StudyShift events, shift codes, supervisors, academic terms, import history and preferences stored on this device. External calendar entries are not changed. Create a backup first if you may need this data.',
+          'This permanently clears your StudyShift schedule, overtime, coworkers, shift codes, supervisors, terms, import history, preferences and widget settings. Android permission grants, home-screen widget placements, Clock and Calendar entries, and backup files you saved are kept. Create a backup first if you may need this data.',
         ),
         actions: [
           TextButton(
@@ -229,28 +324,83 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
       _working = true;
       _message = null;
     });
+    var existingSchedule = const <ScheduleItem>[];
+    var scheduleSnapshotLoaded = false;
+    var nativeSettingsCleared = false;
+    var reminderCleanupStarted = false;
+    var scheduleDataCleared = false;
     try {
+      existingSchedule = await ref.read(scheduleRepositoryProvider).getItems();
+      scheduleSnapshotLoaded = true;
+      final nativeStateCleared = await const AppOwnedStateResetBridge().clear();
+      if (!nativeStateCleared) {
+        final remindersRestored = await _resyncReminders(existingSchedule);
+        if (mounted) {
+          _showMessage(
+            remindersRestored
+                ? 'Android settings could not be fully cleared. Your schedule was kept and its reminders were re-synced.'
+                : 'Android settings could not be fully cleared. Your schedule was kept, but reminder status could not be restored.',
+            isError: true,
+          );
+        }
+        return;
+      }
+      nativeSettingsCleared = true;
+      reminderCleanupStarted = true;
+      await ref
+          .read(localReminderServiceProvider)
+          .reconcile(const <ScheduleItem>[]);
       await ref.read(scheduleDatabaseProvider).resetLocalData();
+      scheduleDataCleared = true;
       ref.invalidate(appPreferencesProvider);
       ref.invalidate(scheduleItemsProvider);
       ref.invalidate(workCodeLegendsProvider);
       ref.invalidate(supervisorProfilesProvider);
+      ref.invalidate(workOvertimeAdjustmentsProvider);
+      ref.invalidate(workOccurrenceCoworkersProvider);
       ref.invalidate(academicTermsProvider);
       ref.invalidate(scheduleImportHistoryProvider);
       if (mounted) {
         _showMessage(
-          'StudyShift was reset on this device. External calendar entries were not changed.',
+          'StudyShift data and settings were reset. Home-screen widgets remain in place with default settings. Android permissions, external calendar entries and saved backup files were kept.',
         );
       }
     } on Object catch (_) {
+      final remindersRestored =
+          scheduleSnapshotLoaded &&
+          !scheduleDataCleared &&
+          await _resyncReminders(existingSchedule);
       if (mounted) {
-        _showMessage(
-          'The reset could not be completed. Your local data was not cleared.',
-          isError: true,
-        );
+        final message = switch ((
+          scheduleSnapshotLoaded,
+          nativeSettingsCleared,
+          reminderCleanupStarted,
+          scheduleDataCleared,
+          remindersRestored,
+        )) {
+          (false, _, _, _, _) =>
+            'StudyShift could not read your saved schedule. Nothing was reset.',
+          (true, false, _, false, true) => 'Android settings could not be cleared. Your schedule was kept and its reminders were re-synced.',
+          (true, false, _, false, false) => 'Android settings could not be cleared. Your schedule was kept, but reminder status could not be restored.',
+          (true, true, true, false, true) => 'Reminder cleanup failed before schedule deletion. Your schedule was kept and its reminders were re-synced.',
+          (true, true, true, false, false) => 'Reminder cleanup failed before schedule deletion. Your schedule was kept, but reminder status could not be restored.',
+          (true, true, false, false, true) => 'StudyShift could not clear saved schedule data. Your schedule remains and its reminders were re-synced; Android settings were reset.',
+          (true, true, false, false, false) => 'StudyShift could not clear saved schedule data. Your schedule remains, but reminder status could not be restored; Android settings were reset.',
+          _ => 'StudyShift could not complete the reset.',
+        };
+        _showMessage(message, isError: true);
       }
     } finally {
       if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<bool> _resyncReminders(List<ScheduleItem> schedule) async {
+    try {
+      await ref.read(localReminderServiceProvider).reconcile(schedule);
+      return true;
+    } on Object {
+      return false;
     }
   }
 
@@ -267,8 +417,9 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
     int termCount,
     int supervisorCount,
     int overtimeCount,
+    int correctionCount,
     int coworkerCount,
-    int preferenceCount,
+    int workSessionCount,
     DateTime createdAt,
   ) => showDialog<_RestoreChoice>(
     context: context,
@@ -278,7 +429,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
       return AlertDialog(
         title: const Text('Review this backup'),
         content: Text(
-          'Created $date · $count ${count == 1 ? 'event' : 'events'} · $termCount ${termCount == 1 ? 'academic term' : 'academic terms'} · $legendCount ${legendCount == 1 ? 'roster code' : 'roster codes'} · $supervisorCount ${supervisorCount == 1 ? 'supervisor' : 'supervisors'} · $overtimeCount ${overtimeCount == 1 ? 'overtime entry' : 'overtime entries'} · $coworkerCount ${coworkerCount == 1 ? 'shift coworker list' : 'shift coworker lists'} · $preferenceCount ${preferenceCount == 1 ? 'app setting' : 'app settings'}. Nothing changes until you choose.\n\nMerge adds new IDs, adds missing settings, and keeps anything already saved. Replace deletes the saved schedule, reference data, overtime and settings on this device, then installs the backup. This cannot be undone in the app.',
+          'Created $date · $count ${count == 1 ? 'event' : 'events'} · $termCount ${termCount == 1 ? 'academic term' : 'academic terms'} · $legendCount ${legendCount == 1 ? 'roster code' : 'roster codes'} · $supervisorCount ${supervisorCount == 1 ? 'supervisor' : 'supervisors'} · $overtimeCount ${overtimeCount == 1 ? 'overtime entry' : 'overtime entries'} · $correctionCount ${correctionCount == 1 ? 'finish-time correction' : 'finish-time corrections'} · $coworkerCount ${coworkerCount == 1 ? 'shift coworker list' : 'shift coworker lists'} · $workSessionCount ${workSessionCount == 1 ? 'tracked shift time' : 'tracked shift times'}.\n\nOnly schedules and their linked details are restored. Your current app settings and widget setup stay as they are. Nothing changes until you choose.',
         ),
         actions: [
           TextButton(
@@ -287,7 +438,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, _RestoreChoice.merge),
-            child: const Text('Merge new events'),
+            child: const Text('Merge schedules'),
           ),
           TextButton(
             style: TextButton.styleFrom(
@@ -316,15 +467,11 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
     return 'The backup could not be completed. Your saved schedule is unchanged.';
   }
 
-  String _restoreSummary(
-    ScheduleRestoreResult result,
-    _RestoreChoice choice,
-    int preferenceCount,
-  ) {
+  String _restoreSummary(ScheduleRestoreResult result, _RestoreChoice choice) {
     if (choice == _RestoreChoice.replace) {
-      return 'Schedule replaced: ${result.inserted} ${result.inserted == 1 ? 'event' : 'events'} and $preferenceCount ${preferenceCount == 1 ? 'setting' : 'settings'} restored.';
+      return 'Schedules replaced: ${result.inserted} ${result.inserted == 1 ? 'event' : 'events'}. Your app settings were kept.';
     }
-    return 'Backup merged: ${result.inserted} added; ${result.skipped} already saved and kept unchanged. App settings in backup: $preferenceCount.';
+    return 'Schedules restored: ${result.inserted} added; ${result.skipped} already saved and kept. Your app settings were kept.';
   }
 
   @override
@@ -336,14 +483,9 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [
           Text(
-            'Keep a safe copy',
+            'Back up or restore your schedule.',
             style: Theme.of(context).textTheme.headlineSmall
                 ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Backups stay under your control. Choose where the file is saved or opened with the Android document picker.',
-            style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 18),
           Card(
@@ -361,8 +503,10 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Your event details are encrypted with a passphrase before the file picker opens. The passphrase is never stored.',
+                    'Includes schedules, tracked shift times, training, overtime, roster codes, and course terms. App settings are not included.',
                   ),
+                  const SizedBox(height: 16),
+                  _backupHistory(),
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: _working ? null : _createBackup,
@@ -383,13 +527,13 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
                   const Icon(Icons.restore_rounded, size: 26),
                   const SizedBox(height: 12),
                   Text(
-                    'Restore a schedule',
+                    'Restore a backup',
                     style: Theme.of(context).textTheme.titleMedium
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'The backup is checked and unlocked before any saved event changes. Review it, then merge new events or replace the schedule.',
+                    'Restore schedules and their linked details. Your fresh app settings stay as you chose them.',
                   ),
                   const SizedBox(height: 16),
                   OutlinedButton.icon(
@@ -418,7 +562,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Reset StudyShift on this device. This removes your saved schedule, codes, supervisor contacts, terms, import history and preferences.',
+                    'Clear all saved schedules and app settings on this device.',
                   ),
                   const SizedBox(height: 14),
                   OutlinedButton.icon(

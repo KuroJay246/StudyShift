@@ -1,6 +1,7 @@
 package app.shiftstudy.mobile
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
@@ -14,25 +15,32 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
-import org.json.JSONObject
 
 /** StudyShift-owned configuration UI; the launcher still owns placement/resizing. */
 class ScheduleWidgetConfigureActivity : Activity() {
     private var widgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var providerKey = "schedule"
     private var selectedType = TYPE_NEXT_EVENT
     private var fixedType: Int? = null
+    private var hasSavedScheduleConfiguration = false
     private var selectedContent = CONTENT_ALL
     private var fixedContent: Int? = null
     private var selectedAppearance = APPEARANCE_SYSTEM
+    private var selectedBackground = WidgetBackgroundPreset.THEME
+    private var selectedBackgroundOpacity = DEFAULT_WIDGET_BACKGROUND_OPACITY
     private lateinit var palette: Palette
-    private lateinit var previewHeading: TextView
-    private lateinit var previewDetail: TextView
+    private lateinit var previewContent: FrameLayout
     private lateinit var previewCard: LinearLayout
     private lateinit var styleChoices: List<View>
     private lateinit var contentChoices: List<View>
     private lateinit var appearanceChoices: List<View>
+    private lateinit var backgroundChoices: List<View>
+    private lateinit var opacityLabel: TextView
+    private lateinit var opacitySlider: SeekBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,9 +62,13 @@ class ScheduleWidgetConfigureActivity : Activity() {
             finish()
             return
         }
+        providerKey = WidgetConfigurationProfileStore.providerKey(
+            providerInfo.provider.className,
+        ) ?: "schedule"
 
         val prefs = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         val hasSavedType = prefs.contains(typeKey(widgetId))
+        hasSavedScheduleConfiguration = providerKey == "schedule" && hasSavedType
         fixedType = ScheduleWidgetProvider.fixedConfigurationType(
             providerInfo.provider.className,
             hasSavedType,
@@ -64,10 +76,15 @@ class ScheduleWidgetConfigureActivity : Activity() {
         fixedContent = ScheduleWidgetProvider.fixedContent(providerInfo.provider.className)
         selectedType = fixedType ?: prefs.getInt(
             typeKey(widgetId), ScheduleWidgetProvider.defaultType(providerInfo.provider.className),
-        ).coerceIn(TYPE_NEXT_EVENT..TYPE_WEEK)
+        ).coerceIn(TYPE_NEXT_EVENT..TYPE_LAST)
         selectedContent = fixedContent ?: prefs.getInt(contentKey(widgetId), CONTENT_ALL)
             .coerceIn(CONTENT_ALL..CONTENT_DEADLINES)
         selectedAppearance = prefs.getInt(appearanceKey(widgetId), APPEARANCE_SYSTEM).coerceIn(APPEARANCE_SYSTEM..APPEARANCE_TRANSPARENT)
+        selectedBackground = prefs.getInt(backgroundKey(widgetId), WidgetBackgroundPreset.THEME)
+            .coerceIn(WidgetBackgroundPreset.THEME..WidgetBackgroundPreset.LAST)
+        selectedBackgroundOpacity = clampWidgetBackgroundOpacity(
+            prefs.getInt(backgroundOpacityKey(widgetId), DEFAULT_WIDGET_BACKGROUND_OPACITY),
+        )
         palette = loadPalette()
         window.statusBarColor = palette.surface
         window.navigationBarColor = palette.surface
@@ -106,35 +123,55 @@ class ScheduleWidgetConfigureActivity : Activity() {
             setPadding(dp(22), dp(20), dp(22), dp(20))
         }
         content.addView(buildHeader())
-        content.addView(sectionTitle("Widget layout"), topMargin(dp(24)))
-        styleChoices = buildStyleChoices().also { choices -> choices.forEach(content::addView) }
-        fixedType?.let { type ->
+        val savedProfiles = WidgetConfigurationProfileStore.profilesForProvider(
+            WidgetConfigurationProfileStore.load(this),
+            providerKey,
+        )
+        if (savedProfiles.isNotEmpty()) {
+            content.addView(sectionTitle("Saved setups"), topMargin(dp(18)))
+            content.addView(
+                action("Use a saved setup", primary = false).apply {
+                    setOnClickListener { chooseSavedSetup(savedProfiles) }
+                },
+                topMargin(dp(8)),
+            )
+        }
+        if (fixedType == null) {
+            content.addView(sectionTitle("Widget layout"), topMargin(dp(24)))
+            styleChoices = buildStyleChoices(
+                widgetLayoutChoices(providerKey, selectedType),
+            ).also { choices -> choices.forEach(content::addView) }
+        } else {
+            styleChoices = emptyList()
+            content.addView(sectionTitle("Widget"), topMargin(dp(24)))
+            val type = fixedType!!
             val title = widgetConfigurationTypeLabel(
                 type,
                 selectedContent,
                 resources.getStringArray(R.array.schedule_widget_type_options)[type],
             )
-            val layoutMessage = if (fixedContent != null) {
-                widgetFixedFamilyLayoutMessage(selectedContent)
-            } else {
-                "$title is set for this launcher widget. Resize it on your Home screen."
-            }
             content.addView(
-                label(layoutMessage, 13f, palette.secondary),
-                topMargin(dp(6)),
+                label(title, 16f, palette.text, Typeface.BOLD),
+                topMargin(dp(2)),
+            )
+            content.addView(
+                label(widgetFixedFamilyLayoutMessage(selectedContent, selectedType), 13f, palette.secondary),
+                topMargin(dp(4)),
             )
         }
         contentChoices = buildChipChoices(resources.getStringArray(R.array.schedule_widget_content_options)) { selectedContent = it }
         if (fixedContent == null) {
-            content.addView(sectionTitle("Show"), topMargin(dp(18)))
+            content.addView(
+                sectionTitle(getString(R.string.schedule_widget_content_label)),
+                topMargin(dp(18)),
+            )
             content.addView(chipRow(contentChoices), topMargin(dp(10)))
         } else {
             contentChoices.forEach { it.visibility = View.GONE }
             val contentId = fixedContent!!
             content.addView(
                 label(
-                    if (contentId == CONTENT_CLASSES) "This widget always shows the next class."
-                    else "This widget always shows the next deadline.",
+                    widgetFixedFamilyContentMessage(contentId),
                     13f,
                     palette.secondary,
                 ),
@@ -144,6 +181,36 @@ class ScheduleWidgetConfigureActivity : Activity() {
         content.addView(sectionTitle("Appearance"), topMargin(dp(20)))
         appearanceChoices = buildChipChoices(resources.getStringArray(R.array.schedule_widget_appearance_options)) { selectedAppearance = it }
         content.addView(chipRow(appearanceChoices), topMargin(dp(10)))
+        content.addView(sectionTitle("Background color"), topMargin(dp(20)))
+        backgroundChoices = buildChipChoices(resources.getStringArray(R.array.schedule_widget_background_options)) {
+            selectedBackground = it
+        }
+        content.addView(chipRow(backgroundChoices), topMargin(dp(10)))
+        content.addView(
+            label("Choose a preset for solid styles. Glass and Transparent keep their own finish.", 12f, palette.secondary),
+            topMargin(dp(6)),
+        )
+        opacityLabel = label("Background opacity · $selectedBackgroundOpacity%", 14f, palette.text, Typeface.BOLD)
+        content.addView(opacityLabel, topMargin(dp(16)))
+        opacitySlider = SeekBar(this).apply {
+            max = WIDGET_BACKGROUND_MAX_OPACITY - WIDGET_BACKGROUND_MIN_OPACITY
+            progress = selectedBackgroundOpacity - WIDGET_BACKGROUND_MIN_OPACITY
+            contentDescription = "Background opacity"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    selectedBackgroundOpacity = clampWidgetBackgroundOpacity(
+                        progress + WIDGET_BACKGROUND_MIN_OPACITY,
+                    )
+                    opacityLabel.text = "Background opacity · $selectedBackgroundOpacity%"
+                    opacitySlider.contentDescription = "Background opacity, $selectedBackgroundOpacity percent"
+                    updatePreview()
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        content.addView(opacitySlider, topMargin(dp(2)))
         content.addView(
             label("Each widget keeps its own choices. You can resize it on your home screen at any time.", 13f, palette.secondary),
             topMargin(dp(16)),
@@ -174,28 +241,68 @@ class ScheduleWidgetConfigureActivity : Activity() {
 
         previewCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = roundedGradient(palette.featuredStart, palette.featuredEnd, dp(20))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = rounded(palette.surfaceAlt, dp(20), palette.border)
         }
-        previewCard.addView(label("LIVE PREVIEW", 11f, Color.WHITE, Typeface.BOLD))
-        previewHeading = label("", 19f, Color.WHITE, Typeface.BOLD)
-        previewDetail = label("", 14f, 0xFFE8EEFF.toInt())
-        previewCard.addView(previewHeading, topMargin(dp(8)))
-        previewCard.addView(previewDetail, topMargin(dp(3)))
+        previewCard.addView(
+            label("LIVE PREVIEW", 11f, palette.secondary, Typeface.BOLD),
+        )
+        previewContent = FrameLayout(this).apply {
+            contentDescription = "Preview of the selected home-screen widget"
+        }
+        previewCard.addView(
+            previewContent,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(widgetConfigurationPreviewHeightDp(selectedType)))
+                .apply { topMargin = dp(10) },
+        )
         header.addView(previewCard, topMargin(dp(18)))
         return header
     }
 
-    private fun buildStyleChoices(): List<View> {
-        val labels = resources.getStringArray(R.array.schedule_widget_type_options).mapIndexed { index, fallback ->
-            widgetConfigurationTypeLabel(index, selectedContent, fallback)
+    private fun chooseSavedSetup(profiles: List<WidgetConfigurationProfile>) {
+        var selected = -1
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Choose a saved setup")
+            .setSingleChoiceItems(profiles.map { it.label() }.toTypedArray(), -1) { _, index ->
+                selected = index
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply setup", null)
+            .create()
+        dialog.setOnShowListener {
+            val apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            apply.isEnabled = false
+            dialog.listView.setOnItemClickListener { _, _, index, _ ->
+                selected = index
+                apply.isEnabled = true
+            }
+            apply.setOnClickListener {
+                profiles.getOrNull(selected)?.let { profile ->
+                    val settings = WidgetConfigurationProfileStore.applyToNewWidget(
+                        profile,
+                        fixedType,
+                        fixedContent,
+                    )
+                    selectedType = settings.type
+                    selectedContent = settings.content
+                    selectedAppearance = settings.appearance
+                    selectedBackground = settings.background
+                    selectedBackgroundOpacity = settings.opacity
+                    updateSelectionStyles()
+                    updatePreview()
+                }
+                dialog.dismiss()
+            }
         }
-        val explanations = arrayOf(
-            "One clear look at the next event",
-            "A quick summary of today's schedule",
-            "A compact glance across the week",
-        )
-        return labels.mapIndexed { index, value ->
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+    }
+
+    private fun buildStyleChoices(types: List<Int>): List<View> {
+        val labels = resources.getStringArray(R.array.schedule_widget_type_options)
+        return types.map { type ->
+            val value = widgetConfigurationTypeLabel(type, selectedContent, labels[type])
+            val explanation = widgetConfigurationTypeExplanation(type)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -204,20 +311,20 @@ class ScheduleWidgetConfigureActivity : Activity() {
                 isFocusable = true
                 minimumHeight = dp(60)
                 setOnClickListener {
-                    selectedType = index
+                    selectedType = type
                     updateSelectionStyles()
                     updatePreview()
                 }
             }
             val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             texts.addView(label(value, 15f, palette.text, Typeface.BOLD))
-            texts.addView(label(explanations[index], 12f, palette.secondary), topMargin(dp(2)))
+            texts.addView(label(explanation, 12f, palette.secondary), topMargin(dp(2)))
             row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(selectionMark(index == selectedType))
-            row.tag = "style:$index"
-            row.contentDescription = "$value. ${explanations[index]}"
+            row.addView(selectionMark(type == selectedType))
+            row.tag = "style:$type"
+            row.contentDescription = "$value. $explanation"
             row.setOnClickListener {
-                selectedType = index
+                selectedType = type
                 updateSelectionStyles()
                 updatePreview()
             }
@@ -290,8 +397,11 @@ class ScheduleWidgetConfigureActivity : Activity() {
                     .putInt(typeKey(widgetId), selectedType)
                     .putInt(contentKey(widgetId), selectedContent)
                     .putInt(appearanceKey(widgetId), selectedAppearance)
+                    .putInt(backgroundKey(widgetId), selectedBackground)
+                    .putInt(backgroundOpacityKey(widgetId), selectedBackgroundOpacity)
                     .apply()
                 ScheduleWidgetProvider.updateOne(this@ScheduleWidgetConfigureActivity, widgetId)
+                ScheduleWidgetRefreshScheduler.reschedule(this@ScheduleWidgetConfigureActivity)
                 setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
                 finish()
             }
@@ -317,8 +427,9 @@ class ScheduleWidgetConfigureActivity : Activity() {
     }
 
     private fun updateSelectionStyles() {
-        styleChoices.forEachIndexed { index, view ->
-            val selected = index == selectedType
+        styleChoices.forEach { view ->
+            val type = view.tag.toString().substringAfter(':').toInt()
+            val selected = type == selectedType
             view.visibility = if (fixedType != null && !selected) View.GONE else View.VISIBLE
             view.isSelected = selected
             view.background = rounded(
@@ -326,8 +437,10 @@ class ScheduleWidgetConfigureActivity : Activity() {
                 dp(16),
                 if (selected) palette.accent else palette.border,
             )
-            val fallback = resources.getStringArray(R.array.schedule_widget_type_options)[index]
-            val label = widgetConfigurationTypeLabel(index, selectedContent, fallback)
+            val fallback = resources.getStringArray(R.array.schedule_widget_type_options)[type]
+            val label = widgetConfigurationTypeLabel(type, selectedContent, fallback)
+            val texts = (view as? ViewGroup)?.getChildAt(0) as? ViewGroup
+            (texts?.getChildAt(0) as? TextView)?.text = label
             view.contentDescription = "$label" +
                 if (selected) ", selected" else ""
             // The row is reusable, so keep its visible and accessible selection
@@ -340,6 +453,17 @@ class ScheduleWidgetConfigureActivity : Activity() {
             if (fixedContent != null) view.visibility = View.GONE
         }
         appearanceChoices.forEachIndexed { index, view -> styleChip(view as TextView, index == selectedAppearance) }
+        backgroundChoices.forEachIndexed { index, view ->
+            val chip = view as TextView
+            val selected = index == selectedBackground
+            styleChip(chip, selected)
+            val state = widgetBackgroundChoiceState(chip.text.toString(), selectedAppearance, selected)
+            chip.isEnabled = state.enabled
+            chip.alpha = state.alpha
+            chip.contentDescription = state.contentDescription
+        }
+        opacitySlider.isEnabled = selectedAppearance != APPEARANCE_TRANSPARENT
+        opacityLabel.alpha = if (opacitySlider.isEnabled) 1f else .55f
     }
 
     private fun styleChip(view: TextView, selected: Boolean) {
@@ -354,72 +478,69 @@ class ScheduleWidgetConfigureActivity : Activity() {
     }
 
     private fun updatePreview() {
-        val snapshot = getSharedPreferences("shift_study_widget", MODE_PRIVATE)
-            .getString("schedule_snapshot_v1", null)
-            ?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val events = when (selectedType) {
-            TYPE_TODAY -> snapshot?.optJSONArray("today")
-            else -> snapshot?.optJSONArray("upcoming")
-        }
-        val fromProjection = if (selectedType == TYPE_NEXT_EVENT) {
-            if (selectedContent == CONTENT_ALL) snapshot?.optJSONObject("next")
-            else snapshot?.optJSONObject("nextByFilter")?.optJSONObject(nextProjectionKey(selectedContent))
-        } else null
-        val event = fromProjection ?: events?.let { items ->
-                (0 until items.length()).asSequence()
-                    .mapNotNull(items::optJSONObject)
-                    .firstOrNull { candidate ->
-                        !candidate.optBoolean("isDayOff") &&
-                            matchesWidgetContentFilter(selectedContent, candidate.optString("kind"))
-                    }
-            }
-        val title = event?.optString("title")?.takeIf { it.isNotBlank() }
-        val heading = when (selectedType) {
-            TYPE_TODAY -> todayWidgetEventCountLabel(snapshot?.optJSONArray("today")?.length() ?: 0)
-            TYPE_WEEK -> "This week · Monday to Sunday"
-            else -> "Next event"
-        }
-        val appearance = when (selectedAppearance) {
-            APPEARANCE_LIGHT -> false
-            APPEARANCE_DARK -> true
-            else -> palette.dark
-        }
-        val useGlass = selectedAppearance == APPEARANCE_GLASS
-        previewCard.background = when {
-            useGlass -> roundedGradient(palette.featuredStart, palette.featuredEnd, dp(20))
-            selectedAppearance == APPEARANCE_TRANSPARENT ->
-                rounded(Color.TRANSPARENT, dp(20), palette.border)
-            else -> rounded(
-                if (appearance) 0xFF151A24.toInt() else Color.WHITE,
-                dp(20),
-                if (appearance) 0xFF334155.toInt() else palette.border,
+        val manager = AppWidgetManager.getInstance(this)
+        val widgetInfo = manager.getAppWidgetInfo(widgetId) ?: return
+        val options = manager.getAppWidgetOptions(widgetId)
+        val maxPreviewWidthDp =
+            resources.displayMetrics.widthPixels / resources.displayMetrics.density - 68f
+        val bounds = if (providerKey == "schedule") {
+            scheduleWidgetConfigurationPreviewBounds(
+                hasSavedConfiguration = hasSavedScheduleConfiguration,
+                recommendedBounds = widgetConfigurationPreviewBounds(
+                    selectedType,
+                    maxPreviewWidthDp,
+                ),
+                actualWidthDp = options.getInt(
+                    AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
+                    0,
+                ).toFloat(),
+                actualHeightDp = options.getInt(
+                    AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,
+                    0,
+                ).toFloat(),
+                maxPreviewWidthDp = maxPreviewWidthDp,
+            )
+        } else {
+            val allocated = scheduleWidgetPreviewBounds(
+                actualWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).toFloat(),
+                actualHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0).toFloat(),
+                fallbackWidthDp = widgetInfo.minWidth.toFloat(),
+                fallbackHeightDp = widgetInfo.minHeight.toFloat(),
+            )
+            val scale = minOf(1f, maxPreviewWidthDp / allocated.widthDp)
+            ScheduleWidgetPreviewBounds(
+                widthDp = allocated.widthDp * scale,
+                heightDp = allocated.heightDp * scale,
             )
         }
-        val foreground = if (useGlass || appearance) Color.WHITE else palette.text
-        previewHeading.setTextColor(foreground)
-        previewDetail.setTextColor(
-            when {
-                useGlass -> 0xFFE8EEFF.toInt()
-                appearance -> 0xFFB8C6DE.toInt()
-                else -> palette.secondary
-            },
+        previewContent.layoutParams = previewContent.layoutParams.apply {
+            height = dp(bounds.heightDp.toInt().coerceAtLeast(1))
+        }
+        val draft = WidgetConfigurationPreview(
+            type = selectedType,
+            content = selectedContent,
+            appearance = selectedAppearance,
+            background = selectedBackground,
+            opacity = selectedBackgroundOpacity,
         )
-        previewHeading.text = when {
-            title != null -> title
-            selectedContent == CONTENT_WORK -> "No upcoming work shifts"
-            selectedContent == CONTENT_STUDY -> "No upcoming classes or deadlines"
-            selectedContent == CONTENT_CLASSES -> "No upcoming classes"
-            selectedContent == CONTENT_DEADLINES -> "No upcoming deadlines"
-            else -> "Nothing scheduled yet"
-        }
-        previewDetail.text = when {
-            selectedType == TYPE_TODAY -> todayWidgetEventCountLabel(snapshot?.optJSONArray("today")?.length() ?: 0)
-            selectedType == TYPE_WEEK -> "This week · Monday to Sunday"
-            selectedContent == CONTENT_CLASSES || selectedContent == CONTENT_DEADLINES ->
-                widgetFixedFamilyPreviewDetail(selectedContent, hasEvent = title != null)
-            title != null -> "Your next schedule event"
-            else -> heading
-        }
+        val renderedPreview = ScheduleWidgetViews.renderConfigurationPreview(
+            this,
+            widgetId,
+            bounds.widthDp,
+            bounds.heightDp,
+            draft,
+        ).apply(this, previewContent)
+        previewContent.removeAllViews()
+        previewContent.addView(
+            renderedPreview,
+            FrameLayout.LayoutParams(
+                dp(bounds.widthDp.toInt().coerceAtLeast(1)),
+                dp(bounds.heightDp.toInt().coerceAtLeast(1)),
+                Gravity.CENTER,
+            ),
+        )
+        previewContent.contentDescription = "${widgetInfo.loadLabel(packageManager)} preview"
+        previewContent.requestLayout()
     }
 
     private fun sectionTitle(text: String) = label(text, 17f, palette.text, Typeface.BOLD)
@@ -552,13 +673,25 @@ class ScheduleWidgetConfigureActivity : Activity() {
         const val APPEARANCE_DARK = 2
         const val APPEARANCE_GLASS = 3
         const val APPEARANCE_TRANSPARENT = 4
+        const val DEFAULT_WIDGET_BACKGROUND_OPACITY = 100
         const val TYPE_NEXT_EVENT = 0
         const val TYPE_TODAY = 1
         const val TYPE_WEEK = 2
-        const val TYPE_LAST = TYPE_WEEK
+        const val TYPE_MONTH = 3
+        const val TYPE_WORK_SUMMARY = 4
+        // Appended so saved configuration values for existing widgets remain stable.
+        const val TYPE_EXPANDED_TODAY = 5
+        const val TYPE_LAST = TYPE_EXPANDED_TODAY
 
         fun typeKey(widgetId: Int) = "type_$widgetId"
         fun contentKey(widgetId: Int) = "content_$widgetId"
         fun appearanceKey(widgetId: Int) = "appearance_$widgetId"
+        fun backgroundKey(widgetId: Int) = "background_$widgetId"
+        fun backgroundOpacityKey(widgetId: Int) = "background_opacity_$widgetId"
     }
+}
+
+private fun colorWithOpacity(color: Int, opacityPercent: Int): Int {
+    val alpha = ((color ushr 24 and 0xFF) * opacityPercent.coerceIn(0, 100) / 100)
+    return (color and 0x00FFFFFF) or (alpha shl 24)
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/preferences_repository.dart';
 import 'design/studyshift_spacing.dart';
@@ -212,6 +213,22 @@ class AppTheme {
   static Color _onCategory(Color color, {required bool dark}) =>
       Color.lerp(color, dark ? Colors.white : Colors.black, dark ? .52 : .34)!;
 
+  static SystemUiOverlayStyle systemOverlayStyle(ColorScheme scheme) {
+    final iconBrightness = scheme.brightness == Brightness.light
+        ? Brightness.dark
+        : Brightness.light;
+    return SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarBrightness: scheme.brightness,
+      statusBarIconBrightness: iconBrightness,
+      systemNavigationBarColor: scheme.surface,
+      systemNavigationBarDividerColor: scheme.surface,
+      systemNavigationBarIconBrightness: iconBrightness,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarContrastEnforced: false,
+    );
+  }
+
   static ThemeData light({
     AccentTheme accentTheme = AccentTheme.studyShiftBlue,
     AppPreferences? preferences,
@@ -352,6 +369,7 @@ class AppTheme {
         foregroundColor: scheme.onSurface,
         scrolledUnderElevation: 0,
         centerTitle: false,
+        systemOverlayStyle: systemOverlayStyle(scheme),
         titleTextStyle: base.textTheme.headlineMedium?.copyWith(
           fontWeight: FontWeight.w700,
           color: scheme.onSurface,

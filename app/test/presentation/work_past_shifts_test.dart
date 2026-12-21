@@ -82,12 +82,55 @@ void main() {
       isFalse,
     );
 
-    await tester.ensureVisible(find.text('Show all past shifts'));
-    await tester.tap(find.text('Show all past shifts'));
+    await tester.ensureVisible(find.text('Show all past'));
+    await tester.tap(find.text('Show all past'));
     await tester.pumpAndSettle();
 
     expect(find.text('Older roster shift'), findsOneWidget);
-    expect(find.text('Show recent shifts'), findsOneWidget);
+    expect(find.text('Show recent'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hides the upcoming heading when only past shifts exist', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await ScheduleRepository(database).save(
+      ScheduleItem(
+        id: 'past-only',
+        kind: ScheduleKind.work,
+        title: 'Past roster shift',
+        startDate: CivilDate(2026, 11, 20),
+        intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 1020)],
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WorkPage(clock: () => DateTime(2026, 11, 23, 9)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Upcoming shifts'), findsNothing);
+    expect(find.text('Past shifts'), findsOneWidget);
+    expect(find.text('Past roster shift'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

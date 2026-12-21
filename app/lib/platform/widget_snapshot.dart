@@ -3,6 +3,82 @@ import 'dart:convert';
 import '../application/schedule_queries.dart';
 import '../domain/schedule.dart';
 import '../domain/schedule_engine.dart';
+import '../domain/work_details_text.dart';
+import '../domain/work_overtime.dart';
+import '../domain/work_session.dart';
+import '../domain/work_session_projection.dart';
+
+class WidgetMonthDay {
+  const WidgetMonthDay({
+    required this.date,
+    required this.eventCounts,
+    required this.isToday,
+  });
+
+  final CivilDate date;
+  final Map<String, int> eventCounts;
+  final bool isToday;
+
+  int countForFilter(String filter) => switch (filter) {
+    'work' => eventCounts['work'] ?? 0,
+    'study' =>
+      (eventCounts['classSession'] ?? 0) + (eventCounts['deadline'] ?? 0),
+    'class' => eventCounts['classSession'] ?? 0,
+    'deadline' => eventCounts['deadline'] ?? 0,
+    _ => eventCounts.values.fold(0, (total, count) => total + count),
+  };
+
+  Map<String, Object?> toJsonMap() => {
+    'date': date.toString(),
+    'eventCounts': eventCounts,
+    'eventCount': eventCounts.values.fold<int>(0, (sum, value) => sum + value),
+    'isToday': isToday,
+  };
+}
+
+/// Week-scoped work totals for the widget, computed with the same daily
+/// [WorkHoursSummary] rules used by Work. Actual session time is projected
+/// separately from rostered and credited hours. Unconfirmed past work and
+/// training are deliberately excluded from the accounting totals.
+class WidgetWorkSummary {
+  const WidgetWorkSummary({
+    this.regularMinutes = 0,
+    this.recordedMinutes = 0,
+    this.actualAdditionalMinutes = 0,
+    this.creditedAdditionalMinutes = 0,
+    this.standardRateTopUpMinutes = 0,
+    this.premiumEligibleMinutes = 0,
+    this.workedShiftCount = 0,
+    this.creditedTotalMinutes = 0,
+    this.actualTrackedMinutes = 0,
+    this.unscheduledActualMinutes = 0,
+  });
+
+  final int regularMinutes;
+  final int recordedMinutes;
+  final int actualAdditionalMinutes;
+  final int creditedAdditionalMinutes;
+  final int standardRateTopUpMinutes;
+  final int premiumEligibleMinutes;
+  final int workedShiftCount;
+  final int creditedTotalMinutes;
+  final int actualTrackedMinutes;
+  final int unscheduledActualMinutes;
+
+  Map<String, Object> toJsonMap() => {
+    'period': 'This week',
+    'regularMinutes': regularMinutes,
+    'recordedMinutes': recordedMinutes,
+    'actualAdditionalMinutes': actualAdditionalMinutes,
+    'creditedAdditionalMinutes': creditedAdditionalMinutes,
+    'standardRateTopUpMinutes': standardRateTopUpMinutes,
+    'premiumEligibleMinutes': premiumEligibleMinutes,
+    'workedShiftCount': workedShiftCount,
+    'creditedTotalMinutes': creditedTotalMinutes,
+    'actualTrackedMinutes': actualTrackedMinutes,
+    'unscheduledActualMinutes': unscheduledActualMinutes,
+  };
+}
 
 /// Versioned, privacy-local projection shared with native Android widgets.
 /// The widget never opens the app's SQLite database directly.
@@ -15,7 +91,12 @@ class WidgetSnapshot {
     required this.nextByFilter,
     required this.nextAllDayByFilter,
     required this.upcoming,
+    required this.week,
     required this.throughDate,
+    required this.monthDays,
+    required this.workSummary,
+    this.completedOccurrenceKeys = const <String>{},
+    this.workSessions = const <WorkSession>[],
   });
 
   final DateTime generatedAt;
@@ -32,41 +113,73 @@ class WidgetSnapshot {
     ({EventOccurrence occurrence, OccurrenceTimeResolution resolution})
   >
   upcoming;
+  final List<
+    ({EventOccurrence occurrence, OccurrenceTimeResolution resolution})
+  >
+  week;
   final CivilDate throughDate;
+  final List<WidgetMonthDay?> monthDays;
+  final WidgetWorkSummary workSummary;
+  final Set<String> completedOccurrenceKeys;
+  final List<WorkSession> workSessions;
 
   factory WidgetSnapshot.forSchedule({
     required Iterable<ScheduleItem> items,
     required ScheduleQueries queries,
     required DateTime now,
+    List<WorkOvertimeAdjustment> overtimeAdjustments = const [],
+    List<WorkSession> workSessions = const [],
+    String? Function(ScheduleItem item)? overtimeEmployerForItem,
+    int? Function(ScheduleItem item)? overtimeThresholdForItem,
   }) {
     final stableItems = List<ScheduleItem>.unmodifiable(items);
+    final completedOccurrenceKeys = <String>{
+      for (final session in workSessions)
+        if (session.isCompleted && session.scheduleItemId != null)
+          '${session.scheduleItemId}|${session.occurrenceDate}',
+      for (final adjustment in overtimeAdjustments)
+        if (adjustment.isCompleted)
+          '${adjustment.shiftItemId}|${adjustment.occurrenceDate}',
+    };
+    bool isCompletedOccurrence(EventOccurrence occurrence) =>
+        occurrence.item.isCompleted ||
+        completedOccurrenceKeys.contains(
+          '${occurrence.item.id}|${occurrence.date}',
+        );
+    UpcomingScheduleEntry? nextUpcoming(Iterable<ScheduleItem> source) =>
+        queries.nextUpcoming(
+          source,
+          now,
+          includeOccurrence: (occurrence) => !isCompletedOccurrence(occurrence),
+        );
     final today = CivilDate.fromDateTime(now);
     final through = today.addDays(30);
     final occurrences = queries.forDay(stableItems, today);
-    final allDayDeadlines = queries
-        .forRange(
-          stableItems.where(
-            (item) =>
-                item.kind == ScheduleKind.deadline && item.hasNoTime,
-          ),
-          today,
-          today.addDays(366),
-        )
-        .where((occurrence) {
-          return queries.resolveOccurrence(occurrence).intervals.isEmpty;
-        })
-        .toList(growable: false)
-      ..sort((left, right) {
-        final dateOrder = left.date.compareTo(right.date);
-        return dateOrder != 0
-            ? dateOrder
-            : left.item.title.compareTo(right.item.title);
-      });
+    final allDayDeadlines =
+        queries
+            .forRange(
+              stableItems.where(
+                (item) => item.kind == ScheduleKind.deadline && item.hasNoTime,
+              ),
+              today,
+              today.addDays(366),
+            )
+            .where((occurrence) {
+              return queries.resolveOccurrence(occurrence).intervals.isEmpty;
+            })
+            .toList(growable: false)
+          ..sort((left, right) {
+            final dateOrder = left.date.compareTo(right.date);
+            return dateOrder != 0
+                ? dateOrder
+                : left.item.title.compareTo(right.item.title);
+          });
     final nextAllDayDeadline = allDayDeadlines.isEmpty
         ? null
         : allDayDeadlines.first;
     final upcoming = queries
         .forRange(stableItems, today, through)
+        .where((occurrence) => !isCompletedOccurrence(occurrence))
         .map(
           (occurrence) => (
             occurrence: occurrence,
@@ -74,34 +187,82 @@ class WidgetSnapshot {
           ),
         )
         .toList(growable: false);
+    final weekStart = today.addDays(1 - today.weekday);
+    final weekEnd = weekStart.addDays(6);
+    final week = queries
+        .forRange(stableItems, weekStart, weekEnd)
+        .where((occurrence) => !isCompletedOccurrence(occurrence))
+        .map(
+          (occurrence) => (
+            occurrence: occurrence,
+            resolution: queries.resolveOccurrence(occurrence),
+          ),
+        )
+        .toList(growable: false);
+    final monthStart = CivilDate(today.year, today.month, 1);
+    final monthEnd = CivilDate(
+      today.year,
+      today.month,
+      DateTime(today.year, today.month + 1, 0).day,
+    );
+    final monthOccurrences = queries.forRange(
+      stableItems,
+      monthStart,
+      monthEnd,
+    );
+    final monthByDate = <CivilDate, Map<String, Set<String>>>{};
+    for (final occurrence in monthOccurrences) {
+      final byKind = monthByDate.putIfAbsent(occurrence.date, () => {});
+      byKind
+          .putIfAbsent(occurrence.item.kind.name, () => {})
+          .add(occurrence.item.id);
+    }
+    final leadingDays = monthStart.weekday - DateTime.monday;
+    final monthCells = List<WidgetMonthDay?>.generate(42, (index) {
+      final date = monthStart.addDays(index - leadingDays);
+      if (date.year != today.year || date.month != today.month) return null;
+      final counts = monthByDate[date] ?? const <String, Set<String>>{};
+      return WidgetMonthDay(
+        date: date,
+        eventCounts: {
+          for (final entry in counts.entries) entry.key: entry.value.length,
+        },
+        isToday: date == today,
+      );
+    }, growable: false);
+    final workSummary = _workSummaryForWeek(
+      items: stableItems,
+      queries: queries,
+      now: now,
+      overtimeAdjustments: overtimeAdjustments,
+      workSessions: workSessions,
+      overtimeEmployerForItem: overtimeEmployerForItem,
+      overtimeThresholdForItem: overtimeThresholdForItem,
+    );
     return WidgetSnapshot(
       generatedAt: now,
       today: occurrences,
       todayResolutions: occurrences
           .map(queries.resolveOccurrence)
           .toList(growable: false),
-      next: queries.nextUpcoming(stableItems, now),
+      next: nextUpcoming(stableItems),
       nextByFilter: {
-        'all': queries.nextUpcoming(stableItems, now),
-        'work': queries.nextUpcoming(
+        'all': nextUpcoming(stableItems),
+        'work': nextUpcoming(
           stableItems.where((item) => item.kind == ScheduleKind.work),
-          now,
         ),
-        'study': queries.nextUpcoming(
+        'study': nextUpcoming(
           stableItems.where(
             (item) =>
                 item.kind == ScheduleKind.classSession ||
                 item.kind == ScheduleKind.deadline,
           ),
-          now,
         ),
-        'class': queries.nextUpcoming(
+        'class': nextUpcoming(
           stableItems.where((item) => item.kind == ScheduleKind.classSession),
-          now,
         ),
-        'deadline': queries.nextUpcoming(
+        'deadline': nextUpcoming(
           stableItems.where((item) => item.kind == ScheduleKind.deadline),
-          now,
         ),
       },
       nextAllDayByFilter: {
@@ -113,18 +274,32 @@ class WidgetSnapshot {
               ),
       },
       upcoming: upcoming,
+      week: week,
       throughDate: through,
+      monthDays: monthCells,
+      workSummary: workSummary,
+      completedOccurrenceKeys: Set<String>.unmodifiable(
+        completedOccurrenceKeys,
+      ),
+      workSessions: List<WorkSession>.unmodifiable(workSessions),
     );
   }
 
   Map<String, Object?> toJsonMap() => {
-    'schemaVersion': 7,
+    'schemaVersion': 8,
     'generatedAtUtc': generatedAt.toUtc().toIso8601String(),
     'localDate': CivilDate.fromDateTime(generatedAt).toString(),
     'throughDate': throughDate.toString(),
     'today': [
       for (var index = 0; index < today.length; index++)
         _occurrenceMap(today[index], todayResolutions[index]),
+    ],
+    'actualWorkSessions': [
+      for (final session in workSessions.where(
+        (session) =>
+            session.occurrenceDate == CivilDate.fromDateTime(generatedAt),
+      ))
+        _workSessionMap(session),
     ],
     'next': next == null ? null : _upcomingMap(next!),
     'nextByFilter': {
@@ -141,6 +316,14 @@ class WidgetSnapshot {
       for (final entry in upcoming)
         _occurrenceMap(entry.occurrence, entry.resolution),
     ],
+    'week': [
+      for (final entry in week)
+        _occurrenceMap(entry.occurrence, entry.resolution),
+    ],
+    'month':
+        '${generatedAt.year}-${generatedAt.month.toString().padLeft(2, '0')}',
+    'monthDays': [for (final day in monthDays) day?.toJsonMap()],
+    'workSummary': workSummary.toJsonMap(),
   };
 
   String encode() => jsonEncode(toJsonMap());
@@ -152,8 +335,13 @@ class WidgetSnapshot {
     'localDate': occurrence.date.toString(),
     'id': occurrence.item.id,
     'kind': occurrence.item.kind.name,
-    'title': occurrence.item.title,
+    'title': scheduleDisplayTitle(occurrence.item),
     'timeZoneId': occurrence.item.timeZoneId,
+    'isCompleted':
+        occurrence.item.isCompleted ||
+        completedOccurrenceKeys.contains(
+          '${occurrence.item.id}|${occurrence.date}',
+        ),
     'code': occurrence.item.code,
     'location': occurrence.item.location,
     'isDayOff': occurrence.item.isDayOff,
@@ -162,6 +350,28 @@ class WidgetSnapshot {
     'timeIssues': resolution.issues
         .map((issue) => issue.kind.name)
         .toList(growable: false),
+    if (_sessionFor(occurrence) case final session?)
+      'actualWork': _workSessionMap(session),
+  };
+
+  WorkSession? _sessionFor(EventOccurrence occurrence) {
+    for (final session in workSessions) {
+      if (session.scheduleItemId == occurrence.item.id &&
+          session.occurrenceDate == occurrence.date) {
+        return session;
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?> _workSessionMap(WorkSession session) => {
+    'actualMinutes': session.workedDurationAt(generatedAt.toUtc()).inMinutes,
+    'state': session.isCompleted
+        ? 'completed'
+        : session.isPaused
+        ? 'paused'
+        : 'active',
+    'unscheduled': session.scheduleItemId == null,
   };
 
   Map<String, Object?> _upcomingMap(UpcomingScheduleEntry entry) => {
@@ -176,4 +386,150 @@ class WidgetSnapshot {
     'startEpochMillis': interval.start.millisecondsSinceEpoch,
     'endEpochMillis': interval.end.millisecondsSinceEpoch,
   };
+}
+
+WidgetWorkSummary _workSummaryForWeek({
+  required List<ScheduleItem> items,
+  required ScheduleQueries queries,
+  required DateTime now,
+  required List<WorkOvertimeAdjustment> overtimeAdjustments,
+  required List<WorkSession> workSessions,
+  required String? Function(ScheduleItem item)? overtimeEmployerForItem,
+  required int? Function(ScheduleItem item)? overtimeThresholdForItem,
+}) {
+  final today = CivilDate.fromDateTime(now);
+  final weekStart = today.addDays(1 - today.weekday);
+  final weekEnd = weekStart.addDays(6);
+  final adjustmentByOccurrence = {
+    for (final adjustment in overtimeAdjustments)
+      '${adjustment.shiftItemId}|${adjustment.occurrenceDate}': adjustment,
+  };
+  final totalsByDayAndEmployer = <String, List<int>>{};
+  final thresholdsByDayAndEmployer = <String, int?>{};
+  void addWorkMinutes({
+    required EventOccurrence occurrence,
+    required int scheduledMinutes,
+    required int additionalMinutes,
+  }) {
+    final item = occurrence.item;
+    final employer =
+        (overtimeEmployerForItem?.call(item) ?? item.employerName)
+            ?.trim()
+            .toLowerCase() ??
+        'unscoped:${item.id}';
+    final key = '${occurrence.date}|$employer';
+    final totals = totalsByDayAndEmployer.putIfAbsent(key, () => [0, 0, 0]);
+    totals[0] += scheduledMinutes;
+    totals[1] += additionalMinutes;
+    if (scheduledMinutes > 0) totals[2]++;
+    thresholdsByDayAndEmployer[key] ??= overtimeThresholdForItem?.call(item);
+  }
+
+  final occurrences = queries.forRange(
+    items.where(
+      (item) =>
+          item.kind == ScheduleKind.work &&
+          (item.workCategory == WorkCategory.shift ||
+              item.workCategory == WorkCategory.overtime),
+    ),
+    weekStart,
+    weekEnd,
+  );
+  for (final occurrence in occurrences) {
+    final item = occurrence.item;
+    final key = '${item.id}|${occurrence.date}';
+    final adjustment = adjustmentByOccurrence[key];
+    final resolution = queries.resolveOccurrence(occurrence);
+    final completed =
+        adjustment?.isCompleted == true ||
+        (item.recurrence == null && item.isCompleted);
+    final active = !completed &&
+        resolution.intervals.any(
+          (interval) =>
+              !now.isBefore(interval.start) && now.isBefore(interval.end),
+        );
+    if (!active && !completed) continue;
+
+    var actualScheduledMinutes = 0;
+    if (active) {
+      for (final interval in resolution.intervals) {
+        if (!now.isAfter(interval.start)) continue;
+        final end = now.isBefore(interval.end) ? now : interval.end;
+        if (end.isAfter(interval.start)) {
+          actualScheduledMinutes += end.difference(interval.start).inMinutes;
+        }
+      }
+    } else if (item.workCategory == WorkCategory.shift) {
+      actualScheduledMinutes = WorkHoursSummary.sumIntervalMinutes(
+        item.actualIntervals ?? item.intervals,
+      );
+    }
+
+    if (item.workCategory == WorkCategory.shift) {
+      addWorkMinutes(
+        occurrence: occurrence,
+        scheduledMinutes: actualScheduledMinutes,
+        additionalMinutes: adjustment?.minutes ?? 0,
+      );
+    } else {
+      final additionalMinutes = active
+          ? actualScheduledMinutes
+          : WorkHoursSummary.sumIntervalMinutes(
+              item.actualIntervals ?? item.intervals,
+            );
+      addWorkMinutes(
+        occurrence: occurrence,
+        scheduledMinutes: 0,
+        additionalMinutes: additionalMinutes,
+      );
+    }
+  }
+
+  var recordedMinutes = 0;
+  var regularMinutes = 0;
+  var actualAdditionalMinutes = 0;
+  var creditedAdditionalMinutes = 0;
+  var standardRateTopUpMinutes = 0;
+  var premiumEligibleMinutes = 0;
+  var workedShiftCount = 0;
+  var creditedTotalMinutes = 0;
+  for (final entry in totalsByDayAndEmployer.entries) {
+    final scheduledMinutes = entry.value[0];
+    final overtimeMinutes = entry.value[1];
+    final summary = WorkHoursSummary.fromMinutes(
+      scheduledMinutes: scheduledMinutes,
+      overtimeMinutes: overtimeMinutes,
+      standardDayMinutes: thresholdsByDayAndEmployer[entry.key],
+    );
+    recordedMinutes += summary.totalMinutes;
+    regularMinutes += summary.scheduledMinutes;
+    actualAdditionalMinutes += overtimeMinutes;
+    creditedAdditionalMinutes += summary.creditedAdditionalMinutes;
+    standardRateTopUpMinutes += summary.standardRateTopUpMinutes;
+    premiumEligibleMinutes += summary.premiumEligibleMinutes;
+    creditedTotalMinutes += summary.totalCreditedMinutes;
+    workedShiftCount += entry.value[2];
+  }
+  return WidgetWorkSummary(
+    regularMinutes: regularMinutes,
+    recordedMinutes: recordedMinutes,
+    actualAdditionalMinutes: actualAdditionalMinutes,
+    creditedAdditionalMinutes: creditedAdditionalMinutes,
+    standardRateTopUpMinutes: standardRateTopUpMinutes,
+    premiumEligibleMinutes: premiumEligibleMinutes,
+    workedShiftCount: workedShiftCount,
+    creditedTotalMinutes: creditedTotalMinutes,
+    actualTrackedMinutes: WorkSessionPeriodProjection.calculate(
+      sessions: workSessions,
+      fromDate: weekStart,
+      throughDate: weekEnd,
+      now: now,
+    ).totalActualMinutes,
+    unscheduledActualMinutes: WorkSessionPeriodProjection.calculate(
+      sessions: workSessions,
+      fromDate: weekStart,
+      throughDate: weekEnd,
+      now: now,
+    ).unscheduledActualMinutes,
+  );
 }

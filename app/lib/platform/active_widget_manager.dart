@@ -1,0 +1,130 @@
+import 'package:flutter/services.dart';
+
+class ActiveWidgetInstance {
+  const ActiveWidgetInstance({
+    required this.id,
+    required this.provider,
+    required this.type,
+    required this.content,
+    required this.appearance,
+    required this.opacity,
+  });
+
+  final int id;
+  final String provider;
+  final int type;
+  final int content;
+  final int appearance;
+  final int opacity;
+
+  String get title => switch (provider) {
+    'today' => 'Today’s schedule',
+    'today_expanded' => 'Today’s schedule · expanded',
+    'week' => 'This week',
+    'month' => 'Month calendar',
+    'work_summary' => 'Work summary',
+    'next_class' => 'Next class',
+    'deadline' => 'Upcoming deadline',
+    _ => switch (type) {
+      1 => 'Today’s schedule',
+      2 => 'This week',
+      3 => 'Month calendar',
+      4 => 'Work summary',
+      5 => 'Today’s schedule · expanded',
+      _ => 'Next event',
+    },
+  };
+
+  String get subtitle {
+    final scope = switch (content) {
+      1 => 'Work',
+      2 => 'Study schedule',
+      3 => 'Classes',
+      4 => 'Deadlines',
+      _ => 'All schedules',
+    };
+    final style = switch (appearance) {
+      1 => 'Light',
+      2 => 'Dark',
+      3 => 'Glass',
+      4 => 'Transparent',
+      _ => 'Match device',
+    };
+    if (appearance == 4) return '$scope · $style';
+    return '$scope · $style · $opacity% opacity';
+  }
+
+  static ActiveWidgetInstance? tryParse(Object? value) {
+    if (value is! Map) return null;
+    final id = value['id'];
+    final provider = value['provider'];
+    final type = value['type'];
+    final content = value['content'];
+    final appearance = value['appearance'];
+    final opacity = value['opacity'];
+    if (id is! int ||
+        id < 0 ||
+        provider is! String ||
+        type is! int ||
+        content is! int ||
+        appearance is! int ||
+        opacity is! int ||
+        !const {
+          'schedule',
+          'today',
+          'today_expanded',
+          'week',
+          'month',
+          'work_summary',
+          'next_class',
+          'deadline',
+        }.contains(provider) ||
+        type < 0 ||
+        type > 5 ||
+        content < 0 ||
+        content > 4 ||
+        appearance < 0 ||
+        appearance > 4 ||
+        opacity < 50 ||
+        opacity > 100) {
+      return null;
+    }
+    return ActiveWidgetInstance(
+      id: id,
+      provider: provider,
+      type: type,
+      content: content,
+      appearance: appearance,
+      opacity: opacity,
+    );
+  }
+}
+
+class ActiveWidgetManager {
+  const ActiveWidgetManager({MethodChannel? channel})
+    : _channel = channel ?? const MethodChannel('app.shiftstudy/widget');
+
+  final MethodChannel _channel;
+
+  Future<List<ActiveWidgetInstance>> activeInstances() async {
+    final result = await _channel.invokeListMethod<Object?>('activeInstances');
+    final widgets = <ActiveWidgetInstance>[];
+    for (final entry in result ?? const <Object?>[]) {
+      final widget = ActiveWidgetInstance.tryParse(entry);
+      if (widget == null) {
+        throw const FormatException('A home-screen widget could not be read.');
+      }
+      widgets.add(widget);
+    }
+    return widgets;
+  }
+
+  Future<void> configure(int id) async {
+    final started = await _channel.invokeMethod<bool>('configureInstance', {
+      'id': id,
+    });
+    if (started != true) {
+      throw StateError('The widget settings could not be opened.');
+    }
+  }
+}

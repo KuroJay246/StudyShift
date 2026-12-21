@@ -1,5 +1,294 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart';
+
 import '../domain/work_code_legend.dart';
 import '../domain/schedule.dart';
+
+enum RecognitionSource {
+  unknown,
+  pdfText,
+  fullPageOcr,
+  regionOcr,
+  structuredSource,
+}
+
+/// The only PDF shortcut allowed before the normal visual cross-check. A
+/// PDF made entirely of text objects cannot hide raster or vector-only cells;
+/// every page must contain one complete roster table with an unambiguous value
+/// for every date in every detected staff row. Anything less complete keeps
+/// the existing OCR path.
+bool canUseTextOnlyRosterFastPath({
+  required int pageCount,
+  required bool textOnlyPageObjects,
+  required List<OcrTextToken> tokens,
+}) {
+  if (pageCount < 1 || !textOnlyPageObjects) {
+    return false;
+  }
+  final tables = const RosterGridImportParser().detect(tokens).candidates;
+  if (tables.length != pageCount) {
+    return false;
+  }
+  final pages = tables.map((table) => table.page).toSet();
+  if (pages.length != pageCount ||
+      !pages.containsAll(List<int>.generate(pageCount, (page) => page))) {
+    return false;
+  }
+  return tables.every(
+    (table) =>
+        !table.isManualRecovery &&
+        table.columns.length >= 5 &&
+        table.rows.length >= 2 &&
+        !table.columns.any((column) => column.needsDateConfirmation) &&
+        table.rows.every(
+          (row) =>
+              !row.labelNeedsReview &&
+              row.label.trim().isNotEmpty &&
+              row.cells.length == table.columns.length &&
+              row.cells.every((cell) => cell.resolvedReading != null),
+        ),
+  );
+}
+
+enum RecognitionGeometryOrigin {
+  unknown,
+  pdfCharacterBounds,
+  pdfWordBounds,
+  ocrElementBounds,
+  ocrLineBounds,
+  structuredCell,
+  estimated,
+}
+
+/// Raw fill evidence from a rendered PDF/image. The color has no meaning until
+/// a document legend is explicitly confirmed by a caller.
+class OcrVisualRegion {
+  const OcrVisualRegion({
+    required this.id,
+    required this.page,
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+    required this.argb,
+    required this.confidence,
+    required this.source,
+  });
+
+  final String id;
+  final int page;
+  final double left, top, right, bottom;
+  final int argb;
+  final double confidence;
+  final String source;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'page': page,
+    'left': left,
+    'top': top,
+    'right': right,
+    'bottom': bottom,
+    'argb': argb,
+    'confidence': confidence,
+    'source': source,
+  };
+
+  static OcrVisualRegion? tryFromJson(Object? value) {
+    if (value is! Map) return null;
+    final id = value['id'], source = value['source'], page = value['page'];
+    final argb = value['argb'], confidence = value['confidence'];
+    final left = value['left'], top = value['top'];
+    final right = value['right'], bottom = value['bottom'];
+    if (id is! String ||
+        id.isEmpty ||
+        source is! String ||
+        source.isEmpty ||
+        page is! int ||
+        page < 0 ||
+        argb is! int ||
+        argb < 0 ||
+        argb > 0xFFFFFFFF ||
+        confidence is! num ||
+        [left, top, right, bottom].any((value) => value is! num)) {
+      return null;
+    }
+    final l = (left as num).toDouble(), t = (top as num).toDouble();
+    final r = (right as num).toDouble(), b = (bottom as num).toDouble();
+    final score = confidence.toDouble();
+    if ([
+          l,
+          t,
+          r,
+          b,
+        ].any((value) => !value.isFinite || value < 0 || value > 1) ||
+        l >= r ||
+        t >= b ||
+        !score.isFinite ||
+        score < 0 ||
+        score > 1) {
+      return null;
+    }
+    return OcrVisualRegion(
+      id: id,
+      page: page,
+      left: l,
+      top: t,
+      right: r,
+      bottom: b,
+      argb: argb,
+      confidence: score,
+      source: source,
+    );
+  }
+
+  static List<OcrVisualRegion> decodeList(Object? raw) => raw is List
+      ? raw
+            .map(tryFromJson)
+            .whereType<OcrVisualRegion>()
+            .toList(growable: false)
+      : const [];
+}
+
+const _minimumRosterNameConfidenceForAutomaticUse = 0.65;
+const _maximumRecognitionPages = 12;
+
+/// A source-specific observation supporting the same visible text as an
+/// [OcrTextToken]. It keeps OCR confidence and geometry separate when a
+/// selectable-PDF token is retained as the canonical parser token.
+class RecognitionObservationEvidence {
+  const RecognitionObservationEvidence({
+    required this.text,
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+    required this.page,
+    required this.source,
+    this.observationId,
+    this.recognitionPassId,
+    this.geometryOrigin = RecognitionGeometryOrigin.unknown,
+    this.confidence,
+    this.visualRegions = const [],
+  });
+
+  final String text;
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+  final int page;
+  final RecognitionSource source;
+  final String? observationId;
+  final String? recognitionPassId;
+  final RecognitionGeometryOrigin geometryOrigin;
+  final double? confidence;
+  final List<OcrVisualRegion> visualRegions;
+
+  bool get isOcr =>
+      source == RecognitionSource.fullPageOcr ||
+      source == RecognitionSource.regionOcr;
+
+  factory RecognitionObservationEvidence.fromToken(OcrTextToken token) =>
+      RecognitionObservationEvidence(
+        text: token.text,
+        left: token.left,
+        top: token.top,
+        right: token.right,
+        bottom: token.bottom,
+        page: token.page,
+        source: token.source,
+        observationId: token.observationId,
+        recognitionPassId: token.recognitionPassId,
+        geometryOrigin: token.geometryOrigin,
+        confidence: token.confidence,
+        visualRegions: token.visualRegions,
+      );
+
+  Map<String, Object?> toJson() => {
+    'text': text,
+    'left': left,
+    'top': top,
+    'right': right,
+    'bottom': bottom,
+    'page': page,
+    'source': source.name,
+    'observationId': observationId,
+    'recognitionPassId': recognitionPassId,
+    'geometryOrigin': geometryOrigin.name,
+    'confidence': confidence,
+    'visualRegions': [for (final region in visualRegions) region.toJson()],
+  };
+
+  static RecognitionObservationEvidence? fromJson(Object? value) {
+    if (value is! Map || value['text'] is! String) return null;
+    T? enumValue<T extends Enum>(List<T> values, Object? raw) {
+      for (final item in values) {
+        if (item.name == raw) return item;
+      }
+      return null;
+    }
+
+    double? number(Object? raw) =>
+        raw is num && raw.isFinite ? raw.toDouble() : null;
+
+    final source = enumValue(RecognitionSource.values, value['source']);
+    final left = number(value['left']);
+    final top = number(value['top']);
+    final right = number(value['right']);
+    final bottom = number(value['bottom']);
+    final page = value['page'];
+    if (source == null ||
+        left == null ||
+        top == null ||
+        right == null ||
+        bottom == null ||
+        page is! int ||
+        left < 0 ||
+        top < 0 ||
+        right > 1 ||
+        bottom > 1 ||
+        left >= right ||
+        top >= bottom ||
+        page < 0 ||
+        page >= _maximumRecognitionPages) {
+      return null;
+    }
+    final rawConfidence = value['confidence'];
+    final confidence =
+        rawConfidence is num &&
+            rawConfidence.isFinite &&
+            rawConfidence >= 0 &&
+            rawConfidence <= 1
+        ? rawConfidence.toDouble()
+        : null;
+    return RecognitionObservationEvidence(
+      text: value['text'] as String,
+      left: left,
+      top: top,
+      right: right,
+      bottom: bottom,
+      page: page,
+      source: source,
+      observationId: value['observationId'] is String
+          ? value['observationId'] as String
+          : null,
+      recognitionPassId: value['recognitionPassId'] is String
+          ? value['recognitionPassId'] as String
+          : null,
+      geometryOrigin:
+          enumValue(
+            RecognitionGeometryOrigin.values,
+            value['geometryOrigin'],
+          ) ??
+          RecognitionGeometryOrigin.unknown,
+      confidence: confidence,
+      visualRegions: OcrVisualRegion.decodeList(value['visualRegions']),
+    );
+  }
+}
 
 /// Text recognized from one word in a document, with its page-relative bounds.
 /// Coordinates are normalized to 0..1 by the Android OCR bridge.
@@ -11,6 +300,14 @@ class OcrTextToken {
     required this.right,
     required this.bottom,
     this.page = 0,
+    this.source = RecognitionSource.unknown,
+    this.observationId,
+    this.recognitionPassId,
+    this.geometryOrigin = RecognitionGeometryOrigin.unknown,
+    this.confidence,
+    this.corroboratingObservations = const [],
+    this.hasUndecodableCorroboratingEvidence = false,
+    this.visualRegions = const [],
   });
 
   final String text;
@@ -19,9 +316,170 @@ class OcrTextToken {
   final double right;
   final double bottom;
   final int page;
+  final RecognitionSource source;
+  final String? observationId;
+  final String? recognitionPassId;
+  final RecognitionGeometryOrigin geometryOrigin;
+  final double? confidence;
+  final List<RecognitionObservationEvidence> corroboratingObservations;
+
+  /// A declared nested observation could not be decoded. Keep the associated
+  /// name under review instead of treating its evidence as absent.
+  final bool hasUndecodableCorroboratingEvidence;
+  final List<OcrVisualRegion> visualRegions;
+
+  Iterable<RecognitionObservationEvidence> get ocrObservations sync* {
+    if (source == RecognitionSource.fullPageOcr ||
+        source == RecognitionSource.regionOcr) {
+      yield RecognitionObservationEvidence.fromToken(this);
+    }
+    yield* corroboratingObservations.where((evidence) => evidence.isOcr);
+  }
+
+  bool get hasUncertainOcrEvidence =>
+      hasUndecodableCorroboratingEvidence ||
+      ocrObservations.any((evidence) {
+        final score = evidence.confidence;
+        return score == null ||
+            !score.isFinite ||
+            score < 0 ||
+            score > 1 ||
+            score < _minimumRosterNameConfidenceForAutomaticUse;
+      });
+
+  OcrTextToken copyWith({
+    List<RecognitionObservationEvidence>? corroboratingObservations,
+    bool? hasUndecodableCorroboratingEvidence,
+    List<OcrVisualRegion>? visualRegions,
+  }) => OcrTextToken(
+    text: text,
+    left: left,
+    top: top,
+    right: right,
+    bottom: bottom,
+    page: page,
+    source: source,
+    observationId: observationId,
+    recognitionPassId: recognitionPassId,
+    geometryOrigin: geometryOrigin,
+    confidence: confidence,
+    corroboratingObservations:
+        corroboratingObservations ?? this.corroboratingObservations,
+    hasUndecodableCorroboratingEvidence:
+        hasUndecodableCorroboratingEvidence ??
+        this.hasUndecodableCorroboratingEvidence,
+    visualRegions: visualRegions ?? this.visualRegions,
+  );
 
   double get centerX => (left + right) / 2;
   double get centerY => (top + bottom) / 2;
+
+  Map<String, Object?> toJson() => {
+    'text': text,
+    'left': left,
+    'top': top,
+    'right': right,
+    'bottom': bottom,
+    'page': page,
+    'source': source.name,
+    'observationId': observationId,
+    'recognitionPassId': recognitionPassId,
+    'geometryOrigin': geometryOrigin.name,
+    'confidence': confidence,
+    'hasUndecodableCorroboratingEvidence': hasUndecodableCorroboratingEvidence,
+    'corroboratingObservations': [
+      for (final evidence in corroboratingObservations) evidence.toJson(),
+    ],
+    'visualRegions': [for (final region in visualRegions) region.toJson()],
+  };
+
+  static OcrTextToken fromJson(
+    Map<Object?, Object?> map, {
+    RecognitionSource fallbackSource = RecognitionSource.unknown,
+    String? fallbackObservationId,
+    String? fallbackPassId,
+  }) {
+    T? enumValue<T extends Enum>(List<T> values, Object? value) {
+      for (final item in values) {
+        if (item.name == value) return item;
+      }
+      return null;
+    }
+
+    final confidence = map['confidence'];
+    final rawCorroboratingObservations = map['corroboratingObservations'];
+    final decodedCorroboratingObservations =
+        rawCorroboratingObservations is List
+        ? rawCorroboratingObservations
+              .map(RecognitionObservationEvidence.fromJson)
+              .whereType<RecognitionObservationEvidence>()
+              .toList(growable: false)
+        : const <RecognitionObservationEvidence>[];
+    final hasUndecodableCorroboratingEvidence =
+        map['hasUndecodableCorroboratingEvidence'] == true ||
+        (map.containsKey('corroboratingObservations') &&
+            rawCorroboratingObservations is! List) ||
+        (rawCorroboratingObservations is List &&
+            decodedCorroboratingObservations.length !=
+                rawCorroboratingObservations.length);
+    return OcrTextToken(
+      text: map['text'] is String ? map['text'] as String : '',
+      left: (map['left'] as num?)?.toDouble() ?? 0,
+      top: (map['top'] as num?)?.toDouble() ?? 0,
+      right: (map['right'] as num?)?.toDouble() ?? 0,
+      bottom: (map['bottom'] as num?)?.toDouble() ?? 0,
+      page: map['page'] is int ? map['page'] as int : 0,
+      source:
+          enumValue(RecognitionSource.values, map['source']) ?? fallbackSource,
+      observationId: map['observationId'] is String
+          ? map['observationId'] as String
+          : fallbackObservationId,
+      recognitionPassId: map['recognitionPassId'] is String
+          ? map['recognitionPassId'] as String
+          : fallbackPassId,
+      geometryOrigin:
+          enumValue(RecognitionGeometryOrigin.values, map['geometryOrigin']) ??
+          RecognitionGeometryOrigin.unknown,
+      confidence:
+          confidence is num &&
+              confidence.isFinite &&
+              confidence >= 0 &&
+              confidence <= 1
+          ? confidence.toDouble()
+          : null,
+      corroboratingObservations: decodedCorroboratingObservations,
+      hasUndecodableCorroboratingEvidence: hasUndecodableCorroboratingEvidence,
+      visualRegions: OcrVisualRegion.decodeList(map['visualRegions']),
+    );
+  }
+}
+
+class RosterReadingAlternative {
+  const RosterReadingAlternative({
+    required this.text,
+    this.observationIds = const [],
+  });
+
+  final String text;
+  final List<String> observationIds;
+
+  Map<String, Object?> toJson() => {
+    'text': text,
+    'observationIds': observationIds,
+  };
+
+  static RosterReadingAlternative? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final text = value['text'];
+    if (text is! String || text.trim().isEmpty) return null;
+    final ids = value['observationIds'];
+    return RosterReadingAlternative(
+      text: text,
+      observationIds: ids is List
+          ? ids.whereType<String>().toList(growable: false)
+          : const [],
+    );
+  }
 }
 
 class RosterGridColumn {
@@ -30,12 +488,19 @@ class RosterGridColumn {
     this.weekday,
     this.month,
     this.year,
+    this.needsDateConfirmation = false,
+    this.observations = const [],
   });
 
   final int dayNumber;
   final int? weekday;
   final int? month;
   final int? year;
+  final List<OcrTextToken> observations;
+
+  /// True when the physical column is supported by table geometry and row
+  /// content but its printed date heading was not recognized.
+  final bool needsDateConfirmation;
 }
 
 class _RosterDateHeader {
@@ -46,6 +511,13 @@ class _RosterDateHeader {
   final int? year;
 }
 
+class _RosterDateRange {
+  const _RosterDateRange({required this.start, required this.end});
+
+  final DateTime start;
+  final DateTime end;
+}
+
 class _RosterHeaderToken {
   const _RosterHeaderToken(this.token, this.header);
 
@@ -53,18 +525,161 @@ class _RosterHeaderToken {
   final _RosterDateHeader header;
 }
 
+class _PhysicalRosterHeader {
+  const _PhysicalRosterHeader({
+    required this.header,
+    required this.centerX,
+    this.token,
+    this.needsDateConfirmation = false,
+  });
+
+  final _RosterDateHeader header;
+  final double centerX;
+  final OcrTextToken? token;
+  final bool needsDateConfirmation;
+}
+
+class _PhysicalHeaderRecovery {
+  const _PhysicalHeaderRecovery(this.headers, this.recoveredGapIndexes);
+
+  final List<_PhysicalRosterHeader> headers;
+  final Set<int> recoveredGapIndexes;
+}
+
+class _CellTextResolution {
+  const _CellTextResolution({
+    required this.text,
+    required this.hasConflict,
+    this.alternatives = const [],
+  });
+
+  final String text;
+  final bool hasConflict;
+  final List<RosterReadingAlternative> alternatives;
+}
+
 class RosterGridCell {
-  const RosterGridCell({required this.text, required this.isAmbiguous});
+  const RosterGridCell({
+    required this.text,
+    required this.isAmbiguous,
+    this.hasEmbeddedStaffLabel = false,
+    this.hasMultipleCodeText = false,
+    this.hasUncertainColumn = false,
+    this.observations = const [],
+    this.alternatives = const [],
+    this.confirmedReading,
+    this.visualFills = const [],
+    this.visualMeaning,
+    this.requiresVisualReview = false,
+  });
 
   final String text;
   final bool isAmbiguous;
+  final bool hasEmbeddedStaffLabel;
+  final bool hasMultipleCodeText;
+  final bool hasUncertainColumn;
+  final List<OcrTextToken> observations;
+  final List<RosterReadingAlternative> alternatives;
+  final String? confirmedReading;
+  final List<OcrVisualRegion> visualFills;
+  final String? visualMeaning;
+  final bool requiresVisualReview;
+
+  String? get resolvedReading {
+    if (hasEmbeddedStaffLabel || hasUncertainColumn || requiresVisualReview) {
+      return null;
+    }
+    if (confirmedReading != null && confirmedReading!.trim().isNotEmpty) {
+      return confirmedReading!.trim();
+    }
+    if (isAmbiguous || hasMultipleCodeText || alternatives.length > 1) {
+      return null;
+    }
+    return text.trim().isEmpty ? null : text.trim();
+  }
 }
 
 class RosterGridRow {
-  const RosterGridRow({required this.label, required this.cells});
+  const RosterGridRow({
+    required this.label,
+    required this.cells,
+    this.rowId = '',
+    this.markers = const [],
+    this.labelNeedsReview = false,
+    this.nameObservations = const [],
+    this.nameConflicts = const [],
+    this.nameEvidenceRevision = '',
+    this.detectedLabel,
+    this.confirmedName,
+    this.confirmedNameEvidenceRevision,
+  });
 
+  /// Stable physical-row identity. This is derived from page/table geometry,
+  /// never from a recognized or user-corrected name.
+  final String rowId;
   final String label;
   final List<RosterGridCell> cells;
+  final List<String> markers;
+  final bool labelNeedsReview;
+  final List<OcrTextToken> nameObservations;
+  final List<RosterNameConflictGroup> nameConflicts;
+  final String nameEvidenceRevision;
+  final String? detectedLabel;
+  final String? confirmedName;
+  final String? confirmedNameEvidenceRevision;
+
+  bool get hasCurrentNameConfirmation =>
+      confirmedName != null &&
+      confirmedName!.trim().isNotEmpty &&
+      confirmedNameEvidenceRevision != null &&
+      confirmedNameEvidenceRevision == nameEvidenceRevision;
+}
+
+class RosterNameConflictGroup {
+  const RosterNameConflictGroup({required this.alternatives});
+
+  final List<RosterReadingAlternative> alternatives;
+
+  Map<String, Object?> toJson() => {
+    'alternatives': alternatives.map((value) => value.toJson()).toList(),
+  };
+
+  static RosterNameConflictGroup? fromJson(Object? value) {
+    if (value is! Map || value['alternatives'] is! List) return null;
+    final alternatives = (value['alternatives'] as List)
+        .map(RosterReadingAlternative.fromJson)
+        .whereType<RosterReadingAlternative>()
+        .toList(growable: false);
+    return alternatives.length < 2
+        ? null
+        : RosterNameConflictGroup(alternatives: alternatives);
+  }
+}
+
+String rosterNameEvidenceRevision(Iterable<OcrTextToken> observations) {
+  final canonical =
+      observations
+          .map(
+            (token) => <String, Object?>{
+              'text': token.text.trim(),
+              'page': token.page,
+              'left': token.left,
+              'top': token.top,
+              'right': token.right,
+              'bottom': token.bottom,
+              'source': token.source.name,
+              'observationId': token.observationId,
+              'pass': token.recognitionPassId,
+              'corroboration': token.corroboratingObservations
+                  .map((observation) => observation.toJson())
+                  .toList(),
+              'hasUndecodableCorroboration':
+                  token.hasUndecodableCorroboratingEvidence,
+            },
+          )
+          .toList()
+        ..sort((a, b) => jsonEncode(a).compareTo(jsonEncode(b)));
+  return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
 }
 
 enum RosterCoworkerScope { sameRosterCode, overlappingShiftTimes }
@@ -75,24 +690,119 @@ class RosterGridCandidate {
     required this.headerTop,
     required this.columns,
     required this.rows,
+    this.headerText = '',
+    this.isManualRecovery = false,
+    this.unmatchedTextRows = const [],
   });
 
   final int page;
   final double headerTop;
   final List<RosterGridColumn> columns;
   final List<RosterGridRow> rows;
+  final String headerText;
+  final bool isManualRecovery;
+
+  /// Non-schedule lines found beside the detected table. Keep them visible
+  /// for review without offering them as employee rows.
+  final List<String> unmatchedTextRows;
 }
 
 class RosterGridDetection {
-  const RosterGridDetection(this.candidates);
+  const RosterGridDetection(
+    this.candidates, {
+    this.sourceMatrix = const [],
+    this.sourceText = '',
+    this.sourceTokens = const [],
+  });
 
   final List<RosterGridCandidate> candidates;
+
+  /// Full decoded table, including sections outside the detected date grid.
+  /// CSV/XLSX imports can use this to run legend and supervisor extraction
+  /// against the same document as the selected employee schedule.
+  final List<List<String>> sourceMatrix;
+
+  /// Tab-separated rows preserve the source columns for text-based parsers.
+  final String sourceText;
+
+  /// Matrix text laid out in row order for parsers that use OCR-style tokens.
+  /// Cell positions are intentionally compacted: CSV/XLSX columns have no
+  /// printed geometry, and wide source columns must not make adjacent code
+  /// and time cells appear far apart.
+  final List<OcrTextToken> sourceTokens;
 }
 
 /// Detects table geometry without assigning event meanings or saving data.
 /// A reviewer must select the table, confirm its first date and choose a row.
 class RosterGridImportParser {
-  const RosterGridImportParser();
+  /// Upgrades saved drafts created before confident interior date recovery was
+  /// auto-confirmed. Only an internal day uniquely bracketed by consecutive
+  /// day numbers with populated, unambiguous cells in multiple rows qualifies.
+  /// Edge dates and weakly supported columns remain flagged for review.
+  RosterGridCandidate normalizeRecoveredDateReviews(
+    RosterGridCandidate candidate,
+  ) {
+    final columns = [...candidate.columns];
+    var changed = false;
+    for (var index = 1; index < columns.length - 1; index++) {
+      final column = columns[index];
+      if (!column.needsDateConfirmation ||
+          columns[index - 1].dayNumber + 1 != column.dayNumber ||
+          column.dayNumber + 1 != columns[index + 1].dayNumber) {
+        continue;
+      }
+      final knownMonths = [
+        columns[index - 1].month,
+        column.month,
+        columns[index + 1].month,
+      ].whereType<int>().toSet();
+      final knownYears = [
+        columns[index - 1].year,
+        column.year,
+        columns[index + 1].year,
+      ].whereType<int>().toSet();
+      if (knownMonths.length > 1 || knownYears.length > 1) continue;
+      final supportedRows = candidate.rows.where((row) {
+        if (index >= row.cells.length) return false;
+        final cell = row.cells[index];
+        return cell.text.trim().isNotEmpty && !cell.isAmbiguous;
+      }).length;
+      if (supportedRows < 2) continue;
+      columns[index] = RosterGridColumn(
+        dayNumber: column.dayNumber,
+        weekday: column.weekday,
+        month: column.month,
+        year: column.year,
+        observations: column.observations,
+      );
+      changed = true;
+    }
+    if (!changed) return candidate;
+    return RosterGridCandidate(
+      page: candidate.page,
+      headerTop: candidate.headerTop,
+      headerText: candidate.headerText,
+      columns: List.unmodifiable(columns),
+      rows: candidate.rows,
+      isManualRecovery: candidate.isManualRecovery,
+      unmatchedTextRows: candidate.unmatchedTextRows,
+    );
+  }
+
+  const RosterGridImportParser({this.visualLegendMappings = const {}});
+
+  /// Exact ARGB-to-label mappings must come from a separately confirmed
+  /// document legend. Color is never interpreted by itself.
+  final Map<int, String> visualLegendMappings;
+
+  static final _visualColorWordPattern = RegExp(
+    r'\b(black|white|red|green|blue|yellow|orange|purple|violet|pink|gray|grey|brown)\b',
+    caseSensitive: false,
+  );
+  static final _visualMeaningPattern = RegExp(
+    r'(?:=|\bmeans\b|\bindicates\b|\brepresents\b|\bis\s+defined\s+as\b)\s*(.+)$',
+    caseSensitive: false,
+  );
 
   static final _dayPattern = RegExp(
     r'^\s*(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)[,./ -]+([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s*$|^\s*([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[,./ -]+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\s*$|^\s*([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s*$',
@@ -110,74 +820,226 @@ class RosterGridImportParser {
     caseSensitive: false,
   );
   static final _separatorsPattern = RegExp(r'[/|,;]');
+  static const _maximumVisualColorChannelDifference = 8;
 
-  RosterGridDetection detect(List<OcrTextToken> tokens) {
+  RosterGridDetection detect(List<OcrTextToken> tokens) =>
+      _detect(tokens, minimumDateHeaders: 3, isManualRecovery: false);
+
+  /// Finds plausible sparse date rows for an explicit user review when normal
+  /// table recognition cannot confidently align a roster.
+  RosterGridDetection detectManualRecovery(List<OcrTextToken> tokens) =>
+      _detect(tokens, minimumDateHeaders: 2, isManualRecovery: true);
+
+  RosterGridDetection _detect(
+    List<OcrTextToken> tokens, {
+    required int minimumDateHeaders,
+    required bool isManualRecovery,
+    bool allowStructuredTwoDateColumns = false,
+  }) {
     if (tokens.length > 50000) {
       throw const FormatException(
         'The roster contains too much text to review.',
       );
     }
+    final documentVisualLegendMappings = {
+      ..._extractVisualLegendMappings(tokens),
+      ...visualLegendMappings,
+    };
     final candidates = <RosterGridCandidate>[];
     for (final page in tokens.map((token) => token.page).toSet()) {
-      final rows = _groupRows(tokens.where((token) => token.page == page));
+      final pageTokens = tokens.where((token) => token.page == page).toList();
+      final visualRegions = <String, OcrVisualRegion>{};
+      for (final token in pageTokens) {
+        for (final region in [
+          ...token.visualRegions,
+          for (final observation in token.corroboratingObservations)
+            ...observation.visualRegions,
+        ]) {
+          if (region.page == page) visualRegions[region.id] = region;
+        }
+      }
+      final rows = _groupRows(
+        pageTokens.where((token) => token.text.trim().isNotEmpty),
+      );
       for (var index = 0; index < rows.length; index++) {
-        final dateTokens = _dateTokens(rows[index])
+        if (isManualRecovery && _looksLikeDateRangeTitle(rows[index])) {
+          continue;
+        }
+        final context = _monthYearContext(rows, index);
+        final explicitRange = _explicitDateRangeContext(rows, index, context);
+        final detectedDateTokens = _dateTokens(rows[index])
           ..sort((a, b) => a.token.centerX.compareTo(b.token.centerX));
-        if (dateTokens.length < 3) continue;
+        final minimumDetectedHeaders = explicitRange != null
+            ? 2
+            : minimumDateHeaders;
+        final dateTokens = _selectDateColumnRun(
+          detectedDateTokens,
+          minimumColumns: minimumDetectedHeaders,
+          allowSparseTwoColumns:
+              isManualRecovery ||
+              explicitRange != null ||
+              allowStructuredTwoDateColumns,
+        );
+        if (dateTokens.length < minimumDetectedHeaders) continue;
+        // Some OCR engines put the range word (for example, "till") on a
+        // separate nearby line. Do not offer its two endpoints as a sparse
+        // schedule header; the user should correct the table instead of
+        // receiving a plausible-looking but false two-day import.
+        if (isManualRecovery &&
+            dateTokens.length == 2 &&
+            explicitRange == null &&
+            _hasNearbyDateRangeWording(rows, index)) {
+          continue;
+        }
         final dateHeaders = dateTokens.map((entry) => entry.header).toList();
         final dateKeys = dateHeaders.map((header) {
           if (header.month == null) return 'day:${header.day}';
           return '${header.year ?? ''}-${header.month}-${header.day}';
         });
         if (dateKeys.toSet().length != dateTokens.length) continue;
+        final contextStart = index > 2 ? index - 2 : 0;
+        final rangeContext =
+            explicitRange != null ||
+            rows
+                .skip(contextStart)
+                .take(index - contextStart)
+                .any(_looksLikeDateRangeTitle);
+        final followingRows = rows.skip(index + 1).toList(growable: false);
+        final recovery = _recoverPhysicalHeaders(dateTokens, followingRows);
+        if (isManualRecovery &&
+            explicitRange != null &&
+            dateTokens.length == 2 &&
+            explicitRange.end.difference(explicitRange.start).inDays > 1) {
+          // Two endpoints in a printed period title are not enough to offer a
+          // sparse two-column schedule during manual recovery.
+          continue;
+        }
+        final physicalHeaders = explicitRange == null
+            ? recovery.headers
+            : _recoverExplicitRangeColumns(
+                    dateTokens,
+                    explicitRange,
+                    followingRows,
+                  ) ??
+                  recovery.headers;
+        if (explicitRange != null &&
+            physicalHeaders.length < minimumDateHeaders) {
+          continue;
+        }
         final columns = <RosterGridColumn>[];
         final centers = <double>[];
-        for (var dateIndex = 0; dateIndex < dateTokens.length; dateIndex++) {
-          final entry = dateTokens[dateIndex];
-          final token = entry.token;
-          final header = entry.header;
-          final context = _monthYearContext(rows, index);
-          final month =
-              header.month ?? (dateIndex == 0 ? context?.month : null);
-          final year = header.year ?? (dateIndex == 0 ? context?.year : null);
+        final uncertainPhysicalGapIndexes = <int>{};
+        for (final gapIndex in _missingHeaderGapIndexes(
+          dateTokens,
+        ).difference(recovery.recoveredGapIndexes)) {
+          final rightHeaderToken = dateTokens[gapIndex + 1].token;
+          final physicalBoundary = physicalHeaders.indexWhere(
+            (header) => identical(header.token, rightHeaderToken),
+          );
+          if (physicalBoundary > 0) {
+            uncertainPhysicalGapIndexes.add(physicalBoundary - 1);
+          }
+        }
+        var inheritedMonth = explicitRange?.start.month ?? context?.month;
+        var inheritedYear = explicitRange?.start.year ?? context?.year;
+        int? previousDay;
+        for (
+          var dateIndex = 0;
+          dateIndex < physicalHeaders.length;
+          dateIndex++
+        ) {
+          final physical = physicalHeaders[dateIndex];
+          final token = physical.token;
+          final header = physical.header;
           final day = header.day;
-          if (columns.isNotEmpty &&
-              (token.centerX - centers.last).abs() < .025) {
+          int? month;
+          int? year;
+          if (header.month != null) {
+            month = header.month;
+            year = header.year ?? context?.year;
+            inheritedMonth = month;
+            inheritedYear = year ?? inheritedYear;
+            previousDay = day;
+          } else if (rangeContext &&
+              inheritedMonth != null &&
+              inheritedYear != null) {
+            if (previousDay != null && day < previousDay) {
+              final nextMonth = inheritedMonth == 12 ? 1 : inheritedMonth + 1;
+              inheritedYear = inheritedMonth == 12
+                  ? inheritedYear + 1
+                  : inheritedYear;
+              inheritedMonth = nextMonth;
+            }
+            final validDate = DateTime(inheritedYear, inheritedMonth, day);
+            if (validDate.year == inheritedYear &&
+                validDate.month == inheritedMonth &&
+                validDate.day == day) {
+              month = inheritedMonth;
+              year = inheritedYear;
+            }
+            previousDay = day;
+          } else {
+            month = dateIndex == 0 ? context?.month : null;
+            year = dateIndex == 0 ? context?.year : null;
+            previousDay = day;
+          }
+          if (centers.isNotEmpty &&
+              (physical.centerX - centers.last).abs() < .01) {
             continue;
           }
           final neighboringGaps = <double>[
             if (dateIndex > 0)
-              (token.centerX - dateTokens[dateIndex - 1].token.centerX).abs(),
-            if (dateIndex + 1 < dateTokens.length)
-              (dateTokens[dateIndex + 1].token.centerX - token.centerX).abs(),
+              (physical.centerX - physicalHeaders[dateIndex - 1].centerX).abs(),
+            if (dateIndex + 1 < physicalHeaders.length)
+              (physicalHeaders[dateIndex + 1].centerX - physical.centerX).abs(),
           ];
           final weekdaySearchRadius = neighboringGaps.isEmpty
               ? .02
               : (neighboringGaps.reduce((a, b) => a < b ? a : b) * .45)
                     .clamp(.005, .04)
                     .toDouble();
-          final weekdayToken = _nearestWeekday(
-            rows,
-            token,
-            dateRowIndex: index,
-            maxHorizontalDistance: weekdaySearchRadius,
-          );
+          final weekdayToken = token == null
+              ? null
+              : _nearestWeekday(
+                  rows,
+                  token,
+                  dateRowIndex: index,
+                  maxHorizontalDistance: weekdaySearchRadius,
+                );
           columns.add(
             RosterGridColumn(
               dayNumber: day,
-              weekday:
-                  _weekdayFromText(token.text) ??
-                  (weekdayToken == null
-                      ? null
-                      : _weekdayFromText(weekdayToken.text)),
+              weekday: token == null
+                  ? null
+                  : _weekdayFromText(token.text) ??
+                        (weekdayToken == null
+                            ? null
+                            : _weekdayFromText(weekdayToken.text)),
               month: month,
               year: year,
+              needsDateConfirmation: physical.needsDateConfirmation,
+              observations: [?token, ?weekdayToken],
             ),
           );
-          centers.add(token.centerX);
+          centers.add(physical.centerX);
         }
-        if (columns.length < 3 || !_reasonableColumns(centers)) continue;
-        final tableRows = _dataRows(rows, index, centers);
+        if (columns.length < minimumDateHeaders ||
+            !(_reasonableColumns(centers) ||
+                _reasonableColumnsWithUncertainHeaders(dateTokens) ||
+                ((isManualRecovery || allowStructuredTwoDateColumns) &&
+                    _reasonableSparseTwoColumns(centers)))) {
+          continue;
+        }
+        final unmatchedTextRows = <String>[];
+        final tableRows = _dataRows(
+          rows,
+          index,
+          centers,
+          visualRegions: visualRegions.values.toList(growable: false),
+          visualLegendMappings: documentVisualLegendMappings,
+          uncertainGapIndexes: uncertainPhysicalGapIndexes,
+          unmatchedTextRows: unmatchedTextRows,
+        );
         if (tableRows.isEmpty) continue;
         candidates.add(
           RosterGridCandidate(
@@ -189,6 +1051,9 @@ class RosterGridImportParser {
                 rows[index].length,
             columns: List.unmodifiable(columns),
             rows: List.unmodifiable(tableRows),
+            headerText: rows[index].map((token) => token.text).join(' · '),
+            isManualRecovery: isManualRecovery,
+            unmatchedTextRows: List.unmodifiable(unmatchedTextRows),
           ),
         );
       }
@@ -196,28 +1061,209 @@ class RosterGridImportParser {
     return RosterGridDetection(List.unmodifiable(_deduplicate(candidates)));
   }
 
+  Map<int, String> _extractVisualLegendMappings(List<OcrTextToken> tokens) {
+    final mappings = <int, String>{};
+    for (final page in tokens.map((token) => token.page).toSet()) {
+      final pageTokens = tokens.where((token) => token.page == page).toList();
+      final regions = <String, OcrVisualRegion>{};
+      for (final token in pageTokens) {
+        for (final region in [
+          ...token.visualRegions,
+          for (final evidence in token.corroboratingObservations)
+            ...evidence.visualRegions,
+        ]) {
+          if (region.page == page && region.confidence >= .8) {
+            regions[region.id] = region;
+          }
+        }
+      }
+      final rows = _groupRows(
+        pageTokens.where((token) => token.text.trim().isNotEmpty),
+      );
+      for (final row in rows) {
+        final text = row.map((token) => token.text.trim()).join(' ');
+        final normalized = text.replaceAll(RegExp(r'[-–—]+'), ' ');
+        final colorMatch = _visualColorWordPattern.firstMatch(normalized);
+        final meaningMatch = _visualMeaningPattern.firstMatch(text);
+        if (colorMatch == null || meaningMatch == null) continue;
+        final color = colorMatch.group(1)!.toLowerCase();
+        final meaning = meaningMatch
+            .group(1)!
+            .replaceFirst(RegExp(r'^[\s=:–—−-]+'), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (meaning.isEmpty) continue;
+        final top = row.map((token) => token.top).reduce(math.min);
+        final bottom = row.map((token) => token.bottom).reduce(math.max);
+        final rowHeight = bottom - top;
+        if (rowHeight <= 0) continue;
+        final swatches = regions.values.where((region) {
+          final overlap =
+              math.min(bottom, region.bottom) - math.max(top, region.top);
+          return overlap > 0 &&
+              overlap >= rowHeight * .35 &&
+              _argbMatchesNamedColor(region.argb, color);
+        });
+        for (final swatch in swatches) {
+          mappings[swatch.argb] = meaning;
+        }
+      }
+    }
+    return mappings;
+  }
+
+  bool _argbMatchesNamedColor(int argb, String name) {
+    final red = (argb >> 16) & 0xFF;
+    final green = (argb >> 8) & 0xFF;
+    final blue = argb & 0xFF;
+    return switch (name) {
+      'black' => red <= 48 && green <= 48 && blue <= 48,
+      'white' => red >= 224 && green >= 224 && blue >= 224,
+      'red' => red >= 160 && green <= 112 && blue <= 112,
+      'green' => green >= 112 && green > red * 1.2 && green > blue * 1.12,
+      'blue' => blue >= 112 && blue > red * 1.2 && blue > green * 1.12,
+      'yellow' => red >= 160 && green >= 160 && blue <= 128,
+      'orange' => red >= 160 && green >= 72 && green < 200 && blue <= 112,
+      'purple' || 'violet' => red >= 72 && blue >= 96 && blue > green * 1.12,
+      'pink' => red >= 168 && blue >= 128 && green < 176,
+      'gray' || 'grey' =>
+        red >= 48 &&
+            red <= 224 &&
+            (red - green).abs() <= 20 &&
+            (green - blue).abs() <= 20,
+      'brown' => red >= 80 && red > green * 1.2 && green > blue * 1.15,
+      _ => false,
+    };
+  }
+
+  String? _visualMeaningForFill(int argb, Map<int, String> mappings) {
+    final exact = mappings[argb]?.trim();
+    if (exact != null && exact.isNotEmpty) return exact;
+
+    final red = (argb >> 16) & 0xFF;
+    final green = (argb >> 8) & 0xFF;
+    final blue = argb & 0xFF;
+    final nearbyMeanings = mappings.entries
+        .where((entry) {
+          final candidate = entry.key;
+          return (((candidate >> 16) & 0xFF) - red).abs() <=
+                  _maximumVisualColorChannelDifference &&
+              (((candidate >> 8) & 0xFF) - green).abs() <=
+                  _maximumVisualColorChannelDifference &&
+              ((candidate & 0xFF) - blue).abs() <=
+                  _maximumVisualColorChannelDifference;
+        })
+        .map((entry) => entry.value.trim())
+        .where((meaning) => meaning.isNotEmpty)
+        .toSet();
+    return nearbyMeanings.length == 1 ? nearbyMeanings.single : null;
+  }
+
+  bool _looksLikeDateRangeTitle(List<OcrTextToken> row) {
+    final text = row
+        .map((token) => token.text)
+        .join(' ')
+        .toLowerCase()
+        .replaceAll('1', 'i')
+        .replaceAll('|', 'i');
+    return RegExp(r'\b(?:till?|through|until|to)\b').hasMatch(text);
+  }
+
+  bool _hasNearbyDateRangeWording(List<List<OcrTextToken>> rows, int rowIndex) {
+    final first = (rowIndex - 1).clamp(0, rows.length);
+    final afterLast = (rowIndex + 2).clamp(0, rows.length);
+    return rows
+        .skip(first)
+        .take(afterLast - first)
+        .any(_looksLikeDateRangeTitle);
+  }
+
+  /// Selects a coherent run of date columns when unrelated numeric text (for
+  /// example a legend beside a roster) shares the same OCR line. If two
+  /// similarly sized runs are present, leave the row ambiguous instead of
+  /// guessing which is the schedule.
+  List<_RosterHeaderToken> _selectDateColumnRun(
+    List<_RosterHeaderToken> dateTokens, {
+    required int minimumColumns,
+    required bool allowSparseTwoColumns,
+  }) {
+    if (dateTokens.length < minimumColumns) return const [];
+    final centers = dateTokens.map((entry) => entry.token.centerX).toList();
+    if (_reasonableColumns(centers) ||
+        _reasonableColumnsWithUncertainHeaders(dateTokens) ||
+        _potentiallyRecoverableDateRun(dateTokens) ||
+        (allowSparseTwoColumns && _reasonableSparseTwoColumns(centers))) {
+      return dateTokens;
+    }
+
+    final gaps = [
+      for (var index = 1; index < centers.length; index++)
+        centers[index] - centers[index - 1],
+    ];
+    if (gaps.isEmpty) return const [];
+    final sortedGaps = [...gaps]..sort();
+    final typicalGap = sortedGaps[sortedGaps.length ~/ 2];
+    if (typicalGap <= 0) return const [];
+
+    final runs = <List<_RosterHeaderToken>>[];
+    var runStart = 0;
+    for (var index = 0; index < gaps.length; index++) {
+      if (gaps[index] <= typicalGap * 1.6) continue;
+      runs.add(dateTokens.sublist(runStart, index + 1));
+      runStart = index + 1;
+    }
+    runs.add(dateTokens.sublist(runStart));
+
+    final plausibleRuns =
+        runs
+            .where((run) {
+              if (run.length < minimumColumns) return false;
+              final runCenters = run
+                  .map((entry) => entry.token.centerX)
+                  .toList();
+              return _reasonableColumns(runCenters) ||
+                  (allowSparseTwoColumns &&
+                      _reasonableSparseTwoColumns(runCenters));
+            })
+            .toList(growable: false)
+          ..sort((left, right) => right.length.compareTo(left.length));
+    if (plausibleRuns.isEmpty) return const [];
+    if (plausibleRuns.length > 1 &&
+        plausibleRuns[1].length * 2 >= plausibleRuns.first.length) {
+      return const [];
+    }
+    return plausibleRuns.first;
+  }
+
   /// Detects a roster table whose dates run across columns and staff names
   /// run down rows. CSV/XLSX callers pass their decoded cell matrix here so
   /// the same date/code review and ambiguity rules apply as for OCR tokens.
+  /// A clearly labelled date column is pivoted in memory so the shared grid
+  /// parser can read date-down worksheets without changing the retained source.
   RosterGridDetection detectMatrix(List<List<String>> matrix) {
     if (matrix.isEmpty || matrix.length > 500) {
       throw const FormatException(
         'This roster table is empty or has too many rows to review.',
       );
     }
-    final columnCount = matrix.fold<int>(
+    final preservedMatrix = matrix
+        .map((row) => List<String>.unmodifiable(row))
+        .toList(growable: false);
+    final dateDownMatrix = _transposeDateDownMatrix(preservedMatrix);
+    final detectionMatrix = dateDownMatrix ?? preservedMatrix;
+    final columnCount = detectionMatrix.fold<int>(
       0,
       (maximum, row) => row.length > maximum ? row.length : maximum,
     );
-    if (columnCount < 4 || columnCount > 32) {
+    if (columnCount < 3 || columnCount > 32) {
       throw const FormatException(
-        'This roster table needs one staff column and between 3 and 31 date columns.',
+        'This roster table needs one staff column and between 2 and 31 date columns.',
       );
     }
-    final rowCount = matrix.length;
+    final rowCount = detectionMatrix.length;
     final tokens = <OcrTextToken>[];
     for (var rowIndex = 0; rowIndex < rowCount; rowIndex++) {
-      final row = matrix[rowIndex];
+      final row = detectionMatrix[rowIndex];
       for (var columnIndex = 0; columnIndex < row.length; columnIndex++) {
         final text = row[columnIndex].trim();
         if (text.isEmpty) continue;
@@ -228,11 +1274,135 @@ class RosterGridImportParser {
             top: rowIndex / rowCount,
             right: (columnIndex + 1) / columnCount,
             bottom: (rowIndex + 1) / rowCount,
+            source: RecognitionSource.structuredSource,
+            observationId: dateDownMatrix == null
+                ? 'matrix/$rowIndex/$columnIndex'
+                : 'matrix/$columnIndex/$rowIndex',
+            recognitionPassId: 'structured-matrix',
+            geometryOrigin: RecognitionGeometryOrigin.structuredCell,
           ),
         );
       }
     }
-    return detect(tokens);
+    // Exact CSV/XLSX cell boundaries make two dated columns unambiguous. OCR
+    // still requires three headers for automatic recognition.
+    final detected = columnCount == 3
+        ? _detect(
+            tokens,
+            minimumDateHeaders: 2,
+            isManualRecovery: false,
+            allowStructuredTwoDateColumns: true,
+          )
+        : detect(tokens);
+    final sourceText = preservedMatrix.map((row) => row.join('\t')).join('\n');
+    final sourceTokens = _matrixTextTokens(preservedMatrix);
+    return RosterGridDetection(
+      detected.candidates,
+      sourceMatrix: List.unmodifiable(preservedMatrix),
+      sourceText: sourceText,
+      sourceTokens: sourceTokens,
+    );
+  }
+
+  List<List<String>>? _transposeDateDownMatrix(List<List<String>> matrix) {
+    if (matrix.length < 3 || matrix.length > 32 || matrix.first.length < 2) {
+      return null;
+    }
+    final dateHeader = matrix.first.first
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z ]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (!const {
+      'date',
+      'dates',
+      'work date',
+      'shift date',
+      'roster date',
+      'service date',
+    }.contains(dateHeader)) {
+      return null;
+    }
+
+    var activeColumnCount = 0;
+    for (final row in matrix) {
+      for (var columnIndex = 0; columnIndex < row.length; columnIndex++) {
+        if (row[columnIndex].trim().isNotEmpty &&
+            columnIndex + 1 > activeColumnCount) {
+          activeColumnCount = columnIndex + 1;
+        }
+      }
+    }
+    if (activeColumnCount < 2 || activeColumnCount > 32) return null;
+    final staffNames = matrix.first
+        .skip(1)
+        .take(activeColumnCount - 1)
+        .map((name) => name.trim())
+        .toList(growable: false);
+    if (staffNames.any((name) => name.isEmpty)) return null;
+
+    final dateRows = matrix.skip(1).toList(growable: false);
+    final parsedDates = <_RosterDateHeader>[];
+    for (final row in dateRows) {
+      if (row.isEmpty || row.first.trim().isEmpty) return null;
+      final date = _dateHeader(row.first.trim());
+      if (date == null) return null;
+      parsedDates.add(date);
+    }
+    if (parsedDates.length < 2) return null;
+
+    return List<List<String>>.unmodifiable([
+      List<String>.unmodifiable([
+        matrix.first.first,
+        for (final row in dateRows) row.first,
+      ]),
+      for (var staffIndex = 0; staffIndex < staffNames.length; staffIndex++)
+        List<String>.unmodifiable([
+          staffNames[staffIndex],
+          for (final row in dateRows)
+            staffIndex + 1 < row.length ? row[staffIndex + 1] : '',
+        ]),
+    ]);
+  }
+
+  List<OcrTextToken> _matrixTextTokens(List<List<String>> matrix) {
+    final nonEmptyRows = matrix
+        .map(
+          (row) => row
+              .map((cell) => cell.trim())
+              .where((cell) => cell.isNotEmpty)
+              .toList(),
+        )
+        .toList(growable: false);
+    final maxLength = nonEmptyRows
+        .map((row) => row.fold<int>(0, (sum, cell) => sum + cell.length + 1))
+        .fold<int>(0, (max, length) => length > max ? length : max)
+        .clamp(1, 500);
+    final characterWidth = .88 / maxLength;
+    final tokens = <OcrTextToken>[];
+    for (var rowIndex = 0; rowIndex < nonEmptyRows.length; rowIndex++) {
+      final row = nonEmptyRows[rowIndex];
+      var left = .04;
+      for (final text in row) {
+        final width = (text.length * characterWidth).clamp(.006, .88);
+        tokens.add(
+          OcrTextToken(
+            text: text,
+            left: left,
+            top: rowIndex / matrix.length,
+            right: left + width,
+            bottom: (rowIndex + .8) / matrix.length,
+            source: RecognitionSource.structuredSource,
+            observationId: 'matrix/$rowIndex/${tokens.length}',
+            recognitionPassId: 'structured-matrix',
+            geometryOrigin: RecognitionGeometryOrigin.structuredCell,
+          ),
+        );
+        left += width + characterWidth;
+      }
+    }
+    return List.unmodifiable(tokens);
   }
 
   List<String> coworkersForCell(
@@ -240,6 +1410,7 @@ class RosterGridImportParser {
     required int selectedRow,
     required int columnIndex,
     required String code,
+    bool selectedCodeConfirmed = false,
     CivilDate? date,
     List<WorkCodeLegend>? legends,
     RosterCoworkerScope coworkerScope = RosterCoworkerScope.sameRosterCode,
@@ -253,17 +1424,24 @@ class RosterGridImportParser {
     final target = code.trim().toUpperCase();
     if (target.isEmpty) return const [];
     final selectedCell = table.rows[selectedRow].cells[columnIndex];
-    if (selectedCell.isAmbiguous ||
-        selectedCell.text.trim().toUpperCase() != target) {
+    if (!selectedCodeConfirmed &&
+        (selectedCell.isAmbiguous ||
+            selectedCell.text.trim().toUpperCase() != target)) {
       return const [];
     }
     final selectedDefinition = legends == null
         ? null
         : _uniqueDefinition(legends, target, date: date);
     final names = <String>[];
+    final seenNames = <String>{};
+    void addName(String name) {
+      if (seenNames.add(name.toLowerCase())) names.add(name);
+    }
+
     for (var index = 0; index < table.rows.length; index++) {
       if (index == selectedRow ||
-          columnIndex >= table.rows[index].cells.length) {
+          columnIndex >= table.rows[index].cells.length ||
+          table.rows[index].labelNeedsReview) {
         continue;
       }
       final cell = table.rows[index].cells[columnIndex];
@@ -273,6 +1451,7 @@ class RosterGridImportParser {
       );
       final normalized = cell.text.trim().toUpperCase();
       if (cell.isAmbiguous ||
+          cell.requiresVisualReview ||
           const {
             'X',
             'OFF',
@@ -285,7 +1464,7 @@ class RosterGridImportParser {
         continue;
       }
       if (normalized == target) {
-        names.add(name);
+        addName(name);
         continue;
       }
       if (coworkerScope != RosterCoworkerScope.overlappingShiftTimes ||
@@ -302,7 +1481,7 @@ class RosterGridImportParser {
           !_definitionsOverlap(selectedDefinition, coworkerDefinition)) {
         continue;
       }
-      names.add(name);
+      addName(name);
     }
     return List.unmodifiable(names);
   }
@@ -314,11 +1493,11 @@ class RosterGridImportParser {
   }) {
     final matches = legends
         .where((legend) => legend.code.trim().toUpperCase() == code)
-        .where((legend) => date == null || legend.appliesOn(date))
         .toList(growable: false);
-    return matches.length == 1 && matches.single.timeWindows.isNotEmpty
-        ? matches.single
-        : null;
+    final selected = date == null
+        ? (matches.length == 1 ? matches.single : null)
+        : selectCurrentRosterWorkCodeDefinition(matches, date);
+    return selected?.timeWindows.isNotEmpty == true ? selected : null;
   }
 
   bool _definitionsOverlap(WorkCodeLegend left, WorkCodeLegend right) {
@@ -417,7 +1596,7 @@ class RosterGridImportParser {
           date.weekday != column.weekday &&
           !allowWeekdayMismatch) {
         throw FormatException(
-          'The weekday for date ${column.dayNumber} does not match the selected month and year.',
+          'Printed weekdays disagree with the selected roster dates. Check the printed heading for date ${column.dayNumber} before continuing.',
         );
       }
       dates.add(date);
@@ -433,13 +1612,36 @@ class RosterGridImportParser {
     return List.unmodifiable(dates);
   }
 
+  /// Returns zero-based roster columns whose printed weekday disagrees with
+  /// the date selected in the review step. Import review may allow the user
+  /// to proceed, but must keep this discrepancy visible until corrected.
+  List<int> weekdayMismatchColumns(
+    RosterGridCandidate table,
+    List<DateTime> reviewedDates,
+  ) {
+    if (reviewedDates.length != table.columns.length) {
+      throw ArgumentError('Reviewed date count must match roster columns.');
+    }
+    final mismatches = <int>[];
+    for (var index = 0; index < table.columns.length; index++) {
+      final weekday = table.columns[index].weekday;
+      if (weekday != null && weekday != reviewedDates[index].weekday) {
+        mismatches.add(index);
+      }
+    }
+    return mismatches;
+  }
+
   List<List<OcrTextToken>> _groupRows(Iterable<OcrTextToken> source) {
     final ordered = source.toList()
       ..sort((a, b) => a.centerY.compareTo(b.centerY));
     final heights = ordered.map((token) => token.bottom - token.top).toList()
       ..sort();
     final medianHeight = heights.isEmpty ? 0 : heights[heights.length ~/ 2];
-    final rowTolerance = (medianHeight * .9).clamp(.004, .014).toDouble();
+    // Keep closely stacked title/date rows separate. PDF and OCR boxes often
+    // have different glyph heights, so a 90% height tolerance can combine two
+    // adjacent baselines and turn a 15-day header into a few duplicate dates.
+    final rowTolerance = (medianHeight * .75).clamp(.004, .012).toDouble();
     final rows = <List<OcrTextToken>>[];
     for (final token in ordered) {
       if (rows.isEmpty ||
@@ -455,74 +1657,755 @@ class RosterGridImportParser {
     return rows;
   }
 
-  List<RosterGridRow> _dataRows(
-    List<List<OcrTextToken>> rows,
-    int headerIndex,
-    List<double> centers,
+  List<List<OcrTextToken>> _associateShiftedCellRows(
+    Iterable<List<OcrTextToken>> source,
+    List<(double, double)> cells,
   ) {
-    final firstGap = centers[1] - centers[0];
-    final lastGap = centers.last - centers[centers.length - 2];
-    final firstDateBoundary = centers.first - firstGap / 2;
-    final cells = List.generate(centers.length, (index) {
-      final left = index == 0
-          ? centers[index] - firstGap / 2
-          : (centers[index - 1] + centers[index]) / 2;
-      final right = index == centers.length - 1
-          ? centers[index] + lastGap / 2
-          : (centers[index] + centers[index + 1]) / 2;
-      return (left, right);
-    });
-    final result = <RosterGridRow>[];
-    for (final row in rows.skip(headerIndex + 1)) {
-      final label = _rowLabel(
-        row.where((token) => token.centerX <= firstDateBoundary),
-      );
-      if (label.length < 2) continue;
-      // ML Kit groups a whole horizontal line together. A name-like token
-      // inside date columns can be a second side-by-side staff row, so keep
-      // every code on that line unresolved instead of assigning it to the
-      // first label.
-      final embeddedLabel = _hasEmbeddedStaffLabel(row, firstDateBoundary);
-      final rowCells = <RosterGridCell>[];
-      var populated = false;
-      for (final bounds in cells) {
-        final text = row
-            .where(
-              (token) =>
-                  token.centerX >= bounds.$1 && token.centerX < bounds.$2,
-            )
-            .map((token) => token.text.trim())
-            .where((value) => value.isNotEmpty)
-            .join(' ')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-        populated |= text.isNotEmpty;
-        rowCells.add(
-          RosterGridCell(
-            text: text,
-            isAmbiguous: embeddedLabel || _separatorsPattern.hasMatch(text),
-          ),
-        );
+    final result = <List<OcrTextToken>>[];
+    for (final row in source) {
+      if (result.isNotEmpty &&
+          _hasCrossSourceCellReading(result.last, row, cells)) {
+        result.last.addAll(row);
+      } else {
+        result.add(List.of(row));
       }
-      if (populated) {
-        result.add(
-          RosterGridRow(label: label, cells: List.unmodifiable(rowCells)),
-        );
-      }
+    }
+    for (final row in result) {
+      row.sort((first, second) => first.left.compareTo(second.left));
     }
     return result;
   }
 
+  List<List<OcrTextToken>> _associateUnlabelledCellRows(
+    List<List<OcrTextToken>> source,
+    List<(double, double)> cells,
+    double firstDateBoundary,
+  ) {
+    if (source.length < 2 || cells.isEmpty) return source;
+    final tokenHeights =
+        source
+            .expand((row) => row)
+            .map((token) => token.bottom - token.top)
+            .where((height) => height > 0)
+            .toList()
+          ..sort();
+    if (tokenHeights.isEmpty) return source;
+    final medianHeight = tokenHeights[tokenHeights.length ~/ 2];
+    final maximumDistance = (medianHeight * 2).clamp(.01, .035).toDouble();
+    double centerY(List<OcrTextToken> row) =>
+        row.map((token) => token.centerY).reduce((a, b) => a + b) / row.length;
+
+    bool hasCellReading(List<OcrTextToken> row) => row.any(
+      (token) =>
+          token.centerX >= firstDateBoundary &&
+          cells.any(
+            (bounds) =>
+                token.centerX >= bounds.$1 &&
+                token.centerX < bounds.$2 &&
+                _isCompactCellReading(token.text),
+          ),
+    );
+
+    bool hasNameLabel(List<OcrTextToken> row) {
+      final nameTokens = row
+          .where((token) => token.centerX <= firstDateBoundary)
+          .toList(growable: false);
+      final label = _rowLabel(nameTokens);
+      return label.isNotEmpty &&
+          !_isStaffColumnHeading(label) &&
+          !_isRosterReferenceSection(label);
+    }
+
+    final labelledIndexes = [
+      for (var index = 0; index < source.length; index++)
+        if (hasNameLabel(source[index])) index,
+    ];
+    if (labelledIndexes.isEmpty) return source;
+
+    final associated = [for (final row in source) List<OcrTextToken>.of(row)];
+    final removeIndexes = <int>{};
+    for (var index = 0; index < source.length; index++) {
+      if (hasNameLabel(source[index]) || !hasCellReading(source[index])) {
+        continue;
+      }
+      final center = centerY(source[index]);
+      final nearest =
+          labelledIndexes
+              .where((candidate) => candidate != index)
+              .map(
+                (candidate) =>
+                    (candidate, (centerY(source[candidate]) - center).abs()),
+              )
+              .toList()
+            ..sort((first, second) => first.$2.compareTo(second.$2));
+      if (nearest.isEmpty || nearest.first.$2 > maximumDistance) continue;
+      if (nearest.length > 1 &&
+          nearest[1].$2 - nearest.first.$2 < maximumDistance * .2) {
+        continue;
+      }
+      associated[nearest.first.$1].addAll(source[index]);
+      associated[nearest.first.$1].sort(
+        (a, b) => a.centerX.compareTo(b.centerX),
+      );
+      removeIndexes.add(index);
+    }
+    return [
+      for (var index = 0; index < associated.length; index++)
+        if (!removeIndexes.contains(index)) associated[index],
+    ];
+  }
+
+  bool _hasCrossSourceCellReading(
+    List<OcrTextToken> firstRow,
+    List<OcrTextToken> secondRow,
+    List<(double, double)> cells,
+  ) {
+    if (!_hasOverlappingNameEvidence(firstRow, secondRow, cells.first.$1)) {
+      return false;
+    }
+    for (final bounds in cells) {
+      final firstReadings = firstRow.where(
+        (token) =>
+            token.centerX >= bounds.$1 &&
+            token.centerX < bounds.$2 &&
+            _isCompactCellReading(token.text),
+      );
+      final secondReadings = secondRow.where(
+        (token) =>
+            token.centerX >= bounds.$1 &&
+            token.centerX < bounds.$2 &&
+            _isCompactCellReading(token.text),
+      );
+      for (final first in firstReadings) {
+        for (final second in secondReadings) {
+          if (first.page != second.page ||
+              first.source == RecognitionSource.unknown ||
+              second.source == RecognitionSource.unknown ||
+              first.source == second.source ||
+              first.text.trim().toUpperCase() ==
+                  second.text.trim().toUpperCase()) {
+            continue;
+          }
+          final verticalOverlap =
+              math.min(first.bottom, second.bottom) -
+              math.max(first.top, second.top);
+          final firstHeight = first.bottom - first.top;
+          final secondHeight = second.bottom - second.top;
+          final shorterHeight = math.min(firstHeight, secondHeight);
+          final tallerHeight = math.max(firstHeight, secondHeight);
+          if (verticalOverlap > 0 &&
+              shorterHeight > 0 &&
+              tallerHeight <= shorterHeight * 2) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _hasOverlappingNameEvidence(
+    List<OcrTextToken> firstRow,
+    List<OcrTextToken> secondRow,
+    double firstCellLeft,
+  ) {
+    final firstNames = _nameEvidencePhrases(firstRow, firstCellLeft);
+    final secondNames = _nameEvidencePhrases(secondRow, firstCellLeft);
+    for (final firstEvidence in firstNames) {
+      final firstWords = _normalizedNameWords(firstEvidence.$1);
+      if (firstWords.isEmpty) continue;
+      for (final secondEvidence in secondNames) {
+        if (firstEvidence.$2 != secondEvidence.$2) continue;
+        final secondWords = _normalizedNameWords(secondEvidence.$1);
+        if (firstWords.length == secondWords.length &&
+            firstWords.containsAll(secondWords)) {
+          // Duplicate names can identify two real staff rows. Matching words
+          // alone cannot establish which physical row owns a displaced cell.
+          continue;
+        }
+        final sharedCharacters = firstWords
+            .where(secondWords.contains)
+            .fold<int>(0, (total, word) => total + word.length);
+        final shorterNameLength = math.min(
+          firstWords.fold<int>(0, (total, word) => total + word.length),
+          secondWords.fold<int>(0, (total, word) => total + word.length),
+        );
+        if (sharedCharacters < shorterNameLength * .8) continue;
+        final horizontalOverlap =
+            math.min(firstEvidence.$5, secondEvidence.$5) -
+            math.max(firstEvidence.$3, secondEvidence.$3);
+        final verticalOverlap =
+            math.min(firstEvidence.$6, secondEvidence.$6) -
+            math.max(firstEvidence.$4, secondEvidence.$4);
+        if (horizontalOverlap > 0 && verticalOverlap > 0) return true;
+      }
+    }
+    return false;
+  }
+
+  List<(String, int, double, double, double, double)> _nameEvidencePhrases(
+    List<OcrTextToken> row,
+    double firstCellLeft,
+  ) {
+    final tokens = row
+        .where((token) => token.centerX < firstCellLeft)
+        .toList(growable: false);
+    final phrases = <(String, int, double, double, double, double)>[
+      for (final token in tokens)
+        (
+          token.text,
+          token.page,
+          token.left,
+          token.top,
+          token.right,
+          token.bottom,
+        ),
+    ];
+    final byPage = <int, List<OcrTextToken>>{};
+    for (final token in tokens) {
+      byPage.putIfAbsent(token.page, () => []).add(token);
+    }
+    for (final pageTokens in byPage.values) {
+      pageTokens.sort((first, second) => first.left.compareTo(second.left));
+      final phrase = <OcrTextToken>[];
+      for (final token in pageTokens) {
+        if (phrase.isNotEmpty) {
+          final previous = phrase.last;
+          final verticalOverlap =
+              math.min(previous.bottom, token.bottom) -
+              math.max(previous.top, token.top);
+          final gap = token.left - previous.right;
+          final lineHeight = math.max(
+            previous.bottom - previous.top,
+            token.bottom - token.top,
+          );
+          if (verticalOverlap <= 0 || gap < 0 || gap > lineHeight * .8) {
+            if (phrase.length > 1) {
+              phrases.add(_namePhrase(phrase));
+            }
+            phrase
+              ..clear()
+              ..add(token);
+            continue;
+          }
+        }
+        phrase.add(token);
+      }
+      if (phrase.length > 1) {
+        phrases.add(_namePhrase(phrase));
+      }
+    }
+    return phrases;
+  }
+
+  (String, int, double, double, double, double) _namePhrase(
+    List<OcrTextToken> tokens,
+  ) => (
+    tokens.map((value) => value.text).join(' '),
+    tokens.first.page,
+    tokens.map((value) => value.left).reduce(math.min),
+    tokens.map((value) => value.top).reduce(math.min),
+    tokens.map((value) => value.right).reduce(math.max),
+    tokens.map((value) => value.bottom).reduce(math.max),
+  );
+
+  Set<String> _normalizedNameWords(String text) => {
+    for (final word in text.split(RegExp(r'\s+')))
+      word.toLowerCase().replaceAll(
+        RegExp(r'[^\p{L}\p{N}]', unicode: true),
+        '',
+      ),
+  }..removeWhere((word) => word.isEmpty);
+
+  bool _isCompactCellReading(String text) =>
+      RegExp(r'^[\p{L}\p{N}]{1,8}$', unicode: true).hasMatch(text.trim());
+
+  List<RosterGridRow> _dataRows(
+    List<List<OcrTextToken>> rows,
+    int headerIndex,
+    List<double> centers, {
+    List<OcrVisualRegion> visualRegions = const [],
+    required Map<int, String> visualLegendMappings,
+    Set<int> uncertainGapIndexes = const <int>{},
+    List<String>? unmatchedTextRows,
+  }) {
+    final firstGap = centers[1] - centers[0];
+    final lastGap = centers.last - centers[centers.length - 2];
+    final firstDateBoundary =
+        centers.first - (firstGap > .25 ? .25 : firstGap) / 2;
+    final cells = List.generate(centers.length, (index) {
+      final gapBefore = index == 0
+          ? firstGap
+          : centers[index] - centers[index - 1];
+      final gapAfter = index == centers.length - 1
+          ? lastGap
+          : centers[index + 1] - centers[index];
+      final left = centers[index] - (gapBefore > .25 ? .25 : gapBefore) / 2;
+      final right = centers[index] + (gapAfter > .25 ? .25 : gapAfter) / 2;
+      return (left, right);
+    });
+    final result = <RosterGridRow>[];
+    final detectedUnmatchedTextRows = <String>[];
+    final physicalRows = _associateUnlabelledCellRows(
+      _associateShiftedCellRows(rows.skip(headerIndex + 1), cells),
+      cells,
+      firstDateBoundary,
+    );
+    for (final row in physicalRows) {
+      final nameTokens = row
+          .where((token) => token.centerX <= firstDateBoundary)
+          .toList(growable: false);
+      final label = _rowLabel(nameTokens);
+      final markers = _rowMarkers(nameTokens);
+      if (_isRosterReferenceSection(label)) break;
+      if (_isStaffColumnHeading(label)) continue;
+      final looksLikeHeaderLabel =
+          label.length < 2 || _hasRepeatedNameComponent(nameTokens);
+      final hasLowConfidenceOcrName = nameTokens.any(
+        (token) => token.hasUncertainOcrEvidence,
+      );
+      final labelNeedsReview =
+          looksLikeHeaderLabel ||
+          hasLowConfidenceOcrName ||
+          _hasAmbiguousNameReading(nameTokens);
+      // ML Kit groups a whole horizontal line together. A name-like token
+      // inside date columns can be a second side-by-side staff row, so keep
+      // every code on that line unresolved instead of assigning it to the
+      // first label.
+      final embeddedLabel = _hasEmbeddedStaffLabel(
+        row,
+        firstDateBoundary,
+        cells.last.$2,
+      );
+      final rowCells = <RosterGridCell>[];
+      var populated = false;
+      for (final bounds in cells) {
+        final observations = row
+            .where(
+              (token) =>
+                  token.centerX >= bounds.$1 && token.centerX < bounds.$2,
+            )
+            .toList(growable: false);
+        final resolution = _resolveCellObservations(observations);
+        final text = resolution.text;
+        populated |= text.isNotEmpty;
+        final hasMultipleCodeText =
+            resolution.hasConflict || _separatorsPattern.hasMatch(text);
+        final hasUncertainColumn =
+            uncertainGapIndexes.contains(rowCells.length) ||
+            uncertainGapIndexes.contains(rowCells.length - 1) ||
+            observations.any(
+              // A decoded spreadsheet/CSV cell has an exact physical column.
+              // The inferred OCR bounds can be narrower than that cell when
+              // only two date columns exist; that does not make it ambiguous.
+              (token) =>
+                  token.geometryOrigin !=
+                      RecognitionGeometryOrigin.structuredCell &&
+                  (token.left < bounds.$1 || token.right > bounds.$2),
+            );
+        final rowTop = row.map((token) => token.top).reduce(math.min);
+        final rowBottom = row.map((token) => token.bottom).reduce(math.max);
+        final cellVisualFills = visualRegions
+            .where((region) {
+              final overlapWidth =
+                  math.min(bounds.$2, region.right) -
+                  math.max(bounds.$1, region.left);
+              final overlapHeight =
+                  math.min(rowBottom, region.bottom) -
+                  math.max(rowTop, region.top);
+              return overlapWidth > 0 &&
+                  overlapHeight > 0 &&
+                  overlapWidth * overlapHeight >=
+                      (bounds.$2 - bounds.$1) * (rowBottom - rowTop) * .12;
+            })
+            .toList(growable: false);
+        final mappedMeanings = cellVisualFills
+            .where((fill) => fill.confidence >= .8)
+            .map(
+              (fill) => _visualMeaningForFill(fill.argb, visualLegendMappings),
+            )
+            .whereType<String>()
+            .map((meaning) => meaning.trim())
+            .where((meaning) => meaning.isNotEmpty)
+            .toSet();
+        final hasUnmappedFill = cellVisualFills.any(
+          (fill) =>
+              fill.confidence < .8 ||
+              _visualMeaningForFill(fill.argb, visualLegendMappings) == null,
+        );
+        rowCells.add(
+          RosterGridCell(
+            text: text,
+            isAmbiguous:
+                embeddedLabel || hasMultipleCodeText || hasUncertainColumn,
+            hasEmbeddedStaffLabel: embeddedLabel,
+            hasMultipleCodeText: hasMultipleCodeText,
+            hasUncertainColumn: hasUncertainColumn,
+            observations: List.unmodifiable(observations),
+            alternatives: resolution.alternatives,
+            visualFills: List.unmodifiable(cellVisualFills),
+            visualMeaning: !hasUnmappedFill && mappedMeanings.length == 1
+                ? mappedMeanings.single
+                : null,
+            requiresVisualReview:
+                cellVisualFills.isNotEmpty &&
+                (hasUnmappedFill || mappedMeanings.length != 1),
+          ),
+        );
+      }
+      final hasNamedBlankScheduleRow =
+          label.trim().length >= 2 && !looksLikeHeaderLabel;
+      if (_isNarrativeNonScheduleRow(label, rowCells)) {
+        final line = [
+          label,
+          for (final cell in rowCells)
+            if (cell.text.trim().isNotEmpty) cell.text.trim(),
+        ].where((part) => part.isNotEmpty).join(' ');
+        if (line.isNotEmpty) detectedUnmatchedTextRows.add(line);
+        continue;
+      }
+      if (populated || hasNamedBlankScheduleRow) {
+        final weekdayCells = rowCells
+            .where((cell) => _isWeekdayHeaderCell(cell.text))
+            .length;
+        if (looksLikeHeaderLabel && weekdayCells * 2 >= rowCells.length) {
+          continue;
+        }
+        final unclearRowNumber =
+            result.where((candidate) => candidate.labelNeedsReview).length + 1;
+        final immutableNameObservations = List<OcrTextToken>.unmodifiable(
+          nameTokens,
+        );
+        final nameConflicts = _nameConflictGroups(nameTokens);
+        result.add(
+          RosterGridRow(
+            label: label.length < 2
+                ? 'Unclear staff row $unclearRowNumber'
+                : label,
+            rowId: _physicalRowId(row),
+            cells: List.unmodifiable(rowCells),
+            markers: List.unmodifiable(markers),
+            labelNeedsReview: labelNeedsReview,
+            nameObservations: immutableNameObservations,
+            nameConflicts: nameConflicts,
+            nameEvidenceRevision: rosterNameEvidenceRevision(
+              immutableNameObservations,
+            ),
+            detectedLabel: label,
+          ),
+        );
+      }
+    }
+    unmatchedTextRows?.addAll(detectedUnmatchedTextRows);
+    return result;
+  }
+
+  bool _isNarrativeNonScheduleRow(String label, List<RosterGridCell> cells) {
+    final labelWords = label.trim().split(RegExp(r'\s+'));
+    if (labelWords.length < 3) return false;
+    final populated = cells
+        .map((cell) => cell.text.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+    // A footer sentence can sit entirely inside the name column. Retain it
+    // as unmatched source text instead of offering it as a staff identity.
+    // Named blank staff rows are still kept for review.
+    if (populated.length < 2 &&
+        labelWords.length >= 5 &&
+        RegExp(r'[.!?;:]').hasMatch(label) &&
+        RegExp(
+          r'\b(?:only|should|must|note|notes|legend|definition|defines|contains|shown|applies)\b',
+          caseSensitive: false,
+        ).hasMatch(label)) {
+      return true;
+    }
+    if (populated.length < 2) return false;
+    final proseCells = populated.where((value) => value.contains(' '));
+    final nonScheduleCells = populated
+        .where((value) => !_looksLikeScheduleAssignment(value))
+        .length;
+    final sectionWords = labelWords
+        .map((word) => word.toLowerCase().replaceAll(RegExp(r'[^a-z]'), ''))
+        .toSet();
+    final describesDocumentStructure = sectionWords.intersection(const {
+      'staff',
+      'employee',
+      'employees',
+      'rows',
+      'columns',
+      'roster',
+      'schedule',
+      'table',
+      'entries',
+    }).isNotEmpty;
+    final sparseCaption =
+        describesDocumentStructure &&
+        nonScheduleCells > 0 &&
+        populated.length <= math.max(4, (cells.length * .55).ceil());
+    return sparseCaption ||
+        (proseCells.length >= 2 &&
+            nonScheduleCells >= 1 &&
+            (populated.any((value) => RegExp(r'[.!?;]').hasMatch(value)) ||
+                labelWords.length >= 4));
+  }
+
+  bool _looksLikeScheduleAssignment(String value) {
+    final normalized = value.trim().toLowerCase().replaceAll(
+      RegExp(r'\s+'),
+      ' ',
+    );
+    if (_isCompactCellReading(normalized)) return true;
+    if (RegExp(r'\b\d{1,2}[:.]\d{2}\b').hasMatch(normalized)) return true;
+    if (const {
+      'off',
+      'day off',
+      'rest day',
+      'sick leave',
+      'annual leave',
+      'training',
+      'public holiday',
+      'bank holiday',
+      'holiday',
+    }.contains(normalized)) {
+      return true;
+    }
+    final separatedValues = normalized.split(RegExp(r'[/|,;]'));
+    return separatedValues.length > 1 &&
+        separatedValues.every((part) => _isCompactCellReading(part.trim()));
+  }
+
+  String _physicalRowId(List<OcrTextToken> tokens) {
+    if (tokens.isEmpty) return '';
+    final page = tokens.first.page;
+    final top = tokens
+        .map((token) => token.top)
+        .reduce((a, b) => a < b ? a : b);
+    final bottom = tokens
+        .map((token) => token.bottom)
+        .reduce((a, b) => a > b ? a : b);
+    final left = tokens
+        .map((token) => token.left)
+        .reduce((a, b) => a < b ? a : b);
+    final right = tokens
+        .map((token) => token.right)
+        .reduce((a, b) => a > b ? a : b);
+    String q(double value) => (value * 100000).round().toString();
+    final key = '$page:${q(top)}:${q(bottom)}:${q(left)}:${q(right)}';
+    return 'row-${sha256.convert(utf8.encode(key)).toString().substring(0, 24)}';
+  }
+
+  List<RosterNameConflictGroup> _nameConflictGroups(List<OcrTextToken> tokens) {
+    final readings = <(String, OcrTextToken)>[];
+    for (final token in tokens) {
+      final reading = token.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (reading.isNotEmpty) readings.add((reading, token));
+    }
+    final groups = <RosterNameConflictGroup>[];
+    final used = <int>{};
+    for (var i = 0; i < readings.length; i++) {
+      if (used.contains(i)) continue;
+      final members = <int>[i];
+      for (var j = i + 1; j < readings.length; j++) {
+        if (used.contains(j) ||
+            readings[i].$1.toLowerCase() == readings[j].$1.toLowerCase() ||
+            !_samePrintedWordRegion(readings[i].$2, readings[j].$2)) {
+          continue;
+        }
+        // Avoid transitive over-grouping: every alternative must describe
+        // the same physical printed word region as every other alternative.
+        if (members.every(
+          (member) =>
+              _samePrintedWordRegion(readings[member].$2, readings[j].$2),
+        )) {
+          members.add(j);
+        }
+      }
+      if (members.length < 2) continue;
+      used.addAll(members);
+      final alternatives = members
+          .map((index) => readings[index])
+          .map(
+            (entry) => RosterReadingAlternative(
+              text: entry.$1,
+              observationIds: entry.$2.observationId == null
+                  ? const []
+                  : [entry.$2.observationId!],
+            ),
+          )
+          .toList(growable: false);
+      groups.add(RosterNameConflictGroup(alternatives: alternatives));
+    }
+    return List.unmodifiable(groups);
+  }
+
+  _CellTextResolution _resolveCellObservations(
+    List<OcrTextToken> observations,
+  ) {
+    final ordered =
+        observations
+            .where((token) => token.text.trim().isNotEmpty)
+            .toList(growable: false)
+          ..sort((a, b) => a.centerX.compareTo(b.centerX));
+    final accepted = <OcrTextToken>[];
+    final conflictingTokens = <OcrTextToken>[];
+    var hasConflict = false;
+
+    for (final token in ordered) {
+      final normalized = token.text
+          .trim()
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .toLowerCase();
+      var duplicate = false;
+      for (final previous in accepted) {
+        if (!_overlappingObservationBounds(previous, token)) continue;
+        final previousText = previous.text
+            .trim()
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .toLowerCase();
+        if (previousText == normalized) {
+          duplicate = true;
+          break;
+        }
+        hasConflict = true;
+        conflictingTokens
+          ..add(previous)
+          ..add(token);
+      }
+      if (!duplicate) accepted.add(token);
+    }
+
+    final text = accepted
+        .map((token) => token.text.trim())
+        .where((value) => value.isNotEmpty)
+        .join(hasConflict ? ' / ' : ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final alternativesByText = <String, RosterReadingAlternative>{};
+    for (final token in conflictingTokens) {
+      final value = token.text.trim();
+      final key = value.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      final previous = alternativesByText[key];
+      final ids = {
+        ...?previous?.observationIds,
+        if (token.observationId != null) token.observationId!,
+      };
+      alternativesByText[key] = RosterReadingAlternative(
+        text: previous?.text ?? value,
+        observationIds: List.unmodifiable(ids),
+      );
+    }
+    return _CellTextResolution(
+      text: text,
+      hasConflict: hasConflict,
+      alternatives: List.unmodifiable(alternativesByText.values),
+    );
+  }
+
+  bool _overlappingObservationBounds(OcrTextToken first, OcrTextToken second) {
+    if (first.page != second.page) return false;
+    final horizontalOverlap =
+        (first.right < second.right ? first.right : second.right) -
+        (first.left > second.left ? first.left : second.left);
+    final verticalOverlap =
+        (first.bottom < second.bottom ? first.bottom : second.bottom) -
+        (first.top > second.top ? first.top : second.top);
+    final intersection =
+        (horizontalOverlap > 0 ? horizontalOverlap : 0) *
+        (verticalOverlap > 0 ? verticalOverlap : 0);
+    final firstArea =
+        (first.right - first.left).abs() * (first.bottom - first.top).abs();
+    final secondArea =
+        (second.right - second.left).abs() * (second.bottom - second.top).abs();
+    final smallerArea = firstArea < secondArea ? firstArea : secondArea;
+    // The Android PDF/OCR merge keeps different readings when at least 15% of
+    // the smaller token overlaps. Use the same evidence threshold here: the
+    // PDF and raster boxes can be shifted by font metrics, but still describe
+    // one printed code in this already-resolved physical cell.
+    return smallerArea > 0 && intersection / smallerArea >= .15;
+  }
+
+  bool _isRosterReferenceSection(String label) => const {
+    'shift legend',
+    'shift legends',
+    'shift definitions',
+    'code definitions',
+    'code legend',
+    'code legends',
+    'shift codes',
+    'permanent supervisor',
+    'permanent supervisors',
+    'acting supervisor',
+    'acting supervisors',
+    'supervisor',
+    'supervisors',
+    'supervisor list',
+    'coworkers',
+    'co-workers',
+    'staff',
+    'staff list',
+    'employees',
+    'employee list',
+  }.contains(label.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' '));
+
+  bool _isStaffColumnHeading(String label) => const {
+    'employee',
+    'employee name',
+    'employee names',
+    'employee no',
+    'employee number',
+    'name',
+    'name of employee',
+    'staff name',
+    'staff names',
+    'staff no',
+    'staff number',
+    'worker name',
+  }.contains(label.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' '));
+
+  bool _isWeekdayHeaderCell(String value) => const {
+    'mon',
+    'monday',
+    'tue',
+    'tues',
+    'tuesday',
+    'wed',
+    'wednesday',
+    'thu',
+    'thur',
+    'thurs',
+    'thursday',
+    'fri',
+    'friday',
+    'sat',
+    'saturday',
+    'sun',
+    'sunday',
+  }.contains(value.trim().toLowerCase());
+
   String _rowLabel(Iterable<OcrTextToken> source) {
     final words = <(String, OcrTextToken)>[];
     for (final token in source) {
-      for (final rawWord in token.text.split(RegExp(r'\s+'))) {
-        final word = rawWord.replaceAll(RegExp(r'^[!$|]+|[!$|]+$'), '').trim();
-        if (word.isEmpty || !RegExp(r'[A-Za-zÀ-ÿ]').hasMatch(word)) continue;
+      final rawWords = token.text.split(RegExp(r'\s+'));
+      for (final rawWord in rawWords) {
+        final word = rawWord
+            .replaceAll(RegExp(r'^[!$|]+|[!$|]+$'), '')
+            .replaceAll(RegExp(r'[*†‡]+$'), '')
+            .trim();
+        if (word.isEmpty ||
+            (!RegExp(r'[A-Za-zÀ-ÿ]').hasMatch(word) &&
+                !RegExp(r'^\d{2,}$').hasMatch(word))) {
+          continue;
+        }
         if (_looksLikeRosterMarker((word, token))) continue;
         final normalized = word.toLowerCase();
-        final isRepeatedCopy = words.any((existing) {
-          if (existing.$1.toLowerCase() != normalized) return false;
+        var repeatedCopyIndex = -1;
+        for (var index = 0; index < words.length; index++) {
+          final existing = words[index];
+          // Words split from one OCR line share the line's full bounding box,
+          // so its geometry cannot establish that two name parts are copies.
+          // Preserve every word from that token, even when spellings are close.
+          if (identical(existing.$2, token)) continue;
+          final sameText = existing.$1.toLowerCase() == normalized;
           final previous = existing.$2;
           final overlapWidth =
               (previous.right < token.right ? previous.right : token.right) -
@@ -543,89 +2426,219 @@ class RosterGridImportParser {
           final smallerArea = previousArea < tokenArea
               ? previousArea
               : tokenArea;
-          final verticalDistance = (previous.centerY - token.centerY).abs();
-          final horizontalGap = (previous.right <= token.left)
-              ? token.left - previous.right
-              : (token.right <= previous.left)
-              ? previous.left - token.right
-              : 0.0;
-          final nearbyRepeatedWord =
-              verticalDistance <= .015 && horizontalGap <= .03;
-          return (smallerArea > 0 && intersection / smallerArea >= .1) ||
-              nearbyRepeatedWord;
-        });
-        if (!isRepeatedCopy) words.add((word, token));
-      }
-    }
-    final cleanedWords = <(String, OcrTextToken)>[];
-    for (final candidate in words) {
-      if (cleanedWords.isNotEmpty) {
-        final previous = cleanedWords.last;
-        if (previous.$1.toLowerCase() == candidate.$1.toLowerCase()) {
-          continue;
-        }
-        if (_looksLikeRepeatedOcrWord(previous, candidate)) {
-          if (candidate.$1.length > previous.$1.length) {
-            cleanedWords[cleanedWords.length - 1] = candidate;
+          final overlappingExactCopy =
+              sameText && smallerArea > 0 && intersection / smallerArea >= .1;
+          if (overlappingExactCopy) {
+            repeatedCopyIndex = index;
+            break;
           }
-          continue;
+        }
+        if (repeatedCopyIndex < 0) {
+          words.add((word, token));
         }
       }
-      cleanedWords.add(candidate);
     }
-    return cleanedWords.map((word) => word.$1).join(' ');
+    // Only exact overlapping observations corroborate one another enough to
+    // deduplicate. Conflicting spellings remain visible as alternatives;
+    // nearby, similar words are never silently deleted as OCR fragments.
+    final label = StringBuffer();
+    for (var index = 0; index < words.length; index++) {
+      if (index > 0) {
+        final previous = words[index - 1];
+        final current = words[index];
+        label.write(
+          previous.$1.toLowerCase() != current.$1.toLowerCase() &&
+                  !identical(previous.$2, current.$2) &&
+                  _samePrintedWordRegion(previous.$2, current.$2)
+              ? ' / '
+              : ' ',
+        );
+      }
+      label.write(words[index].$1);
+    }
+    return label.toString();
   }
 
-  bool _looksLikeRepeatedOcrWord(
-    (String, OcrTextToken) previous,
-    (String, OcrTextToken) candidate,
-  ) {
-    if (previous.$1.length < 5 || candidate.$1.length < 5) return false;
-    final left = previous.$1.toLowerCase();
-    final right = candidate.$1.toLowerCase();
-    if (!_editDistanceAtMostOne(left, right)) return false;
-    final a = previous.$2;
-    final b = candidate.$2;
-    final verticalDistance = (a.centerY - b.centerY).abs();
-    final horizontalGap = a.right <= b.left
-        ? b.left - a.right
-        : b.right <= a.left
-        ? a.left - b.right
-        : 0.0;
-    return verticalDistance <= .015 && horizontalGap <= .06;
+  bool _samePrintedWordRegion(OcrTextToken first, OcrTextToken second) {
+    final overlapWidth =
+        (first.right < second.right ? first.right : second.right) -
+        (first.left > second.left ? first.left : second.left);
+    final overlapHeight =
+        (first.bottom < second.bottom ? first.bottom : second.bottom) -
+        (first.top > second.top ? first.top : second.top);
+    final intersection =
+        (overlapWidth > 0 ? overlapWidth : 0) *
+        (overlapHeight > 0 ? overlapHeight : 0);
+    final firstArea = (first.right - first.left) * (first.bottom - first.top);
+    final secondArea =
+        (second.right - second.left) * (second.bottom - second.top);
+    final smallerArea = firstArea < secondArea ? firstArea : secondArea;
+    final maxHeight = (first.bottom - first.top) > (second.bottom - second.top)
+        ? first.bottom - first.top
+        : second.bottom - second.top;
+    final maxWidth = (first.right - first.left) > (second.right - second.left)
+        ? first.right - first.left
+        : second.right - second.left;
+    return smallerArea > 0 &&
+        intersection / smallerArea >= .82 &&
+        (first.centerY - second.centerY).abs() <= maxHeight * .25 &&
+        (first.centerX - second.centerX).abs() <= maxWidth * .5;
   }
 
-  bool _editDistanceAtMostOne(String left, String right) {
-    if ((left.length - right.length).abs() > 1) return false;
-    var leftIndex = 0;
-    var rightIndex = 0;
-    var edits = 0;
-    while (leftIndex < left.length && rightIndex < right.length) {
-      if (left[leftIndex] == right[rightIndex]) {
-        leftIndex++;
-        rightIndex++;
-        continue;
-      }
-      edits++;
-      if (edits > 1) return false;
-      if (left.length > right.length) {
-        leftIndex++;
-      } else if (right.length > left.length) {
-        rightIndex++;
-      } else {
-        leftIndex++;
-        rightIndex++;
+  bool _hasAmbiguousNameReading(List<OcrTextToken> source) {
+    final words = <(String, OcrTextToken)>[];
+    for (final token in source) {
+      for (final rawWord in token.text.split(RegExp(r'\s+'))) {
+        final word = rawWord
+            .replaceAll(RegExp(r'^[!$|]+|[!$|]+$'), '')
+            .replaceAll(RegExp(r'[*†‡]+$'), '')
+            .trim();
+        if (word.isEmpty || _looksLikeRosterMarker((word, token))) continue;
+        for (final previous in words) {
+          if (identical(previous.$2, token) ||
+              previous.$1.toLowerCase() == word.toLowerCase()) {
+            continue;
+          }
+          final verticallyAligned =
+              (previous.$2.centerY - token.centerY).abs() <= .015;
+          final horizontalGap = previous.$2.right <= token.left
+              ? token.left - previous.$2.right
+              : token.right <= previous.$2.left
+              ? previous.$2.left - token.right
+              : 0.0;
+          if (_samePrintedWordRegion(previous.$2, token) ||
+              (verticallyAligned &&
+                  horizontalGap <= .005 &&
+                  (_isShortOcrFragment(previous.$1, word) ||
+                      _isRepeatedLetterVariant(previous.$1, word) ||
+                      _isOneLetterExtension(previous.$1, word)))) {
+            return true;
+          }
+        }
+        words.add((word, token));
       }
     }
-    if (leftIndex < left.length || rightIndex < right.length) edits++;
-    return edits <= 1;
+    return false;
+  }
+
+  bool _hasRepeatedNameComponent(List<OcrTextToken> source) {
+    final seen = <(String, OcrTextToken)>[];
+    for (final token in source) {
+      for (final rawWord in token.text.split(RegExp(r'\s+'))) {
+        final word = rawWord
+            .replaceAll(RegExp(r'^[!$|]+|[!$|]+$'), '')
+            .replaceAll(RegExp(r'[*†‡]+$'), '')
+            .trim()
+            .toLowerCase();
+        if (word.isEmpty || _looksLikeRosterMarker((word, token))) continue;
+        for (final previous in seen) {
+          if (previous.$1 != word) continue;
+          // Preserve a repeated component from one OCR line, but do not let
+          // it pass as a confirmed identity. The words share the line box,
+          // so geometry cannot establish whether it is a real double name or
+          // an OCR duplication; the user must review it.
+          if (identical(previous.$2, token)) return true;
+          final overlapWidth =
+              (previous.$2.right < token.right
+                  ? previous.$2.right
+                  : token.right) -
+              (previous.$2.left > token.left ? previous.$2.left : token.left);
+          final overlapHeight =
+              (previous.$2.bottom < token.bottom
+                  ? previous.$2.bottom
+                  : token.bottom) -
+              (previous.$2.top > token.top ? previous.$2.top : token.top);
+          final previousArea =
+              (previous.$2.right - previous.$2.left) *
+              (previous.$2.bottom - previous.$2.top);
+          final tokenArea =
+              (token.right - token.left) * (token.bottom - token.top);
+          final smallerArea = previousArea < tokenArea
+              ? previousArea
+              : tokenArea;
+          if (smallerArea > 0 &&
+              overlapWidth > 0 &&
+              overlapHeight > 0 &&
+              overlapWidth * overlapHeight / smallerArea >= .1) {
+            continue;
+          }
+          return true;
+        }
+        seen.add((word, token));
+      }
+    }
+    return false;
+  }
+
+  List<String> _rowMarkers(Iterable<OcrTextToken> source) {
+    final markers = <String>[];
+    for (final token in source) {
+      for (final rawWord in token.text.split(RegExp(r'\s+'))) {
+        final match = RegExp(r'[!#$*†‡]+$').firstMatch(rawWord);
+        final marker = match?.group(0);
+        if (marker != null && !markers.contains(marker)) markers.add(marker);
+      }
+    }
+    return markers;
+  }
+
+  bool _isShortOcrFragment(String first, String second) {
+    final firstLetters = first.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
+    final secondLetters = second.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
+    if (firstLetters.isEmpty || secondLetters.isEmpty) return false;
+    final shorter = firstLetters.length <= secondLetters.length
+        ? firstLetters
+        : secondLetters;
+    final longer = firstLetters.length > secondLetters.length
+        ? firstLetters
+        : secondLetters;
+    // Two-letter tail fragments occur when OCR returns the end of a longer
+    // name word as a second, nearly touching box (for example, Anthony + ny).
+    // The geometry gate in the caller keeps real separated name parts intact.
+    return shorter.length >= 2 &&
+        longer.length >= 6 &&
+        shorter.length * 2 <= longer.length &&
+        (longer.startsWith(shorter) || longer.endsWith(shorter));
+  }
+
+  bool _isRepeatedLetterVariant(String first, String second) {
+    final firstLetters = first.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
+    final secondLetters = second.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
+    if ((firstLetters.length - secondLetters.length).abs() != 1) return false;
+    final longer = firstLetters.length > secondLetters.length
+        ? firstLetters
+        : secondLetters;
+    final shorter = firstLetters.length < secondLetters.length
+        ? firstLetters
+        : secondLetters;
+    if (longer.length < 6) return false;
+    for (var index = 0; index < longer.length - 1; index++) {
+      if (longer[index] == longer[index + 1] &&
+          longer.replaceRange(index, index + 1, '') == shorter) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _isOneLetterExtension(String first, String second) {
+    final firstLetters = first.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
+    final secondLetters = second.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
+    if ((firstLetters.length - secondLetters.length).abs() != 1) return false;
+    final shorter = firstLetters.length < secondLetters.length
+        ? firstLetters
+        : secondLetters;
+    final longer = firstLetters.length > secondLetters.length
+        ? firstLetters
+        : secondLetters;
+    // OCR can split one printed name into a near-complete token and its
+    // one-letter-longer reading (for example, "Chandle" + "Chandler").
+    // The caller also requires the boxes to nearly touch on the same line.
+    return shorter.length >= 6 && longer.startsWith(shorter);
   }
 
   bool _looksLikeRosterMarker((String, OcrTextToken) candidate) {
     final text = candidate.$1.toLowerCase();
-    // Decorative roster marks after names can be recognized as an S or "Is"
-    // even when OCR gives them a full-width text box.
-    if (text == 's' || text == 'is') return true;
     final token = candidate.$2;
     final width = token.right - token.left;
     final height = token.bottom - token.top;
@@ -709,6 +2722,7 @@ class RosterGridImportParser {
               right: next.right,
               bottom: token.bottom,
               page: token.page,
+              source: token.source,
             ),
             header,
           ),
@@ -722,20 +2736,71 @@ class RosterGridImportParser {
         )
         .map((entry) => (entry.token.left, entry.token.right))
         .toList();
+    final explicitYearHeaders = result
+        .where(
+          (entry) => entry.header.month != null && entry.header.year != null,
+        )
+        .toList(growable: false);
     result.removeWhere((entry) {
       final isDayOnly = entry.header.month == null && entry.header.year == null;
-      return isDayOnly &&
-          compoundBounds.any(
-            (bounds) =>
-                entry.token.centerX >= bounds.$1 &&
-                entry.token.centerX <= bounds.$2,
+      final isMonthDayPrefix =
+          entry.header.month != null &&
+          entry.header.year == null &&
+          explicitYearHeaders.any(
+            (moreSpecific) =>
+                moreSpecific.header.month == entry.header.month &&
+                moreSpecific.header.day == entry.header.day &&
+                moreSpecific.header.year != null &&
+                entry.token.centerX >= moreSpecific.token.left &&
+                entry.token.centerX <= moreSpecific.token.right,
           );
+      return isMonthDayPrefix ||
+          (isDayOnly &&
+              compoundBounds.any(
+                (bounds) =>
+                    entry.token.centerX >= bounds.$1 &&
+                    entry.token.centerX <= bounds.$2,
+              ));
     });
+    String headerIdentity(_RosterDateHeader header) =>
+        '${header.year}-${header.month}-${header.day}';
+
+    final distinctHeaderSpacings = <double>[];
+    for (final entry in result) {
+      final nearestDifferentHeader = result
+          .where(
+            (other) =>
+                headerIdentity(other.header) != headerIdentity(entry.header),
+          )
+          .map((other) => (other.token.centerX - entry.token.centerX).abs())
+          .where((distance) => distance > 0)
+          .fold<double?>(null, (nearest, distance) {
+            if (nearest == null || distance < nearest) return distance;
+            return nearest;
+          });
+      if (nearestDifferentHeader != null) {
+        distinctHeaderSpacings.add(nearestDifferentHeader);
+      }
+    }
+    distinctHeaderSpacings.sort();
+    final medianHeaderSpacing = distinctHeaderSpacings.isEmpty
+        ? 0.0
+        : distinctHeaderSpacings[distinctHeaderSpacings.length ~/ 2];
+    // PDF text and OCR often locate the same printed date a few pixels apart.
+    // Merge only observations that are close relative to this row's column
+    // spacing; a repeated date in a separate table remains ambiguous.
+    final duplicateHeaderTolerance = math.min(.02, medianHeaderSpacing * .3);
     final unique = <String, _RosterHeaderToken>{};
     for (final entry in result) {
-      final key =
-          '${entry.header.year}-${entry.header.month}-${entry.header.day}-${entry.token.centerX.toStringAsFixed(3)}';
-      unique.putIfAbsent(key, () => entry);
+      final headerKey = headerIdentity(entry.header);
+      final nearbyDuplicate = unique.entries.any((existing) {
+        if (!existing.key.startsWith('$headerKey@')) return false;
+        return (existing.value.token.centerX - entry.token.centerX).abs() <=
+            duplicateHeaderTolerance;
+      });
+      if (nearbyDuplicate) continue;
+      final key = '$headerKey@${entry.token.centerX.toStringAsFixed(6)}';
+      unique[key] = entry;
     }
     return unique.values.toList();
   }
@@ -769,29 +2834,138 @@ class RosterGridImportParser {
     List<List<OcrTextToken>> rows,
     int dateRowIndex,
   ) {
-    final start = (dateRowIndex - 2).clamp(0, dateRowIndex);
-    final text = rows
-        .skip(start)
-        .take(dateRowIndex - start)
-        .map((row) => row.map((token) => token.text).join(' '))
-        .join(' ');
-    final match = RegExp(
-      r'\b([a-z]+)\s*[,/-]?\s*(\d{4})\b|\b(\d{4})\s*[,/-]?\s*([a-z]+)\b',
+    final text = _dateContextText(rows, dateRowIndex);
+    final monthPattern = RegExp(
+      r'\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\b',
       caseSensitive: false,
-    ).firstMatch(text);
-    if (match == null) return null;
-    final monthText = match.group(1) ?? match.group(4)!;
-    if (!_monthNamePattern.hasMatch(monthText) ||
-        _monthNamePattern.firstMatch(monthText)!.start != 0 ||
-        _monthNamePattern.firstMatch(monthText)!.end != monthText.length) {
-      return null;
-    }
-    final month = _monthNumber(monthText);
-    final year = int.tryParse(match.group(2) ?? match.group(3)!);
+    );
+    final months = monthPattern.allMatches(text).toList();
+    final years = RegExp(r'\b(?:19|20)\d{2}\b').allMatches(text).toList();
+    if (months.isEmpty || years.isEmpty) return null;
+    final pair = [
+      for (final month in months)
+        for (final year in years)
+          (
+            month,
+            year,
+            (month.end <= year.start
+                    ? year.start - month.end
+                    : month.start - year.end)
+                .abs(),
+          ),
+    ].reduce((left, right) => left.$3 <= right.$3 ? left : right);
+    // Month and year may be separated by a roster date range such as
+    // "December 1st till 15th 2026", but should remain part of the same
+    // nearby heading rather than unrelated page text.
+    if (pair.$3 > 80) return null;
+    final month = _monthNumber(pair.$1.group(1)!);
+    final year = int.tryParse(pair.$2.group(0)!);
     return month == null || year == null
         ? null
         : _RosterDateHeader(day: 1, month: month, year: year);
   }
+
+  _RosterDateRange? _explicitDateRangeContext(
+    List<List<OcrTextToken>> rows,
+    int dateRowIndex,
+    _RosterDateHeader? monthYear,
+  ) {
+    if (monthYear?.year == null) return null;
+    final text = _dateContextText(
+      rows,
+      dateRowIndex,
+    ).replaceAll(RegExp(r'\s+'), ' ').trim();
+    const month =
+        r'(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)';
+    final match = RegExp(
+      '\\b($month)\\s+([1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\s*(?:to|till?|through|until|[-–—])\\s*(?:($month)\\s*)?([1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (match == null) return null;
+    final startMonth = _monthNumber(match.group(1)!);
+    final endMonth = match.group(3) == null
+        ? startMonth
+        : _monthNumber(match.group(3)!);
+    final startDay = int.tryParse(match.group(2)!);
+    final endDay = int.tryParse(match.group(4)!);
+    if (startMonth == null ||
+        endMonth == null ||
+        startDay == null ||
+        endDay == null) {
+      return null;
+    }
+    final contextualYear = monthYear!.year!;
+    // When a year is printed beside one month in a cross-year range, attach
+    // it to that month. If the context cannot distinguish the endpoints, do
+    // not guess which calendar year the printed year describes.
+    final yearIsForStart = monthYear.month == startMonth;
+    final yearIsForEnd = monthYear.month == endMonth;
+    if (startMonth != endMonth &&
+        startMonth > endMonth &&
+        yearIsForStart == yearIsForEnd) {
+      return null;
+    }
+    final startYear = startMonth > endMonth
+        ? (yearIsForStart ? contextualYear : contextualYear - 1)
+        : contextualYear;
+    final endYear = startMonth > endMonth ? startYear + 1 : contextualYear;
+    final startDate = DateTime(startYear, startMonth, startDay);
+    final endDate = DateTime(endYear, endMonth, endDay);
+    if (startDate.year != startYear ||
+        startDate.month != startMonth ||
+        startDate.day != startDay ||
+        endDate.year != endYear ||
+        endDate.month != endMonth ||
+        endDate.day != endDay ||
+        endDate.isBefore(startDate)) {
+      return null;
+    }
+    final span = endDate.difference(startDate).inDays + 1;
+    if (span < 3 || span > 31) return null;
+    return _RosterDateRange(start: startDate, end: endDate);
+  }
+
+  String _dateContextText(List<List<OcrTextToken>> rows, int dateRowIndex) {
+    final start = (dateRowIndex - 2).clamp(0, dateRowIndex);
+    final nearby = rows
+        .skip(start)
+        .take(dateRowIndex - start)
+        .map((row) => row.map((token) => token.text).join(' '))
+        .join(' ');
+    if (_hasExplicitNamedDateRange(nearby)) return nearby;
+
+    // PDF text and OCR can split a title, subtitle and schedule heading into
+    // separate physical rows. If the nearest two rows omit the title, look
+    // back within a small page-height window for one unambiguous month/year
+    // date range instead of dropping the document's explicit date anchor.
+    double rowCenter(List<OcrTextToken> row) =>
+        (row.map((token) => token.top).reduce(math.min) +
+            row.map((token) => token.bottom).reduce(math.max)) /
+        2;
+    final headerY = rowCenter(rows[dateRowIndex]);
+    final preceding = rows
+        .take(dateRowIndex)
+        .where((row) => headerY - rowCenter(row) <= .25)
+        .toList(growable: false);
+    final maxWindow = math.min(4, preceding.length);
+    for (var count = 1; count <= maxWindow; count++) {
+      final text = preceding
+          .skip(preceding.length - count)
+          .map((row) => row.map((token) => token.text).join(' '))
+          .join(' ');
+      if (_hasExplicitNamedDateRange(text) &&
+          _monthNamePattern.hasMatch(text) &&
+          RegExp(r'\b(?:19|20)\d{2}\b').hasMatch(text)) {
+        return text;
+      }
+    }
+    return nearby;
+  }
+
+  bool _hasExplicitNamedDateRange(String text) => RegExp(
+    r'\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s+(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s*(?:to|till?|through|until|[-–—])\s*(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s*)?(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b',
+    caseSensitive: false,
+  ).hasMatch(text);
 
   int? _monthNumber(String text) {
     final value = text.toLowerCase().substring(0, 3);
@@ -838,17 +3012,395 @@ class RosterGridImportParser {
     );
   }
 
+  bool _potentiallyRecoverableDateRun(List<_RosterHeaderToken> dateTokens) {
+    final ordinarySpacings = <double>[];
+    for (var index = 1; index < dateTokens.length; index++) {
+      final difference = _sameMonthDayDifference(
+        dateTokens[index - 1].header,
+        dateTokens[index].header,
+      );
+      final spacing =
+          dateTokens[index].token.centerX - dateTokens[index - 1].token.centerX;
+      if (difference == 1 && spacing > 0 && spacing <= .25) {
+        ordinarySpacings.add(spacing);
+      }
+    }
+    if (ordinarySpacings.isEmpty) return false;
+    ordinarySpacings.sort();
+    final typicalSpacing = ordinarySpacings[ordinarySpacings.length ~/ 2];
+    for (var index = 1; index < dateTokens.length; index++) {
+      final difference = _sameMonthDayDifference(
+        dateTokens[index - 1].header,
+        dateTokens[index].header,
+      );
+      final spacing =
+          dateTokens[index].token.centerX - dateTokens[index - 1].token.centerX;
+      if (difference == 1) {
+        final ratio = spacing / typicalSpacing;
+        if (ratio < .65 || ratio > 1.6) return false;
+        continue;
+      }
+      if (difference < 2 || difference > 3) return false;
+      final expectedRatio = difference.toDouble();
+      final ratio = spacing / typicalSpacing;
+      if ((ratio - expectedRatio).abs() > expectedRatio * .20) return false;
+    }
+    return true;
+  }
+
+  /// Inserts a missing middle column only when neighboring dates uniquely
+  /// imply it, measured spacing supports the slot, and multiple staff rows
+  /// contain aligned content. Edge dates are never inferred here.
+  _PhysicalHeaderRecovery _recoverPhysicalHeaders(
+    List<_RosterHeaderToken> dateTokens,
+    List<List<OcrTextToken>> followingRows,
+  ) {
+    if (dateTokens.isEmpty) {
+      return const _PhysicalHeaderRecovery([], <int>{});
+    }
+    final ordinarySpacings = <double>[];
+    for (var index = 1; index < dateTokens.length; index++) {
+      final dayDifference = _sameMonthDayDifference(
+        dateTokens[index - 1].header,
+        dateTokens[index].header,
+      );
+      final spacing =
+          dateTokens[index].token.centerX - dateTokens[index - 1].token.centerX;
+      if (dayDifference == 1 && spacing > 0 && spacing <= .25) {
+        ordinarySpacings.add(spacing);
+      }
+    }
+    ordinarySpacings.sort();
+    final typicalSpacing = ordinarySpacings.isEmpty
+        ? null
+        : ordinarySpacings[ordinarySpacings.length ~/ 2];
+
+    final headers = <_PhysicalRosterHeader>[];
+    final recoveredGaps = <int>{};
+    for (var index = 0; index < dateTokens.length; index++) {
+      final current = dateTokens[index];
+      headers.add(
+        _PhysicalRosterHeader(
+          header: current.header,
+          centerX: current.token.centerX,
+          token: current.token,
+        ),
+      );
+      if (index + 1 >= dateTokens.length || typicalSpacing == null) continue;
+
+      final next = dateTokens[index + 1];
+      final dayDifference = _sameMonthDayDifference(
+        current.header,
+        next.header,
+      );
+      final missingCount = dayDifference - 1;
+      if (missingCount < 1 || missingCount > 2) continue;
+      final expectedSlots = missingCount + 1;
+      final observedGap = next.token.centerX - current.token.centerX;
+      final expectedGap = typicalSpacing * expectedSlots;
+      if ((observedGap - expectedGap).abs() > expectedGap * .20) continue;
+
+      final proposed = <_PhysicalRosterHeader>[];
+      var supported = true;
+      for (var missingIndex = 1; missingIndex <= missingCount; missingIndex++) {
+        final centerX =
+            current.token.centerX + observedGap * missingIndex / expectedSlots;
+        if (_alignedContentRows(followingRows, centerX, typicalSpacing * .30) <
+            2) {
+          supported = false;
+          break;
+        }
+        final currentDate =
+            current.header.year != null && current.header.month != null
+            ? DateTime(
+                current.header.year!,
+                current.header.month!,
+                current.header.day,
+              )
+            : null;
+        final inferredDate = currentDate == null
+            ? null
+            : DateTime(
+                currentDate.year,
+                currentDate.month,
+                currentDate.day + missingIndex,
+              );
+        proposed.add(
+          _PhysicalRosterHeader(
+            header: _RosterDateHeader(
+              // Use calendar arithmetic for explicitly dated columns so a
+              // recovered date crossing a month or year boundary remains a
+              // valid civil date. Keep partial headings unconfirmed and
+              // conservative; the review flow can map those dates later.
+              day: inferredDate?.day ?? current.header.day + missingIndex,
+              month:
+                  inferredDate?.month ??
+                  current.header.month ??
+                  next.header.month,
+              year:
+                  inferredDate?.year ?? current.header.year ?? next.header.year,
+            ),
+            centerX: centerX,
+            // Cross-month/year recovery needs an explicit check. Preserve the
+            // existing geometry-based acceptance for within-month gaps.
+            needsDateConfirmation:
+                inferredDate != null &&
+                (inferredDate.year != current.header.year ||
+                    inferredDate.month != current.header.month),
+          ),
+        );
+      }
+      if (supported) {
+        headers.addAll(proposed);
+        recoveredGaps.add(index);
+      }
+    }
+    return _PhysicalHeaderRecovery(
+      List.unmodifiable(headers),
+      Set.unmodifiable(recoveredGaps),
+    );
+  }
+
+  List<_PhysicalRosterHeader>? _recoverExplicitRangeColumns(
+    List<_RosterHeaderToken> dateTokens,
+    _RosterDateRange range,
+    List<List<OcrTextToken>> followingRows,
+  ) {
+    if (dateTokens.length < 2) {
+      return null;
+    }
+    final expectedDays = range.end.difference(range.start).inDays + 1;
+    if (expectedDays < 3 || expectedDays > 31) return null;
+
+    final expectedDates = [
+      for (var offset = 0; offset < expectedDays; offset++)
+        DateTime(range.start.year, range.start.month, range.start.day + offset),
+    ];
+    final observed = <int, OcrTextToken>{};
+    for (final entry in dateTokens) {
+      final header = entry.header;
+      final matches = [
+        for (var index = 0; index < expectedDates.length; index++)
+          if (expectedDates[index].day == header.day &&
+              (header.month == null ||
+                  expectedDates[index].month == header.month) &&
+              (header.year == null || expectedDates[index].year == header.year))
+            index,
+      ];
+      if (matches.length != 1 || observed.containsKey(matches.single)) {
+        return null;
+      }
+      observed[matches.single] = entry.token;
+    }
+    if (observed.length < 2) return null;
+
+    final spacingEstimates = <double>[];
+    final observedIndexes = observed.keys.toList()..sort();
+    for (var leftIndex = 0; leftIndex < observedIndexes.length; leftIndex++) {
+      for (
+        var rightIndex = leftIndex + 1;
+        rightIndex < observedIndexes.length;
+        rightIndex++
+      ) {
+        final leftDay = observedIndexes[leftIndex];
+        final rightDay = observedIndexes[rightIndex];
+        final distance =
+            observed[rightDay]!.centerX - observed[leftDay]!.centerX;
+        if (distance <= 0) return null;
+        spacingEstimates.add(distance / (rightDay - leftDay));
+      }
+    }
+    spacingEstimates.sort();
+    final spacing = spacingEstimates[spacingEstimates.length ~/ 2];
+    if (spacing < .025 || spacing > .25) return null;
+
+    final origins = [
+      for (final index in observedIndexes)
+        observed[index]!.centerX - index * spacing,
+    ]..sort();
+    final origin = origins[origins.length ~/ 2];
+    for (final index in observedIndexes) {
+      final expectedCenter = origin + index * spacing;
+      if ((expectedCenter - observed[index]!.centerX).abs() > spacing * .20) {
+        return null;
+      }
+    }
+
+    final centers = [
+      for (var offset = 0; offset < expectedDays; offset++)
+        origin + offset * spacing,
+    ];
+    final firstBoundary = centers.first - spacing / 2;
+    final lastBoundary = centers.last + spacing / 2;
+    if (firstBoundary < 0 || lastBoundary > 1) return null;
+
+    final staffRows = <List<OcrTextToken>>[];
+    for (final row in followingRows) {
+      final labelTokens = row
+          .where((token) => token.centerX < firstBoundary)
+          .toList(growable: false);
+      final label = _rowLabel(labelTokens);
+      if (label.length < 2 || _isRosterReferenceSection(label)) continue;
+      if (row.any(
+        (token) =>
+            token.centerX >= firstBoundary && token.centerX <= lastBoundary,
+      )) {
+        staffRows.add(row);
+      }
+    }
+    if (staffRows.length < 2) return null;
+
+    for (var offset = 0; offset < expectedDays; offset++) {
+      if (observed.containsKey(offset)) continue;
+      final center = centers[offset];
+      final supportedRows = staffRows.where((row) {
+        return row.any(
+          (token) => (token.centerX - center).abs() <= spacing * .30,
+        );
+      }).length;
+      if (supportedRows < 2) return null;
+    }
+
+    return List.unmodifiable([
+      for (var offset = 0; offset < expectedDays; offset++)
+        () {
+          final date = expectedDates[offset];
+          final token = observed[offset];
+          return _PhysicalRosterHeader(
+            header: _RosterDateHeader(
+              day: date.day,
+              month: date.month,
+              year: date.year,
+            ),
+            centerX: token?.centerX ?? centers[offset],
+            token: token,
+            // Even when cell geometry strongly supports reconstructing a
+            // missing header, the date itself was not printed in the
+            // document. Keep that recovered date visible for confirmation
+            // instead of treating the inferred column as fully verified.
+            needsDateConfirmation: token == null,
+          );
+        }(),
+    ]);
+  }
+
+  int _sameMonthDayDifference(_RosterDateHeader left, _RosterDateHeader right) {
+    if (left.month != null &&
+        right.month != null &&
+        left.year != null &&
+        right.year != null) {
+      final leftDate = DateTime(left.year!, left.month!, left.day);
+      final rightDate = DateTime(right.year!, right.month!, right.day);
+      if (leftDate.year != left.year ||
+          leftDate.month != left.month ||
+          leftDate.day != left.day ||
+          rightDate.year != right.year ||
+          rightDate.month != right.month ||
+          rightDate.day != right.day) {
+        return 0;
+      }
+      return rightDate.difference(leftDate).inDays;
+    }
+    if ((left.month == null ||
+            right.month == null ||
+            left.month == right.month) &&
+        (left.year == null || right.year == null || left.year == right.year)) {
+      return right.day - left.day;
+    }
+    return 0;
+  }
+
+  int _alignedContentRows(
+    List<List<OcrTextToken>> rows,
+    double centerX,
+    double tolerance,
+  ) {
+    var supportedRows = 0;
+    for (final row in rows) {
+      final hasAlignedContent = row.any(
+        (token) => (token.centerX - centerX).abs() <= tolerance,
+      );
+      if (hasAlignedContent) supportedRows++;
+    }
+    return supportedRows;
+  }
+
+  /// Keeps a date run visible when a gap is suspicious but cannot be safely
+  /// reconstructed. The neighboring parsed cells remain marked for review.
+  bool _reasonableColumnsWithUncertainHeaders(
+    List<_RosterHeaderToken> dateTokens,
+  ) => _missingHeaderGapIndexes(dateTokens).isNotEmpty;
+
+  Set<int> _missingHeaderGapIndexes(List<_RosterHeaderToken> dateTokens) {
+    if (dateTokens.length < 4) return const {};
+    final gaps = [
+      for (var index = 1; index < dateTokens.length; index++)
+        dateTokens[index].token.centerX - dateTokens[index - 1].token.centerX,
+    ];
+    if (gaps.any((gap) => gap < .025 || gap > .25)) return const {};
+    final sortedGaps = [...gaps]..sort();
+    final typicalGap = sortedGaps[sortedGaps.length ~/ 2];
+    if (typicalGap <= 0) return const {};
+    final missing = <int>[];
+    for (var index = 0; index < gaps.length; index++) {
+      if (gaps[index] <= typicalGap * 1.6) continue;
+      final dayDifference =
+          dateTokens[index + 1].header.day - dateTokens[index].header.day;
+      final ratio = gaps[index] / typicalGap;
+      if (dayDifference != 2 || ratio < 1.7 || ratio > 2.3) {
+        return const {};
+      }
+      missing.add(index);
+    }
+    if (missing.isEmpty || missing.length > 2) return const {};
+    for (var index = 0; index < gaps.length; index++) {
+      if (missing.contains(index)) continue;
+      if (gaps[index] < typicalGap * .65 || gaps[index] > typicalGap * 1.6) {
+        return const {};
+      }
+    }
+    return missing.toSet();
+  }
+
+  bool _reasonableSparseTwoColumns(List<double> centers) {
+    if (centers.length != 2) return false;
+    final gap = (centers.last - centers.first).abs();
+    return gap >= .025 && gap <= .95;
+  }
+
   bool _hasEmbeddedStaffLabel(
     List<OcrTextToken> row,
     double firstDateBoundary,
+    double lastDateBoundary,
   ) {
     final insideDateColumns =
-        row.where((token) => token.centerX >= firstDateBoundary).toList()
+        row
+            .where(
+              (token) =>
+                  token.centerX >= firstDateBoundary &&
+                  token.centerX <= lastDateBoundary,
+            )
+            .toList()
           ..sort((a, b) => a.left.compareTo(b.left));
     for (var index = 0; index < insideDateColumns.length; index++) {
       final token = insideDateColumns[index];
       final text = token.text.trim();
-      if (RegExp(r'^[A-Z][a-z]{2,}$').hasMatch(text)) return true;
+      final isTitleCaseWord = RegExp(r'^[A-Z][a-z]{2,}$').hasMatch(text);
+      if (isTitleCaseWord) {
+        if (index + 1 < insideDateColumns.length) {
+          final next = insideDateColumns[index + 1];
+          final nextIsTitleCaseWord = RegExp(r'^[A-Z][a-z]{2,}$')
+              .hasMatch(next.text.trim());
+          final gap = next.left - token.right;
+          if (nextIsTitleCaseWord && gap >= -.01 && gap <= .025) {
+            // A pair of adjacent name-like words is stronger evidence of a
+            // second staff label than one descriptor token (for example,
+            // "Shared") aligned beside the roster table on the same OCR row.
+            return true;
+          }
+        }
+        continue;
+      }
       final isUppercaseWord = RegExp(r'^[A-Z]{3,}$').hasMatch(text);
       final isInitial = RegExp(r'^[A-Z]$').hasMatch(text);
       if ((!isUppercaseWord && !isInitial) ||

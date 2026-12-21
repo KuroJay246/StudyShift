@@ -82,6 +82,7 @@ class ScheduleQueries {
     Iterable<ScheduleItem> items,
     DateTime now, {
     int searchDays = 366,
+    bool Function(EventOccurrence occurrence)? includeOccurrence,
   }) {
     if (searchDays < 1 || searchDays > 3660) {
       throw ArgumentError.value(
@@ -94,6 +95,7 @@ class ScheduleQueries {
     final through = today.addDays(searchDays);
     UpcomingScheduleEntry? next;
     for (final occurrence in forRange(items, today, through)) {
+      if (includeOccurrence?.call(occurrence) == false) continue;
       for (final interval in _engine.resolveOccurrence(occurrence).intervals) {
         if (!interval.start.isBefore(now) &&
             (next == null || interval.start.isBefore(next.interval.start))) {

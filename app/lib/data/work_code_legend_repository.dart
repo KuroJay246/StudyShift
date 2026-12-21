@@ -28,11 +28,8 @@ class WorkCodeLegendRepository {
         windows.any((window) => !window.isValid) ||
         !_validEffectivePeriod(entry) ||
         (windows.isEmpty &&
-            ((entry.startMinute == null) != (entry.endMinute == null))) ||
-        (windows.isEmpty && assignmentDetails.isEmpty)) {
-      throw const FormatException(
-        'Enter a code and its time range or assignment details. Check the time range.',
-      );
+            ((entry.startMinute == null) != (entry.endMinute == null)))) {
+      throw const FormatException('Enter a code and check the time range.');
     }
     if (entry.id.length > 256 ||
         employer.length > 512 ||
@@ -49,7 +46,11 @@ class WorkCodeLegendRepository {
           existing.id != entry.id &&
           existing.employer.trim().toLowerCase() == employer.toLowerCase() &&
           existing.code.trim().toUpperCase() == code.toUpperCase() &&
-          existing.overlapsEffectivePeriod(entry),
+          existing.effectiveStartDate == entry.effectiveStartDate &&
+          existing.effectiveEndDate == entry.effectiveEndDate &&
+          (existing.timeWindows.isEmpty ||
+              entry.timeWindows.isEmpty ||
+              _sameDefinitionContent(existing, entry)),
     );
     if (duplicate) {
       throw const FormatException(
@@ -94,24 +95,10 @@ class WorkCodeLegendRepository {
               entry.flightIds.length ||
           windows.length > 2 ||
           windows.any((window) => !window.isValid) ||
+          !entry.hasValidLegacyTimeEndpoints ||
           !_validEffectivePeriod(entry) ||
-          (windows.isEmpty &&
-              ((entry.startMinute == null) != (entry.endMinute == null))) ||
-          (entry.assignmentDetails.trim().isEmpty && windows.isEmpty) ||
           !seenIds.add(entry.id)) {
         throw const FormatException('Backup roster codes are invalid.');
-      }
-    }
-    for (var index = 0; index < entries.length; index++) {
-      for (var other = index + 1; other < entries.length; other++) {
-        final left = entries[index];
-        final right = entries[other];
-        if (left.employer.trim().toLowerCase() ==
-                right.employer.trim().toLowerCase() &&
-            left.code.trim().toUpperCase() == right.code.trim().toUpperCase() &&
-            left.overlapsEffectivePeriod(right)) {
-          throw const FormatException('Backup roster codes are invalid.');
-        }
       }
     }
     await database.transaction(() async {
@@ -124,13 +111,21 @@ class WorkCodeLegendRepository {
             .select(database.workCodeLegendRows)
             .get();
         final existing = existingRows.map(_fromRow).toList(growable: false);
+        final sameId = existing.where((row) => row.id == entry.id);
+        if (sameId.isNotEmpty && !_sameDefinitionContent(sameId.first, entry)) {
+          throw const FormatException(
+            'A backup roster code conflicts with a saved definition ID.',
+          );
+        }
         final duplicate = existing.any(
           (row) =>
-              row.id == entry.id ||
-              (row.employer.toLowerCase() ==
+              (row.id == entry.id && _sameDefinitionContent(row, entry)) ||
+              (row.id != entry.id &&
+                  row.employer.trim().toLowerCase() ==
                       entry.employer.trim().toLowerCase() &&
-                  row.code.toUpperCase() == entry.code.trim().toUpperCase() &&
-                  row.overlapsEffectivePeriod(entry)),
+                  row.code.trim().toUpperCase() ==
+                      entry.code.trim().toUpperCase() &&
+                  _sameDefinitionContent(row, entry)),
         );
         if (duplicate) continue;
         await database
@@ -178,7 +173,16 @@ class WorkCodeLegendRepository {
     startMinute: row.startMinute,
     endMinute: row.endMinute,
     flightIds: _decodeFlightIds(row.flightIdsJson),
-    timeWindows: _decodeTimeWindows(row.timeWindowsJson),
+    timeWindows: _decodeTimeWindows(
+      row.timeWindowsJson,
+      canUseLegacyTimeRange:
+          row.startMinute != null &&
+          row.endMinute != null &&
+          row.startMinute! >= 0 &&
+          row.startMinute! < 1440 &&
+          row.endMinute! >= 0 &&
+          row.endMinute! < 1440,
+    ),
     effectiveStartDate: _readDate(row.effectiveStartDate),
     effectiveEndDate: _readDate(row.effectiveEndDate),
   );
@@ -189,6 +193,51 @@ class WorkCodeLegendRepository {
     return (start == null || start.isValid) &&
         (end == null || end.isValid) &&
         (start == null || end == null || start.compareTo(end) <= 0);
+  }
+
+  static bool _sameDefinitionContent(
+    WorkCodeLegend left,
+    WorkCodeLegend right,
+  ) {
+    if (left.employer.trim().toLowerCase() !=
+            right.employer.trim().toLowerCase() ||
+        left.code.trim().toUpperCase() != right.code.trim().toUpperCase() ||
+        left.effectiveStartDate != right.effectiveStartDate ||
+        left.effectiveEndDate != right.effectiveEndDate) {
+      return false;
+    }
+    if (left.assignmentDetails.trim() != right.assignmentDetails.trim() ||
+        left.flightIds
+            .map((id) => id.trim().toUpperCase())
+            .toSet()
+            .difference(
+              right.flightIds.map((id) => id.trim().toUpperCase()).toSet(),
+            )
+            .isNotEmpty ||
+        right.flightIds
+            .map((id) => id.trim().toUpperCase())
+            .toSet()
+            .difference(
+              left.flightIds.map((id) => id.trim().toUpperCase()).toSet(),
+            )
+            .isNotEmpty) {
+      return false;
+    }
+    int compareWindows(WorkCodeTimeWindow a, WorkCodeTimeWindow b) {
+      final start = a.startMinute.compareTo(b.startMinute);
+      if (start != 0) return start;
+      final end = a.endMinute.compareTo(b.endMinute);
+      if (end != 0) return end;
+      return a.endDayOffset.compareTo(b.endDayOffset);
+    }
+
+    final leftWindows = [...left.timeWindows]..sort(compareWindows);
+    final rightWindows = [...right.timeWindows]..sort(compareWindows);
+    return leftWindows.length == rightWindows.length &&
+        List.generate(
+          leftWindows.length,
+          (index) => index,
+        ).every((index) => leftWindows[index] == rightWindows[index]);
   }
 
   CivilDate? _readDate(String? value) {
@@ -207,21 +256,32 @@ class WorkCodeLegendRepository {
       final id = raw.trim();
       if (id.isEmpty) continue;
       if (id.length > 32) {
-        throw const FormatException('Check the associated flight codes.');
+        throw const FormatException('Check the associated work references.');
       }
       if (!seen.add(id.toUpperCase())) continue;
       result.add(id);
     }
     if (result.length > 100) {
-      throw const FormatException('A shift code can list up to 100 flights.');
+      throw const FormatException(
+        'A shift code can have up to 100 related references.',
+      );
     }
     return result;
   }
 
   static List<String> _decodeFlightIds(String source) {
-    final decoded = jsonDecode(source);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(source);
+    } on FormatException {
+      throw const FormatException(
+        'Saved shift-code references are unreadable. No backup was created.',
+      );
+    }
     if (decoded is! List || decoded.any((value) => value is! String)) {
-      return const [];
+      throw const FormatException(
+        'Saved shift-code references have an unsupported format. No backup was created.',
+      );
     }
     return _normalizeFlightIds(decoded.cast<String>());
   }
@@ -236,23 +296,44 @@ class WorkCodeLegendRepository {
           },
       ]);
 
-  static List<WorkCodeTimeWindow> _decodeTimeWindows(String source) {
-    final decoded = jsonDecode(source);
-    if (decoded is! List || decoded.length > 2) return const [];
+  static List<WorkCodeTimeWindow> _decodeTimeWindows(
+    String source, {
+    required bool canUseLegacyTimeRange,
+  }) {
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(source);
+    } on FormatException {
+      if (canUseLegacyTimeRange) return const [];
+      throw const FormatException(
+        'Saved shift-code times are unreadable. No backup was created.',
+      );
+    }
+    if (decoded is! List || decoded.length > 2) {
+      throw const FormatException(
+        'Saved shift-code times have an unsupported format. No backup was created.',
+      );
+    }
     final windows = <WorkCodeTimeWindow>[];
     for (final value in decoded) {
       if (value is! Map ||
           value['startMinute'] is! int ||
           value['endMinute'] is! int ||
           value['endDayOffset'] is! int) {
-        return const [];
+        throw const FormatException(
+          'A saved shift-code time is incomplete. No backup was created.',
+        );
       }
       final window = WorkCodeTimeWindow(
         startMinute: value['startMinute'] as int,
         endMinute: value['endMinute'] as int,
         endDayOffset: value['endDayOffset'] as int,
       );
-      if (!window.isValid) return const [];
+      if (!window.isValid) {
+        throw const FormatException(
+          'A saved shift-code time is invalid. No backup was created.',
+        );
+      }
       windows.add(window);
     }
     return windows;

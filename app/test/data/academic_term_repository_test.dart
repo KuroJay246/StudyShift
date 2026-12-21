@@ -306,7 +306,7 @@ void main() {
               WorkCodeLegend(
                 id: 'duplicate-b',
                 employer: 'Incoming employer',
-                code: 'QA',
+                code: '',
                 assignmentDetails: 'Synthetic assignment B',
               ),
             ],

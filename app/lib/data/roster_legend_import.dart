@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../domain/work_code_legend.dart';
 import 'roster_grid_import.dart';
 
@@ -16,18 +18,74 @@ class RosterLegendDetection {
   final int ignoredRows;
 }
 
-/// Finds code/time/assignment rows only beneath an explicit "SHIFT LEGEND"
-/// heading. It proposes reference data and never writes to the database.
+class _CombinedCodePrefix {
+  const _CombinedCodePrefix({required this.codeToken, required this.timeStart});
+
+  final OcrTextToken codeToken;
+  final double timeStart;
+}
+
+/// Finds code/time/assignment rows only beneath an explicit shift-definition
+/// section heading. It proposes reference data and never writes to the database.
 class RosterLegendImportParser {
   const RosterLegendImportParser();
 
+  /// Prefer the combined observations, while retaining a positioned PDF text
+  /// legend if OCR noise prevents the combined pass from finding any codes.
+  RosterLegendDetection detectWithSelectableFallback({
+    required List<OcrTextToken> mergedTokens,
+    required List<OcrTextToken> selectableTokens,
+  }) {
+    final combined = detect(mergedTokens);
+    if (combined.definitions.isNotEmpty || selectableTokens.isEmpty) {
+      return combined;
+    }
+    final selectable = detect(selectableTokens);
+    return selectable.definitions.isNotEmpty ? selectable : combined;
+  }
+
+  static const _legendSectionHeadings = {
+    'SHIFT LEGEND',
+    'SHIFT DEFINITIONS',
+    'SHIFT DEFINITION',
+    'SHIFT CODE LEGEND',
+    'SHIFT CODE DEFINITIONS',
+    'WORK CODE LEGEND',
+  };
+
+  static const _otherSectionHeadings = {
+    'STAFF',
+    'EMPLOYEES',
+    'SUPERVISORS',
+    'PERMANENT SUPERVISORS',
+    'ACTING SUPERVISORS',
+    'SHIFT ASSIGNMENTS',
+    'COLOR KEY',
+    'COLOUR KEY',
+    'COLOR LEGEND',
+    'COLOUR LEGEND',
+    'SYMBOL KEY',
+    'SYMBOL LEGEND',
+    'VISUAL KEY',
+    'ROSTER NOTES',
+    'NOTES',
+    'TRAINING',
+    'LEAVE',
+    'DAYS OFF',
+    'CONTACTS',
+  };
+
   static final _codePattern = RegExp(r'^[A-Z0-9]{1,6}$');
   static final _timeRangePattern = RegExp(
-    r'(?<![A-Z0-9])((?:\d{1,2}:\d{2}|\d{3,4}))(?:\s*([AP])\.?M\.?)?\s*[-–]\s*((?:\d{1,2}:\d{2}|\d{3,4}))(?:\s*([AP])\.?M\.?)?(?![A-Z0-9])',
+    r'(?<![A-Z0-9])((?:\d{1,2}\s*:\s*\d{2}|\d(?:\s*\d){2,3}))(?:\s*([AP])\.?M\.?)?\s*[-–]\s*((?:\d{1,2}\s*:\s*\d{2}|\d(?:\s*\d){2,3}))(?:\s*([AP])\.?M\.?)?(?![A-Z0-9])',
     caseSensitive: false,
   );
   static final _flightPattern = RegExp(
     r'\b[A-Z]{1,3}\s*\d{2,5}(?:/\d{1,4})?\b',
+    caseSensitive: false,
+  );
+  static final _explicitNonWorkingDescriptionPattern = RegExp(
+    r'\b(?:DAY\s+OFF|OFF\s+DAY|PERSONAL\s+DAY|OFF|REST(?:ING)?\s+DAY|LEAVE|SICK(?:NESS)?(?:\s+LEAVE)?|CONTRACT\s+BREAK|UNPAID\s+BREAK|PUBLIC\s+HOLIDAY|HOLIDAY|ABSENCE|TRAINING)\b',
     caseSensitive: false,
   );
   static final _unparsedTimeFragmentPattern = RegExp(
@@ -38,8 +96,21 @@ class RosterLegendImportParser {
   /// Avoid preselecting OCR definitions whose assignment text still contains
   /// an unreadable time-like fragment. The parsed window may have come from a
   /// neighboring token; users can verify the source before selecting it.
-  bool isSafeToPreselect(WorkCodeLegend definition) =>
-      !_unparsedTimeFragmentPattern.hasMatch(definition.assignmentDetails);
+  bool isSafeToPreselect(WorkCodeLegend definition) {
+    final windows = definition.timeWindows;
+    if (!_codePattern.hasMatch(definition.code.trim().toUpperCase()) ||
+        windows.length > 2 ||
+        windows.any((window) => !window.isValid) ||
+        (windows.isEmpty && nonTimedRosterCategory(definition) == null)) {
+      return false;
+    }
+    final start = definition.effectiveStartDate;
+    final end = definition.effectiveEndDate;
+    if (start != null && end != null && start.compareTo(end) > 0) {
+      return false;
+    }
+    return !_unparsedTimeFragmentPattern.hasMatch(definition.assignmentDetails);
+  }
 
   RosterLegendDetection detect(List<OcrTextToken> tokens) {
     if (tokens.length > 50000) {
@@ -59,20 +130,32 @@ class RosterLegendImportParser {
       final rows = pageEntry.value;
       for (var headerIndex = 0; headerIndex < rows.length; headerIndex++) {
         final header = rows[headerIndex];
-        if (!_isLegendHeading(header)) continue;
+        final headerLeft = _legendHeadingLeft(header);
+        if (headerLeft == null) continue;
         hasLegendHeading = true;
-        final headerLeft = header
-            .map((token) => token.left)
-            .reduce((a, b) => a < b ? a : b);
         final headerY = _centerY(header);
+        // Adjacent schedule cells have independent baselines. Group the
+        // reference column itself so those cells cannot split a legend row.
+        final legendRows = _groupRows(
+          tokens.where(
+            (token) =>
+                token.page == pageEntry.key &&
+                token.left >= headerLeft - .015 &&
+                token.centerY > headerY + .002,
+          ),
+        );
 
-        for (
-          var rowIndex = headerIndex + 1;
-          rowIndex < rows.length;
-          rowIndex++
-        ) {
-          final row = rows[rowIndex];
-          if (_centerY(row) - headerY > .75) break;
+        for (var rowIndex = 0; rowIndex < legendRows.length; rowIndex++) {
+          final row = legendRows[rowIndex];
+          if (row.isEmpty) continue;
+          // A legend is one independent reference section. Do not let the
+          // scan continue into later staff, supervisor, leave, or notes
+          // sections merely because those rows happen to contain times.
+          if (_isFollowingSectionHeading(row)) break;
+          // Some roster templates place the code legend below the schedule
+          // table, close to the page footer. Keep the explicit legend-heading
+          // scope, but allow those bottom-of-page code rows to be collected.
+          if (_centerY(row) - headerY > .95) break;
           final parsed = _parseLegendRow(
             row,
             headerLeft: headerLeft,
@@ -100,12 +183,23 @@ class RosterLegendImportParser {
     required int page,
     required int rowIndex,
   }) {
-    final sorted = [...row]..sort((a, b) => a.left.compareTo(b.left));
+    final sorted = _deduplicateOverlappingReadings(row)
+      ..sort((a, b) => a.left.compareTo(b.left));
     final joined = sorted.map((token) => token.text.trim()).join(' ');
     final ranges = _timeRangePattern.allMatches(joined).toList();
-    if (ranges.isEmpty) return null;
+    if (ranges.isEmpty) {
+      return _parseExplicitNonWorkingRow(
+        sorted,
+        headerLeft: headerLeft,
+        page: page,
+        rowIndex: rowIndex,
+      );
+    }
     final firstRange = ranges.first;
-    final timeStart = _textOffsetToTokenLeft(sorted, joined, firstRange.start);
+    final combinedPrefix = _combinedCodePrefix(sorted, firstRange.start);
+    final timeStart =
+        combinedPrefix?.timeStart ??
+        _textOffsetToTokenLeft(sorted, joined, firstRange.start);
     if (timeStart == null) return null;
 
     final eligibleCodes = sorted.where((token) {
@@ -113,29 +207,83 @@ class RosterLegendImportParser {
       final center = token.centerX;
       return _codePattern.hasMatch(code) &&
           token.left >= headerLeft - .015 &&
-          center < timeStart &&
-          timeStart - center <= .12;
+          center < timeStart;
     }).toList();
+    if (combinedPrefix != null &&
+        combinedPrefix.codeToken.left >= headerLeft - .015 &&
+        combinedPrefix.codeToken.centerX < timeStart) {
+      eligibleCodes.add(combinedPrefix.codeToken);
+    }
     if (eligibleCodes.isEmpty) return null;
-    eligibleCodes.sort((a, b) => b.centerX.compareTo(a.centerX));
-    final codeToken = eligibleCodes.first;
-    final code = _normalize(codeToken.text);
+    final explicitUppercaseCodes = eligibleCodes
+        .where(
+          (token) => RegExp(r'^[A-Z0-9]{1,6}$').hasMatch(token.text.trim()),
+        )
+        .toList();
+    final codeCandidates = explicitUppercaseCodes.isNotEmpty
+        ? explicitUppercaseCodes
+        : eligibleCodes;
+    // A short natural-language word such as "Day" can look like a roster
+    // code after normalization. Prefer the first uppercase code cluster in
+    // the code column, while keeping split codes such as "V A" together.
+    codeCandidates.sort((a, b) => a.left.compareTo(b.left));
+    final codeCluster = <OcrTextToken>[];
+    if (explicitUppercaseCodes.isNotEmpty) {
+      for (final token in codeCandidates) {
+        if (codeCluster.isEmpty || token.left - codeCluster.last.right <= .01) {
+          codeCluster.add(token);
+        } else {
+          break;
+        }
+      }
+    } else {
+      codeCandidates.sort((a, b) => b.centerX.compareTo(a.centerX));
+      codeCluster.addAll(codeCandidates);
+    }
+    final codeToken = explicitUppercaseCodes.isNotEmpty
+        ? codeCluster.last
+        : codeCluster.first;
+    final code = identical(codeToken, combinedPrefix?.codeToken)
+        ? _normalize(codeToken.text)
+        : _joinAdjacentCodeFragments(codeCluster, codeToken);
     final tokensAfterCode = sorted
         .where((token) => token.centerX > codeToken.centerX)
         .toList();
     final rangeText = tokensAfterCode.map((token) => token.text).join(' ');
-    final parsedRanges = _timeRangePattern
-        .allMatches(rangeText)
-        .map(_timeWindow)
+    final contentAfterCode =
+        combinedPrefix != null && identical(codeToken, combinedPrefix.codeToken)
+        ? rangeText.replaceFirst(RegExp('^\\s*${RegExp.escape(code)}\\s*'), '')
+        : rangeText;
+    final rangeMatches = _timeRangePattern
+        .allMatches(contentAfterCode)
+        .toList();
+    final rowHas24HourEvidence = rangeMatches.any((match) {
+      return [match.group(1)!, match.group(3)!].any((value) {
+        final hour = _hour(value);
+        return hour != null && hour > 12;
+      });
+    });
+    final parsedRanges = rangeMatches
+        .map(
+          (match) =>
+              _timeWindow(match, rowHas24HourEvidence: rowHas24HourEvidence),
+        )
         .toList();
     if (parsedRanges.isEmpty || parsedRanges.any((window) => window == null)) {
       return null;
     }
-    final windows = parsedRanges.cast<WorkCodeTimeWindow>();
+    final windows = <WorkCodeTimeWindow>[];
+    for (final window in parsedRanges.cast<WorkCodeTimeWindow>()) {
+      // Selectable PDF text and OCR can both report the same printed time.
+      // Keep the split-shift order, but don't turn corroborating copies of an
+      // identical printed window into overlapping intervals.
+      if (!windows.contains(window)) windows.add(window);
+    }
     if (windows.any((window) => !window.isValid)) return null;
 
-    final remainder = rangeText
+    final remainder = contentAfterCode
         .replaceAll(_timeRangePattern, ' ')
+        .replaceAll(RegExp(r'(?<![A-Z0-9])/(?![A-Z0-9])'), ' ')
         .replaceAll(RegExp(r'[;|,]+'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
@@ -158,21 +306,73 @@ class RosterLegendImportParser {
     );
   }
 
-  WorkCodeTimeWindow? _timeWindow(RegExpMatch match) {
+  WorkCodeLegend? _parseExplicitNonWorkingRow(
+    List<OcrTextToken> row, {
+    required double headerLeft,
+    required int page,
+    required int rowIndex,
+  }) {
+    if (row.isEmpty || row.first.left < headerLeft - .015) return null;
+
+    final firstText = row.first.text.trim();
+    var code = _normalize(firstText);
+    var description = row.skip(1).map((token) => token.text.trim()).join(' ');
+
+    // Some recognizers put a short code and its explicit meaning in one text
+    // box. Split only a syntactically clear leading code; retain the complete
+    // remaining description for review.
+    if (!_codePattern.hasMatch(code)) {
+      final combined = RegExp(
+        r'^\s*([A-Za-z0-9]{1,6})\s*(?:[:–—-]\s*|\s+)(.+?)\s*$',
+      ).firstMatch(firstText);
+      if (combined == null) return null;
+      code = combined.group(1)!.toUpperCase();
+      description = [
+        combined.group(2)!,
+        description,
+      ].where((part) => part.trim().isNotEmpty).join(' ');
+    }
+    description = description.replaceFirst(RegExp(r'^[\s:–—-]+'), '').trim();
+    if (description.isEmpty ||
+        !_explicitNonWorkingDescriptionPattern.hasMatch(description)) {
+      return null;
+    }
+
+    return WorkCodeLegend(
+      id: 'ocr-legend-$page-$rowIndex-$code',
+      code: code,
+      assignmentDetails: description,
+      timeWindows: const [],
+    );
+  }
+
+  WorkCodeTimeWindow? _timeWindow(
+    RegExpMatch match, {
+    required bool rowHas24HourEvidence,
+  }) {
     final startText = match.group(1)!;
     final endText = match.group(3)!;
     final startMeridiem = match.group(2)?.toUpperCase();
     final endMeridiem = match.group(4)?.toUpperCase();
     final hasMeridiem = startMeridiem != null || endMeridiem != null;
     final isColonTime = startText.contains(':') || endText.contains(':');
-    final has24HourEvidence = [startText, endText].any((value) {
+    final matchHas24HourEvidence = [startText, endText].any((value) {
       final hour = _hour(value);
       return hour != null && hour > 12;
     });
-    if (isColonTime && !hasMeridiem && !has24HourEvidence) return null;
+    final assume24Hour = rowHas24HourEvidence || matchHas24HourEvidence;
+    if (isColonTime && !hasMeridiem && !assume24Hour) return null;
 
-    final starts = _parseClockCandidates(startText, startMeridiem);
-    final ends = _parseClockCandidates(endText, endMeridiem);
+    final starts = _parseClockCandidates(
+      startText,
+      startMeridiem,
+      assume24Hour: assume24Hour,
+    );
+    final ends = _parseClockCandidates(
+      endText,
+      endMeridiem,
+      assume24Hour: assume24Hour,
+    );
     if (starts.isEmpty || ends.isEmpty) return null;
     final durations = [
       for (final start in starts)
@@ -188,7 +388,11 @@ class RosterLegendImportParser {
     );
   }
 
-  List<int> _parseClockCandidates(String value, String? meridiem) {
+  List<int> _parseClockCandidates(
+    String value,
+    String? meridiem, {
+    required bool assume24Hour,
+  }) {
     final hour = _hour(value);
     final minute = _minute(value);
     if (hour == null || minute == null || minute > 59) return const [];
@@ -198,6 +402,7 @@ class RosterLegendImportParser {
       return [((hour % 12) + (meridiem == 'P' ? 12 : 0)) * 60 + minute];
     }
     if (hour > 23) return const [];
+    if (assume24Hour) return [hour * 60 + minute];
     if (hour == 0 || hour > 12 || !value.contains(':')) {
       return [hour * 60 + minute];
     }
@@ -208,14 +413,20 @@ class RosterLegendImportParser {
   }
 
   int? _hour(String value) {
-    if (value.contains(':')) return int.tryParse(value.split(':').first);
-    final digits = value.padLeft(4, '0');
+    final normalized = value.replaceAll(RegExp(r'\s+'), '');
+    if (normalized.contains(':')) {
+      return int.tryParse(normalized.split(':').first);
+    }
+    final digits = normalized.padLeft(4, '0');
     return int.tryParse(digits.substring(0, 2));
   }
 
   int? _minute(String value) {
-    if (value.contains(':')) return int.tryParse(value.split(':').last);
-    final digits = value.padLeft(4, '0');
+    final normalized = value.replaceAll(RegExp(r'\s+'), '');
+    if (normalized.contains(':')) {
+      return int.tryParse(normalized.split(':').last);
+    }
+    final digits = normalized.padLeft(4, '0');
     return int.tryParse(digits.substring(2));
   }
 
@@ -247,8 +458,47 @@ class RosterLegendImportParser {
     var height = (tokens.first.bottom - tokens.first.top).abs();
     for (final token in tokens.skip(1)) {
       final tokenHeight = (token.bottom - token.top).abs();
-      final tolerance = (height > 0 ? height : tokenHeight).clamp(.002, .012);
-      if ((token.centerY - currentY).abs() > tolerance) {
+      final referenceHeight = height > 0 && tokenHeight > 0
+          ? (height < tokenHeight ? height : tokenHeight)
+          : (height > tokenHeight ? height : tokenHeight);
+      // Selectable PDF text can place the code-column baseline lower than the
+      // description/time columns. Allow that modest vertical offset, but begin
+      // a new row when another code follows an already complete code/time row.
+      final tolerance = (referenceHeight * 1.2).clamp(.002, .016);
+      final currentCodes = current
+          .where(
+            (item) => RegExp(r'^[A-Z0-9]{1,6}$').hasMatch(item.text.trim()),
+          )
+          .toList();
+      final incomingCode = RegExp(r'^[A-Z0-9]{1,6}$')
+          .hasMatch(token.text.trim());
+      final currentSorted = [...current]
+        ..sort((a, b) => a.left.compareTo(b.left));
+      final currentJoined = currentSorted
+          .map((item) => item.text.trim())
+          .join(' ');
+      final firstRange = _timeRangePattern.firstMatch(currentJoined);
+      final currentTimeStart = firstRange == null
+          ? null
+          : _textOffsetToTokenLeft(
+              currentSorted,
+              currentJoined,
+              firstRange.start,
+            );
+      final incomingIsInCodeColumn =
+          currentTimeStart != null && token.centerX < currentTimeStart;
+      final adjacentCodeFragment = currentCodes.any((code) {
+        final gap = token.left - code.right;
+        return gap >= -.002 && gap <= .01;
+      });
+      final startsNextDefinition =
+          _containsTimeRange(current) &&
+          currentCodes.isNotEmpty &&
+          incomingCode &&
+          incomingIsInCodeColumn &&
+          !adjacentCodeFragment;
+      if ((token.centerY - currentY).abs() > tolerance ||
+          startsNextDefinition) {
         current.sort((a, b) => a.left.compareTo(b.left));
         rowGroups.add(current);
         current = <OcrTextToken>[];
@@ -269,9 +519,57 @@ class RosterLegendImportParser {
   }
 
   bool _isLegendHeading(List<OcrTextToken> row) {
-    final text = row.map((token) => token.text).join(' ').toUpperCase();
-    return RegExp(r'\bSHIFT\s+LEGEND\b').hasMatch(text);
+    return _legendHeadingLeft(row) != null;
   }
+
+  double? _legendHeadingLeft(List<OcrTextToken> row) {
+    final sorted = [...row]..sort((a, b) => a.left.compareTo(b.left));
+    for (var start = 0; start < sorted.length; start++) {
+      final endLimit = math.min(sorted.length, start + 4);
+      for (var end = start + 1; end <= endLimit; end++) {
+        final text = _normalizedSectionHeading(sorted.sublist(start, end));
+        // OCR commonly confuses the F with E in this bold all-caps heading.
+        if (_legendSectionHeadings.contains(text) ||
+            RegExp(r'^SHI[FE]T\s+LEGEND$').hasMatch(text)) {
+          final headingLeft = sorted[start].left;
+          // A centered legend title can sit to the right of its code column.
+          // When the calendar header is alongside it, the gutter after the
+          // last numbered date separates the schedule from the legend.
+          if (start >= 2) {
+            final last = int.tryParse(sorted[start - 1].text.trim());
+            final previous = int.tryParse(sorted[start - 2].text.trim());
+            final dateRight = sorted[start - 1].right;
+            if (last != null &&
+                last >= 2 &&
+                last <= 31 &&
+                previous == last - 1 &&
+                dateRight < headingLeft) {
+              return (dateRight + headingLeft) / 2;
+            }
+          }
+          return headingLeft;
+        }
+      }
+    }
+    return null;
+  }
+
+  bool _isFollowingSectionHeading(List<OcrTextToken> row) {
+    final text = _normalizedSectionHeading(row);
+    if (_containsTimeRange(row)) return false;
+    // A second independent code-definition heading closes the previous
+    // section; the outer scan will then process the new section on its own.
+    return _isLegendHeading(row) || _otherSectionHeadings.contains(text);
+  }
+
+  String _normalizedSectionHeading(List<OcrTextToken> row) => row
+      .map((token) => token.text.trim())
+      .where((token) => token.isNotEmpty)
+      .join(' ')
+      .toUpperCase()
+      .replaceAll(RegExp(r'[^A-Z0-9 ]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
 
   bool _containsTimeRange(List<OcrTextToken> row) =>
       _timeRangePattern.hasMatch(row.map((token) => token.text).join(' '));
@@ -292,9 +590,102 @@ class RosterLegendImportParser {
     return null;
   }
 
+  _CombinedCodePrefix? _combinedCodePrefix(
+    List<OcrTextToken> tokens,
+    int rangeStart,
+  ) {
+    var textOffset = 0;
+    for (final token in tokens) {
+      final text = token.text.trim();
+      final rangeOffset = rangeStart - textOffset;
+      if (rangeOffset > 0 && rangeOffset <= text.length) {
+        final code = text.substring(0, rangeOffset).trim();
+        final width = token.right - token.left;
+        if (!_codePattern.hasMatch(code) || width <= 0) return null;
+        final splitX = token.left + width * rangeOffset / text.length;
+        return _CombinedCodePrefix(
+          codeToken: OcrTextToken(
+            text: code,
+            left: token.left,
+            top: token.top,
+            right: splitX,
+            bottom: token.bottom,
+            page: token.page,
+          ),
+          timeStart: splitX,
+        );
+      }
+      textOffset += text.length + 1;
+    }
+    return null;
+  }
+
+  List<OcrTextToken> _deduplicateOverlappingReadings(
+    List<OcrTextToken> tokens,
+  ) {
+    final unique = <OcrTextToken>[];
+    for (final token in tokens) {
+      final duplicate = unique.any((known) {
+        if (known.page != token.page ||
+            _normalize(known.text) != _normalize(token.text)) {
+          return false;
+        }
+        final overlapX = math.max(
+          0.0,
+          math.min(known.right, token.right) - math.max(known.left, token.left),
+        );
+        final overlapY = math.max(
+          0.0,
+          math.min(known.bottom, token.bottom) - math.max(known.top, token.top),
+        );
+        final narrowerWidth = math.min(
+          known.right - known.left,
+          token.right - token.left,
+        );
+        final shorterHeight = math.min(
+          known.bottom - known.top,
+          token.bottom - token.top,
+        );
+        return narrowerWidth > 0 &&
+            shorterHeight > 0 &&
+            overlapX / narrowerWidth >= .7 &&
+            overlapY / shorterHeight >= .5;
+      });
+      if (!duplicate) unique.add(token);
+    }
+    return unique;
+  }
+
   double _centerY(List<OcrTextToken> row) =>
       row.map((token) => token.centerY).reduce((a, b) => a + b) / row.length;
 
   String _normalize(String text) =>
-      text.trim().replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
+      text.trim().replaceAll(RegExp(r'\s+'), '').toUpperCase();
+
+  String _joinAdjacentCodeFragments(
+    List<OcrTextToken> codesNearTime,
+    OcrTextToken rightmost,
+  ) {
+    final ordered = [...codesNearTime]
+      ..sort((a, b) => a.left.compareTo(b.left));
+    final rightmostIndex = ordered.indexOf(rightmost);
+    if (rightmostIndex < 0) return _normalize(rightmost.text);
+
+    final fragments = <String>[_normalize(rightmost.text)];
+    var nextLeft = rightmost.left;
+    for (var index = rightmostIndex - 1; index >= 0; index--) {
+      final previous = ordered[index];
+      final fragment = _normalize(previous.text);
+      final gap = nextLeft - previous.right;
+      if (fragment.length != 1 ||
+          !RegExp(r'^[A-Z0-9]$').hasMatch(fragment) ||
+          gap < -.005 ||
+          gap > .01) {
+        break;
+      }
+      fragments.insert(0, fragment);
+      nextLeft = previous.left;
+    }
+    return fragments.join();
+  }
 }

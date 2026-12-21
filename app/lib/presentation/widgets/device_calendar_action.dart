@@ -11,12 +11,16 @@ class DeviceCalendarAction extends StatelessWidget {
     required this.occurrenceDate,
     required this.resolvedIntervals,
     required this.use24Hour,
+    this.compact = false,
+    this.vertical = false,
   });
 
   final ScheduleItem item;
   final CivilDate occurrenceDate;
   final List<ResolvedInterval> resolvedIntervals;
   final bool use24Hour;
+  final bool compact;
+  final bool vertical;
 
   Future<void> _add(BuildContext context) async {
     var intervalIndex = 0;
@@ -102,14 +106,40 @@ class DeviceCalendarAction extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: double.infinity,
-    child: OutlinedButton.icon(
-      onPressed: () => _add(context),
-      icon: const Icon(Icons.event_available_outlined),
-      label: const Text('Add to device calendar'),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final label = compact ? 'Add to calendar' : 'Add to device calendar';
+    final button = vertical
+        ? OutlinedButton(
+            onPressed: () => _add(context),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.event_available_outlined, size: 20),
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  maxLines: 2,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            ),
+          )
+        : OutlinedButton.icon(
+            onPressed: () => _add(context),
+            icon: const Icon(Icons.event_available_outlined),
+            label: Text(
+              label,
+              maxLines: compact ? 1 : null,
+              overflow: compact ? TextOverflow.ellipsis : null,
+            ),
+          );
+    final action = Tooltip(message: 'Add to device calendar', child: button);
+    return compact ? action : SizedBox(width: double.infinity, child: action);
+  }
 }
 
 String _categoryLabel(ScheduleItem item) => switch (item.kind) {

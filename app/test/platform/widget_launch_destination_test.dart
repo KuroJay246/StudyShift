@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/platform/widget_launch_destination.dart';
 
+import 'dart:async';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('app.shiftstudy/widget');
@@ -37,4 +39,23 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'falls back when the native widget destination never responds',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            channel,
+            (_) => Completer<Object?>().future,
+          );
+
+      expect(
+        const WidgetLaunchDestinationBridge().getInitialDestination().timeout(
+          const Duration(seconds: 2),
+        ),
+        completion(isNull),
+      );
+    },
+  );
 }

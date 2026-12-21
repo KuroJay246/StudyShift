@@ -31,6 +31,20 @@ String formatInterval(
 bool preferenceUses24Hour(AppPreferences? preferences, BuildContext context) =>
     preferences?.use24HourTime ?? MediaQuery.alwaysUse24HourFormatOf(context);
 
+String overtimeRateName(double multiplier) {
+  if (multiplier == 1.5) return 'Time-and-a-half';
+  final rate = multiplier.toString().replaceFirst(RegExp(r'\.0$'), '');
+  if (multiplier > 1) return 'Premium ($rate×)';
+  return 'Hours above threshold ($rate×)';
+}
+
+String overtimeRateHoursLabel(double multiplier) {
+  if (multiplier == 1.5) return 'Time-and-a-half hours';
+  final rate = multiplier.toString().replaceFirst(RegExp(r'\.0$'), '');
+  if (multiplier > 1) return 'Premium hours ($rate×)';
+  return 'Hours above threshold ($rate×)';
+}
+
 String formatWeekRange(
   MaterialLocalizations localizations,
   CivilDate weekStart,
@@ -92,6 +106,7 @@ String workCategoryName(WorkCategory category) => switch (category) {
   WorkCategory.leave => 'Leave',
   WorkCategory.dayOff => 'Day off',
   WorkCategory.overtime => 'Overtime',
+  WorkCategory.callOut => 'Call-out',
 };
 
 String scheduleItemContextLabel(ScheduleItem item) => switch (item.kind) {

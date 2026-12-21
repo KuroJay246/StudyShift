@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -76,13 +78,13 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text('Set the area for today’s forecast'), findsOneWidget);
+    expect(find.text('Current area'), findsOneWidget);
+    expect(find.text('Search for a place'), findsOneWidget);
+    expect(find.text('Choose a place'), findsNothing);
     expect(
-      find.text(
-        'Approximate coordinates are sent only when you choose a place or '
-        'refresh weather. '
-        'StudyShift never uses background location.',
-      ),
-      findsOneWidget,
+      find.textContaining('Approximate coordinates are sent'),
+      findsNothing,
     );
     expect(service.searches, 0);
     expect(service.forecasts, 0);
@@ -91,7 +93,7 @@ void main() {
       isNot(true),
     );
 
-    await tester.tap(find.text('Choose a place'));
+    await tester.tap(find.text('Search for a place'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Bridgetown');
     await tester.tap(find.text('Search'));
@@ -154,6 +156,80 @@ void main() {
     final saved = await PreferencesRepository(database).load();
     expect(saved.effectiveWeatherLayout, WeatherLayout.moreDetails);
     expect(saved.showWeatherWindSpeed, isTrue);
+  });
+
+  testWidgets('weather settings shows the configured current area by name', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    await PreferencesRepository(database).setWeatherLocation(
+      jsonEncode({
+        'name': 'Sample Bay',
+        'label': 'Sample Bay, Sample Region',
+        'latitude': 1.1,
+        'longitude': 2.2,
+      }),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: const WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Current area'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('weather-current-area')),
+        matching: find.text('Sample Bay, Sample Region'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('weather settings shows a concise fallback for an unnamed area', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    await PreferencesRepository(database).setWeatherLocation(
+      jsonEncode({
+        'name': 'Current area',
+        'label': 'Approximate device location',
+        'latitude': 13.1,
+        'longitude': -59.6,
+      }),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: const WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Approximate location'), findsOneWidget);
+    expect(find.text('Place name unavailable'), findsNothing);
   });
 
   testWidgets('saved weather places stay evenly spaced on a narrow screen', (
@@ -245,12 +321,20 @@ void main() {
     await tester.tap(find.text('Use my location'));
     await tester.pumpAndSettle();
     expect(locationRequests, 0);
+    expect(
+      find.text(
+        'One-time approximate location for this forecast. Coordinates go to '
+        'Open-Meteo; Android may use a geocoding service to name the area. '
+        'No background tracking.',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Use location'));
     await tester.pumpAndSettle();
 
     final saved = await PreferencesRepository(database).load();
     expect(locationRequests, 1);
-    expect(saved.weatherLocationJson, contains('Current area'));
+    expect(saved.weatherLocationJson, contains('Approximate location'));
     expect(saved.weatherEnabled, isTrue);
   });
 
@@ -297,6 +381,6 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Choose a place manually'), findsOneWidget);
+    expect(find.text('Search for a place'), findsOneWidget);
   });
 }

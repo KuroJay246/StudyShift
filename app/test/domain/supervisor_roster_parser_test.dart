@@ -43,6 +43,30 @@ Synthetic Acting One
     expect(result.first.type, SupervisorType.permanent);
   });
 
+  test('preserves repeated name components in text-only supervisor rows', () {
+    final result = parser.parse('''
+Permanent Supervisors:
+Jordan Holder Holder
+Acting Supervisors:
+''');
+
+    expect(result.map((entry) => entry.name), ['Jordan Holder Holder']);
+  });
+
+  test('retains the same name under conflicting explicit roles', () {
+    final result = parser.parse('''
+Permanent Supervisors:
+Jordan Holder
+Acting Supervisors:
+Jordan Holder
+''');
+
+    expect(result.map((entry) => (entry.name, entry.type)).toList(), [
+      ('Jordan Holder', SupervisorType.permanent),
+      ('Jordan Holder', SupervisorType.acting),
+    ]);
+  });
+
   test('does not infer supervisor groups from unsectioned roster names', () {
     final result = parser.parse('''
 Synthetic Person One
@@ -65,6 +89,25 @@ acting supervisors:
     expect(result.map((entry) => (entry.name, entry.type)).toList(), [
       ('Janelle Example', SupervisorType.permanent),
       ('Kai Example', SupervisorType.acting),
+    ]);
+  });
+
+  test('stops a supervisor section before roster and code tables', () {
+    final result = parser.parse('''
+Permanent Supervisors:
+Synthetic Permanent One
+Acting Supervisors:
+Synthetic Acting One
+SHIFT LEGEND
+A1
+07:00-10:00 / 13:00-16:00
+OFF
+24 Nov 2026
+''');
+
+    expect(result.map((entry) => (entry.name, entry.type)).toList(), [
+      ('Synthetic Permanent One', SupervisorType.permanent),
+      ('Synthetic Acting One', SupervisorType.acting),
     ]);
   });
 }

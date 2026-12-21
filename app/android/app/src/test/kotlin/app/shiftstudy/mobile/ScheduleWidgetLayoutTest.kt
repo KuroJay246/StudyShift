@@ -5,8 +5,121 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
+    @Test
+    fun widgetTimeLabelsFollowAndroidHourFormat() {
+        val afternoon = LocalTime.of(14, 30)
+        assertEquals("14:30", afternoon.format(widgetTimeFormatter(true)))
+        assertEquals("2:30 PM", afternoon.format(widgetTimeFormatter(false)))
+    }
+
+    @Test
+    fun configurationPreviewUsesActualLauncherBoundsWhenAvailable() {
+        val bounds = scheduleWidgetPreviewBounds(
+            actualWidthDp = 168f,
+            actualHeightDp = 194f,
+            fallbackWidthDp = 352f,
+            fallbackHeightDp = 100f,
+        )
+
+        assertEquals(168f, bounds.widthDp)
+        assertEquals(194f, bounds.heightDp)
+        val layout = scheduleWidgetLayout(bounds.widthDp, bounds.heightDp)
+        assertEquals(ScheduleWidgetLayout.TALL_NARROW, layout)
+        assertTrue(scheduleWidgetUsesCompactEmptyCopy(bounds.widthDp, layout))
+        assertEquals(
+            R.string.schedule_widget_empty_work_compact,
+            scheduleWidgetEmptyResources(
+                ScheduleWidgetConfigureActivity.CONTENT_WORK,
+                scheduleWidgetUsesCompactEmptyCopy(bounds.widthDp, layout),
+            ).first,
+        )
+    }
+
+    @Test
+    fun configurationPreviewUsesProviderBoundsWhenLauncherBoundsAreMissing() {
+        val bounds = scheduleWidgetPreviewBounds(
+            actualWidthDp = 0f,
+            actualHeightDp = 0f,
+            fallbackWidthDp = 110f,
+            fallbackHeightDp = 110f,
+        )
+
+        assertEquals(110f, bounds.widthDp)
+        assertEquals(110f, bounds.heightDp)
+        assertEquals(ScheduleWidgetLayout.COMPACT, scheduleWidgetLayout(bounds.widthDp, bounds.heightDp))
+    }
+
+    @Test
+    fun selectedSchedulePreviewPreservesTheLauncherLayoutShape() {
+        val nextEvent = widgetConfigurationPreviewBounds(
+            ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT,
+            maxWidthDp = 320f,
+        )
+        val today = widgetConfigurationPreviewBounds(
+            ScheduleWidgetConfigureActivity.TYPE_TODAY,
+            maxWidthDp = 320f,
+        )
+
+        assertEquals(160f, nextEvent.widthDp, 0.01f)
+        assertEquals(160f, nextEvent.heightDp, 0.01f)
+        assertEquals(320f, today.widthDp, 0.01f)
+        assertEquals(160f, today.heightDp, 0.01f)
+        assertEquals(2f, today.widthDp / today.heightDp, 0.01f)
+    }
+
+    @Test
+    fun newScheduleWidgetUsesRecommendedPreviewSize() {
+        val recommended = widgetConfigurationPreviewBounds(
+            ScheduleWidgetConfigureActivity.TYPE_TODAY,
+            maxWidthDp = 320f,
+        )
+        val bounds = scheduleWidgetConfigurationPreviewBounds(
+            hasSavedConfiguration = false,
+            recommendedBounds = recommended,
+            actualWidthDp = 160f,
+            actualHeightDp = 110f,
+            maxPreviewWidthDp = 320f,
+        )
+
+        assertEquals(320f, bounds.widthDp, 0.01f)
+        assertEquals(160f, bounds.heightDp, 0.01f)
+    }
+
+    @Test
+    fun reconfiguredScheduleWidgetUsesItsActualLauncherSize() {
+        val recommended = widgetConfigurationPreviewBounds(
+            ScheduleWidgetConfigureActivity.TYPE_TODAY,
+            maxWidthDp = 320f,
+        )
+        val bounds = scheduleWidgetConfigurationPreviewBounds(
+            hasSavedConfiguration = true,
+            recommendedBounds = recommended,
+            actualWidthDp = 168f,
+            actualHeightDp = 194f,
+            maxPreviewWidthDp = 320f,
+        )
+
+        assertEquals(168f, bounds.widthDp, 0.01f)
+        assertEquals(194f, bounds.heightDp, 0.01f)
+    }
+
+    @Test
+    fun oversizedLauncherAllocationIsScaledWithoutChangingItsShape() {
+        val bounds = scheduleWidgetConfigurationPreviewBounds(
+            hasSavedConfiguration = true,
+            recommendedBounds = ScheduleWidgetPreviewBounds(320f, 160f),
+            actualWidthDp = 400f,
+            actualHeightDp = 200f,
+            maxPreviewWidthDp = 320f,
+        )
+
+        assertEquals(320f, bounds.widthDp, 0.01f)
+        assertEquals(160f, bounds.heightDp, 0.01f)
+    }
+
     @Test
     fun deadlineWidgetIncludesTheNearestDateOnlyDeadline() {
         val today = LocalDate.parse("2026-11-15")
@@ -58,9 +171,9 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
-    fun widgetAcceptsSnapshotSchemaSevenForLongRangeDateOnlyDeadlines() {
-        assertEquals(true, isSupportedWidgetSnapshotSchema(7))
-        assertEquals(false, isSupportedWidgetSnapshotSchema(8))
+    fun widgetAcceptsSnapshotSchemaEightForLongRangeDateOnlyDeadlines() {
+        assertEquals(true, isSupportedWidgetSnapshotSchema(8))
+        assertEquals(false, isSupportedWidgetSnapshotSchema(9))
     }
 
     @Test
@@ -125,6 +238,150 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun earlyCompletedShiftDoesNotRemainInTodayOrNextEventWidgets() {
+        val today = LocalDate.parse("2026-11-14")
+        val events = listOf(
+            ScheduleWidgetEvent(
+                id = "completed-shift", kind = "work", title = "Finished early",
+                localDate = today, isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(10_000, 30_000)),
+                isCompleted = true,
+            ),
+            ScheduleWidgetEvent(
+                id = "next-class", kind = "classSession", title = "Next class",
+                localDate = today, isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(20_000, 40_000)),
+            ),
+        )
+
+        val todaySelection = todayWidgetEvents(
+            events = events,
+            today = today,
+            nowMillis = 15_000,
+            dayStartMillis = 0,
+            dayEndMillis = 86_400_000,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_ALL,
+        )
+        val nextSelection = weekWidgetSelection(
+            events = events,
+            today = today,
+            nowMillis = 15_000,
+            limit = 1,
+        )
+
+        assertEquals(listOf("next-class"), todaySelection.map { it.event.id })
+        assertEquals("next-class", nextSelection.events.single().event.id)
+    }
+
+    @Test
+    fun completedTrackedShiftIsNotIncludedInTodayWidgetCount() {
+        val today = LocalDate.parse("2026-12-14")
+        val events = listOf(
+            ScheduleWidgetEvent(
+                id = "completed-shift",
+                kind = "work",
+                title = "Finished early",
+                localDate = today,
+                isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(10_000, 30_000)),
+                actualWork = WidgetActualWork(
+                    actualMinutes = 61,
+                    state = "completed",
+                    unscheduled = false,
+                ),
+            ),
+            ScheduleWidgetEvent(
+                id = "active-class",
+                kind = "classSession",
+                title = "Later class",
+                localDate = today,
+                isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(40_000, 50_000)),
+                actualWork = WidgetActualWork(
+                    actualMinutes = 0,
+                    state = "active",
+                    unscheduled = false,
+                ),
+            ),
+        )
+
+        assertEquals(
+            1,
+            todayWidgetEventCount(
+                events = events,
+                today = today,
+                contentFilter = ScheduleWidgetConfigureActivity.CONTENT_ALL,
+            ),
+        )
+        assertEquals(
+            0,
+            todayWidgetEventCount(
+                events = events.take(1),
+                today = today,
+                contentFilter = ScheduleWidgetConfigureActivity.CONTENT_ALL,
+            ),
+        )
+    }
+
+    @Test
+    fun dedicatedTodayFiltersUseTheSameClassAndDeadlineProjectionAsWidgetPreviews() {
+        val today = LocalDate.parse("2026-11-14")
+        val events = listOf(
+            ScheduleWidgetEvent(
+                id = "day-off", kind = "work", title = "Day off", localDate = today,
+                isDayOff = true, intervals = emptyList(),
+            ),
+            ScheduleWidgetEvent(
+                id = "class", kind = "classSession", title = "Class", localDate = today,
+                isDayOff = false, intervals = listOf(ScheduleWidgetInterval(1_000, 2_000)),
+            ),
+            ScheduleWidgetEvent(
+                id = "deadline", kind = "deadline", title = "Assignment", localDate = today,
+                isDayOff = false, intervals = listOf(ScheduleWidgetInterval(3_000, 4_000)),
+            ),
+        )
+
+        val classes = todayWidgetEvents(
+            events, today, 0, 0, 86_400, ScheduleWidgetConfigureActivity.CONTENT_CLASSES,
+        )
+        val deadlines = todayWidgetEvents(
+            events, today, 0, 0, 86_400, ScheduleWidgetConfigureActivity.CONTENT_DEADLINES,
+        )
+
+        assertEquals(listOf("class"), classes.map { it.event.id })
+        assertEquals(listOf("deadline"), deadlines.map { it.event.id })
+    }
+
+    @Test
+    fun nextEventFallbackShowsTodaysDayOffWhenNoTimedWorkIsUpcoming() {
+        val today = LocalDate.parse("2026-12-14")
+        val events = listOf(
+            ScheduleWidgetEvent(
+                id = "day-off",
+                kind = "work",
+                title = "Day off",
+                localDate = today,
+                isDayOff = true,
+                intervals = emptyList(),
+            ),
+        )
+
+        val todayLines = todayWidgetEvents(
+            events = events,
+            today = today,
+            nowMillis = 100,
+            dayStartMillis = 0,
+            dayEndMillis = 86_400_000,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_WORK,
+        )
+
+        assertEquals(
+            "Day off",
+            nextEventDayOffFallback(todayLines)?.event?.title,
+        )
+    }
+
+    @Test
     fun secondTodayEntryIsShownOnlyInExpandedTodayWidget() {
         assertEquals(
             true,
@@ -155,10 +412,31 @@ class ScheduleWidgetLayoutTest {
             ),
         )
         assertEquals(
+            true,
+            scheduleWidgetShowsThirdTodayEvent(
+                ScheduleWidgetConfigureActivity.TYPE_EXPANDED_TODAY,
+                ScheduleWidgetLayout.TALL_EXPANDED,
+            ),
+        )
+        assertEquals(
             false,
             scheduleWidgetShowsThirdTodayEvent(
                 ScheduleWidgetConfigureActivity.TYPE_TODAY,
                 ScheduleWidgetLayout.EXPANDED,
+            ),
+        )
+    }
+
+    @Test
+    fun threeRowExpandedTodaySizeSelectsTheThreeEventLayout() {
+        assertEquals(
+            ScheduleWidgetLayout.TALL_EXPANDED,
+            scheduleWidgetLayout(widthDp = 280f, heightDp = 200f),
+        )
+        assertEquals(
+            3,
+            scheduleWidgetTodayEventLimit(
+                scheduleWidgetLayout(widthDp = 280f, heightDp = 200f),
             ),
         )
     }
@@ -169,8 +447,9 @@ class ScheduleWidgetLayoutTest {
         assertEquals(true, isSupportedWidgetSnapshotSchema(5))
         assertEquals(true, isSupportedWidgetSnapshotSchema(6))
         assertEquals(true, isSupportedWidgetSnapshotSchema(7))
+        assertEquals(true, isSupportedWidgetSnapshotSchema(8))
         assertEquals(false, isSupportedWidgetSnapshotSchema(3))
-        assertEquals(false, isSupportedWidgetSnapshotSchema(8))
+        assertEquals(false, isSupportedWidgetSnapshotSchema(9))
     }
 
     @Test
@@ -203,6 +482,125 @@ class ScheduleWidgetLayoutTest {
             "M 0     Tu 2     W 0     Th 1     F 3     Sa 0     Su 0",
             weekWidgetSummary(intArrayOf(0, 2, 0, 1, 3, 0, 0), compact = false),
         )
+    }
+
+    @Test
+    fun weekPlannerReturnsAllSevenLocalDatesWithFilteredAndUncompletedEvents() {
+        val monday = LocalDate.parse("2026-12-07")
+        val events = listOf(
+            ScheduleWidgetEvent(
+                id = "monday-work", kind = "work", title = "Morning shift",
+                localDate = monday, isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(1_000L, 2_000L)),
+            ),
+            ScheduleWidgetEvent(
+                id = "tuesday-class", kind = "classSession", title = "Class",
+                localDate = monday.plusDays(1), isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(3_000L, 4_000L)),
+            ),
+            ScheduleWidgetEvent(
+                id = "wednesday-done", kind = "work", title = "Finished",
+                localDate = monday.plusDays(2), isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(5_000L, 6_000L)),
+                isCompleted = true,
+            ),
+            ScheduleWidgetEvent(
+                id = "sunday-deadline", kind = "deadline", title = "Exam",
+                localDate = monday.plusDays(6), isDayOff = false,
+                intervals = emptyList(),
+            ),
+            ScheduleWidgetEvent(
+                id = "next-week", kind = "work", title = "Next week",
+                localDate = monday.plusDays(7), isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(7_000L, 8_000L)),
+            ),
+        )
+
+        val days = weekWidgetDays(
+            events = events,
+            today = monday.plusDays(4),
+            nowMillis = 1_500L,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_ALL,
+        )
+
+        assertEquals((0L..6L).map(monday::plusDays), days.map { it.date })
+        assertEquals(listOf("Morning shift"), days[0].events.map { it.event.title })
+        assertEquals(listOf("Class"), days[1].events.map { it.event.title })
+        assertTrue(days[2].events.isEmpty())
+        assertEquals(listOf("Exam"), days[6].events.map { it.event.title })
+        assertEquals(7, days.size)
+    }
+
+    @Test
+    fun weekPlannerSummaryIdentifiesEmptyDaysAndConciseEventCount() {
+        val monday = LocalDate.parse("2026-12-07")
+        val days = weekWidgetDays(
+            events = listOf(
+                ScheduleWidgetEvent(
+                    id = "one", kind = "work", title = "Morning shift", localDate = monday,
+                    isDayOff = false,
+                    intervals = listOf(ScheduleWidgetInterval(1_000L, 2_000L)),
+                ),
+                ScheduleWidgetEvent(
+                    id = "two", kind = "classSession", title = "Class", localDate = monday,
+                    isDayOff = false,
+                    intervals = listOf(ScheduleWidgetInterval(3_000L, 4_000L)),
+                ),
+            ),
+            today = monday,
+            nowMillis = 1_000L,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_ALL,
+        )
+
+        assertEquals("Morning shift +1", weekWidgetDaySummary(days.first()))
+        assertEquals("Nothing planned", weekWidgetDaySummary(days[1]))
+        assertEquals("2 events", weekWidgetTodayCount(days, monday))
+        assertEquals("2 this week", weekWidgetTotalCount(days))
+    }
+
+    @Test
+    fun weekExpandedAgendaAppearsOnlyWhenWidgetHasExpandedHeight() {
+        val compact = scheduleWidgetLayout(widthDp = 334f, heightDp = 179f)
+        val expanded = scheduleWidgetLayout(widthDp = 334f, heightDp = 250f)
+
+        assertEquals(false, weekWidgetShowsExpandedAgenda(compact))
+        assertEquals(true, weekWidgetShowsExpandedAgenda(expanded))
+    }
+
+    @Test
+    fun weekPlannerHonorsCategoryFilterAndRetainsAllSevenEmptyCapableDays() {
+        val monday = LocalDate.parse("2026-12-07")
+        val events = listOf(
+            ScheduleWidgetEvent(
+                id = "work", kind = "work", title = "Shift", localDate = monday,
+                isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(1_000L, 2_000L)),
+            ),
+            ScheduleWidgetEvent(
+                id = "class", kind = "classSession", title = "Lecture", localDate = monday.plusDays(1),
+                isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(3_000L, 4_000L)),
+            ),
+            ScheduleWidgetEvent(
+                id = "completed-session", kind = "work", title = "Finished", localDate = monday.plusDays(2),
+                isDayOff = false,
+                intervals = listOf(ScheduleWidgetInterval(5_000L, 6_000L)),
+                actualWork = WidgetActualWork(actualMinutes = 60, state = "completed", unscheduled = false),
+            ),
+        )
+
+        val days = weekWidgetDays(
+            events = events,
+            today = monday.plusDays(4),
+            nowMillis = 1_500L,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_CLASSES,
+        )
+
+        assertEquals(7, days.size)
+        assertEquals(listOf("Lecture"), days[1].events.map { it.event.title })
+        assertTrue(days[0].events.isEmpty())
+        assertTrue(days[2].events.isEmpty())
+        assertTrue(days[6].events.isEmpty())
     }
 
     @Test
@@ -340,6 +738,149 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun trackedTimeFormattingKeepsActualHoursSeparateAndReadable() {
+        assertEquals("0m", formatWidgetTrackedDuration(0))
+        assertEquals("45m", formatWidgetTrackedDuration(45))
+        assertEquals("1h", formatWidgetTrackedDuration(60))
+        assertEquals("1h 30m", formatWidgetTrackedDuration(90))
+        assertEquals("0m", formatWidgetTrackedDuration(-5))
+    }
+
+    @Test
+    fun todayShiftActualDetailsShowStateAndKeepScheduledInterval() {
+        val today = LocalDate.parse("2026-11-14")
+        val actualWork = WidgetActualWork(
+            actualMinutes = 95,
+            state = "paused",
+            unscheduled = false,
+        )
+        val event = ScheduleWidgetEvent(
+            id = "synthetic-tracked-shift",
+            kind = "work",
+            title = "Synthetic shift",
+            localDate = today,
+            isDayOff = false,
+            intervals = listOf(ScheduleWidgetInterval(10_000L, 50_000L)),
+            actualWork = actualWork,
+        )
+
+        val visible = todayWidgetEvents(
+            events = listOf(event),
+            today = today,
+            nowMillis = 20_000L,
+            dayStartMillis = 0,
+            dayEndMillis = 100_000,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_WORK,
+        ).single()
+
+        assertEquals(10_000L, visible.startMillis)
+        assertEquals(50_000L, visible.endMillis)
+        assertEquals(actualWork, visible.event.actualWork)
+        assertEquals("Actual · 1h 35m · Paused", widgetActualWorkDetail(actualWork))
+        assertEquals(null, widgetActualWorkDetail(null))
+    }
+
+    @Test
+    fun activeTodayShiftStatesProgressOnlyOnce() {
+        val active = WidgetActualWork(213, "active", unscheduled = false)
+        val paused = WidgetActualWork(213, "paused", unscheduled = false)
+        assertEquals(
+            "In progress · ends 5:00 PM · Actual · 3h 33m",
+            widgetTodayLineDetail("In progress · ends 5:00 PM", active, ongoing = true),
+        )
+        assertEquals(
+            "In progress · ends 5:00 PM · Actual · 3h 33m · Paused",
+            widgetTodayLineDetail("In progress · ends 5:00 PM", paused, ongoing = true),
+        )
+        assertEquals(
+            "Unscheduled · 3h 33m · In progress",
+            widgetTodayLineDetail(null, active.copy(unscheduled = true), ongoing = false),
+        )
+    }
+
+    @Test
+    fun unscheduledActualWorkAppearsWithoutInventingAShiftTime() {
+        val today = LocalDate.parse("2026-11-14")
+        val actualWork = WidgetActualWork(
+            actualMinutes = 0,
+            state = "active",
+            unscheduled = true,
+        )
+        val event = ScheduleWidgetEvent(
+            id = "synthetic-unscheduled-session",
+            kind = "work",
+            title = widgetUnscheduledWorkTitle(),
+            localDate = today,
+            isDayOff = false,
+            intervals = emptyList(),
+            actualWork = actualWork,
+        )
+
+        val visible = todayWidgetEvents(
+            events = listOf(event),
+            today = today,
+            nowMillis = 20_000L,
+            dayStartMillis = 0,
+            dayEndMillis = 100_000,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_WORK,
+        ).single()
+
+        assertEquals("Unscheduled work", visible.event.title)
+        assertEquals(null, visible.startMillis)
+        assertEquals(null, visible.endMillis)
+        assertEquals("Unscheduled · 0m · In progress", widgetActualWorkDetail(actualWork))
+    }
+
+    @Test
+    fun completedUnscheduledActualWorkDoesNotRemainInTodaySchedule() {
+        val today = LocalDate.parse("2026-11-14")
+        val event = ScheduleWidgetEvent(
+            id = "synthetic-finished-unscheduled-session",
+            kind = "work",
+            title = widgetUnscheduledWorkTitle(),
+            localDate = today,
+            isDayOff = false,
+            intervals = emptyList(),
+            actualWork = WidgetActualWork(
+                actualMinutes = 12,
+                state = "completed",
+                unscheduled = true,
+            ),
+        )
+
+        val visible = todayWidgetEvents(
+            events = listOf(event),
+            today = today,
+            nowMillis = 20_000L,
+            dayStartMillis = 0,
+            dayEndMillis = 100_000,
+            contentFilter = ScheduleWidgetConfigureActivity.CONTENT_WORK,
+        )
+
+        assertEquals(emptyList<ScheduleWidgetEventLine>(), visible)
+    }
+
+    @Test
+    fun completedActualWorkAndWorkSummaryLabelsAreExplicit() {
+        assertEquals(
+            "Actual · 8h 5m · Finished",
+            widgetActualWorkDetail(
+                WidgetActualWork(485, "completed", unscheduled = false),
+            ),
+        )
+        assertEquals(
+            "Unscheduled · 1h · Finished",
+            widgetActualWorkDetail(
+                WidgetActualWork(60, "completed", unscheduled = true),
+            ),
+        )
+        val strings = File("src/main/res/values/schedule_widget_strings.xml").readText()
+        assertTrue(strings.contains("schedule_widget_actual_time_tracked"))
+        assertTrue(strings.contains("schedule_widget_unscheduled_actual"))
+        assertTrue(strings.contains("schedule_widget_extra_hours"))
+    }
+
+    @Test
     fun tallNarrowProfileUsesWidgetHeightAndKeepsLongTitlesReadable() {
         val narrow = scheduleWidgetTextScale(ScheduleWidgetLayout.TALL_NARROW)
         val wide = scheduleWidgetTextScale(ScheduleWidgetLayout.EXPANDED)
@@ -355,13 +896,29 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
-    fun narrowNextEventWidgetDoesNotSplitLongUnbrokenTitlesAcrossLines() {
+    fun narrowNextEventWidgetAllowsTwoLinesBeforeNativeEndEllipsis() {
         assertEquals(
-            "QAWidgetShiftUpd…",
-            scheduleWidgetHeadingText(
-                "QAWidgetShiftUpdated",
-                ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT,
-                ScheduleWidgetLayout.TALL_NARROW,
+            2,
+            scheduleWidgetHeadingMaxLines(
+                widgetType = ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT,
+                layout = ScheduleWidgetLayout.TALL_NARROW,
+                defaultMaxLines = 2,
+            ),
+        )
+        assertEquals(
+            2,
+            scheduleWidgetHeadingMaxLines(
+                widgetType = ScheduleWidgetConfigureActivity.TYPE_TODAY,
+                layout = ScheduleWidgetLayout.TALL_NARROW,
+                defaultMaxLines = 2,
+            ),
+        )
+        assertEquals(
+            2,
+            scheduleWidgetHeadingMaxLines(
+                widgetType = ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT,
+                layout = ScheduleWidgetLayout.EXPANDED,
+                defaultMaxLines = 2,
             ),
         )
     }
@@ -459,12 +1016,72 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun emptyWorkSummaryUsesAResponsiveProminentZeroHoursValue() {
+        assertEquals(22f, workSummaryEmptyValueTextSizeSp(ScheduleWidgetLayout.COMPACT))
+        assertEquals(22f, workSummaryEmptyValueTextSizeSp(ScheduleWidgetLayout.SHORT_WIDE))
+        assertEquals(28f, workSummaryEmptyValueTextSizeSp(ScheduleWidgetLayout.TALL_NARROW))
+        assertEquals(30f, workSummaryEmptyValueTextSizeSp(ScheduleWidgetLayout.EXPANDED))
+        assertEquals(30f, workSummaryEmptyValueTextSizeSp(ScheduleWidgetLayout.TALL_EXPANDED))
+    }
+
+    @Test
+    fun emptyWorkWidgetOffersAnImportOrAddActionInsteadOfRepeatingItsStatus() {
+        val emptyCopy = scheduleWidgetEmptyResources(
+            ScheduleWidgetConfigureActivity.CONTENT_WORK,
+            compact = false,
+        )
+
+        assertEquals(R.string.schedule_widget_empty_work, emptyCopy.first)
+        assertEquals(R.string.schedule_widget_empty_hint_work, emptyCopy.second)
+    }
+
+    @Test
+    fun emptyTodayWidgetDoesNotSuggestAddingAnEventWhenTodayAlreadyHasItems() {
+        assertEquals(
+            R.string.schedule_widget_no_upcoming_today,
+            scheduleWidgetEmptyHintResource(
+                ScheduleWidgetConfigureActivity.CONTENT_ALL,
+                compact = false,
+                hasTodayItems = true,
+            ),
+        )
+        assertEquals(
+            R.string.schedule_widget_empty_hint_all,
+            scheduleWidgetEmptyHintResource(
+                ScheduleWidgetConfigureActivity.CONTENT_ALL,
+                compact = false,
+                hasTodayItems = false,
+            ),
+        )
+        assertEquals(
+            R.string.schedule_widget_no_upcoming_today_compact,
+            scheduleWidgetEmptyHintResource(
+                ScheduleWidgetConfigureActivity.CONTENT_ALL,
+                compact = true,
+                hasTodayItems = true,
+            ),
+        )
+    }
+
+    @Test
     fun emptyTodayWidgetCentersItsShortCopyInTheAvailableTile() {
         assertEquals(
             ScheduleWidgetContentAlignment.CENTER_VERTICAL,
             scheduleWidgetContentAlignment(
                 ScheduleWidgetConfigureActivity.TYPE_TODAY,
                 hasContent = false,
+            ),
+        )
+    }
+
+    @Test
+    fun emptyExpandedTodayWidgetKeepsItsCopyAtTheTopOfTheTallTile() {
+        assertEquals(
+            ScheduleWidgetContentAlignment.TOP,
+            scheduleWidgetContentAlignment(
+                ScheduleWidgetConfigureActivity.TYPE_EXPANDED_TODAY,
+                hasContent = false,
+                layout = ScheduleWidgetLayout.TALL_EXPANDED,
             ),
         )
     }
@@ -493,10 +1110,42 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
-    fun todayAndWeekWidgetPreviewsAlignTheirContentAtTheTop() {
-        listOf("today_widget_preview.xml", "week_widget_preview.xml").forEach { name ->
-            val layout = File("src/main/res/layout/$name").readText()
-            assertTrue("$name should align content at the top", layout.contains("android:gravity=\"top\""))
-        }
+    fun todayAndWeekWidgetPreviewsUseTheirIntendedContentAlignment() {
+        val today = File("src/main/res/layout/today_widget_preview.xml").readText()
+        assertTrue("Today empty state should be vertically centered", today.contains("android:gravity=\"center_vertical\""))
+        assertTrue("Today preview should not imply a next event exists", !today.contains("UP NEXT"))
+        assertTrue("Today preview should use the actual empty state", today.contains("Nothing scheduled today"))
+
+        val week = File("src/main/res/layout/week_widget_preview.xml").readText()
+        assertTrue("Week schedule content should align at the top", week.contains("android:gravity=\"top\""))
+    }
+
+    @Test
+    fun monthWidgetGridCellsUseWeightedZeroHeightRows() {
+        val cell = File("src/main/res/layout/widget_month_day.xml").readText()
+
+        assertTrue("month grid cells must let GridLayout assign row height", cell.contains("android:layout_height=\"0dp\""))
+        assertTrue("month grid cells must share row height", cell.contains("android:layout_rowWeight=\"1\""))
+        assertTrue("month grid cells must share column width", cell.contains("android:layout_columnWeight=\"1\""))
+    }
+
+    @Test
+    fun monthWidgetSystemAppearanceUsesContrastingTextForLightAndDarkSystemThemes() {
+        assertEquals(
+            WidgetTextPalette(0xFF0F172A.toInt(), 0xFF475569.toInt()),
+            monthWidgetTextPalette(ScheduleWidgetConfigureActivity.APPEARANCE_SYSTEM, false, "light"),
+        )
+        assertEquals(
+            WidgetTextPalette(0xFFF8FAFF.toInt(), 0xFFB8C6DE.toInt()),
+            monthWidgetTextPalette(ScheduleWidgetConfigureActivity.APPEARANCE_SYSTEM, true, "dark"),
+        )
+    }
+
+    @Test
+    fun monthWidgetSystemColorsCanBeResolvedAgainAfterTheSystemThemeChanges() {
+        assertEquals(0xFF0F172A.toInt(), monthWidgetSystemTextColor(systemDark = false))
+        assertEquals(0xFFF8FAFF.toInt(), monthWidgetSystemTextColor(systemDark = true))
+        assertEquals(0xFF475569.toInt(), monthWidgetSystemTextColor(systemDark = false, secondary = true))
+        assertEquals(0xFFB8C6DE.toInt(), monthWidgetSystemTextColor(systemDark = true, secondary = true))
     }
 }

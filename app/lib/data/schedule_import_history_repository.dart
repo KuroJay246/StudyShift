@@ -134,19 +134,62 @@ class ScheduleImportHistoryRepository {
             warningsCount: draft.warningsCount,
           ),
         );
-    final excess =
-        await (database.select(database.scheduleImportHistoryRows)
-              ..orderBy([
-                (row) => OrderingTerm.desc(row.importedAt),
-                (row) => OrderingTerm.desc(row.id),
-              ])
-              ..limit(retainedEntryLimit, offset: retainedEntryLimit))
-            .get();
-    if (excess.isNotEmpty) {
-      await (database.delete(
-        database.scheduleImportHistoryRows,
-      )..where((row) => row.id.isIn(excess.map((entry) => entry.id)))).go();
+    await _trimToRetainedLimit();
+  }
+
+  /// Restores summary-only history inside the caller's restore transaction.
+  /// Existing identical summaries are kept once when merging repeated backups.
+  Future<void> restoreItems(
+    List<ScheduleImportHistoryEntry> entries, {
+    required bool replaceExisting,
+  }) async {
+    if (entries.length > retainedEntryLimit) {
+      throw const FormatException(
+        'This backup contains too much import history.',
+      );
     }
+    for (final entry in entries) {
+      final draft = ScheduleImportHistoryDraft(
+        sourceType: entry.sourceType,
+        parserVersion: entry.parserVersion,
+        proposedCount: entry.proposedCount,
+        rejectedCount: entry.rejectedCount,
+        skippedCount: entry.skippedCount,
+        warningsCount: entry.warningsCount,
+        importedAt: entry.importedAt,
+      );
+      _validate(draft, entry.acceptedCount, entry.skippedCount);
+      if (!entry.importedAt.isUtc) {
+        throw const FormatException('Import history date is invalid.');
+      }
+    }
+
+    if (replaceExisting) {
+      await clear();
+    }
+    final existingKeys = {
+      for (final entry in await getEntries()) _identityKey(entry),
+    };
+    final restoredKeys = <String>{};
+    for (final entry in entries) {
+      final key = _identityKey(entry);
+      if (!existingKeys.add(key) || !restoredKeys.add(key)) continue;
+      await database
+          .into(database.scheduleImportHistoryRows)
+          .insert(
+            ScheduleImportHistoryRowsCompanion.insert(
+              sourceType: entry.sourceType.name,
+              importedAt: entry.importedAt.toUtc().toIso8601String(),
+              parserVersion: entry.parserVersion,
+              proposedCount: entry.proposedCount,
+              acceptedCount: entry.acceptedCount,
+              rejectedCount: entry.rejectedCount,
+              skippedCount: entry.skippedCount,
+              warningsCount: entry.warningsCount,
+            ),
+          );
+    }
+    await _trimToRetainedLimit();
   }
 
   Future<void> clear() =>
@@ -206,5 +249,32 @@ class ScheduleImportHistoryRepository {
       throw const FormatException('Stored import history date is invalid.');
     }
     return date;
+  }
+
+  String _identityKey(ScheduleImportHistoryEntry entry) => [
+    entry.sourceType.name,
+    entry.importedAt.toUtc().toIso8601String(),
+    entry.parserVersion,
+    entry.proposedCount,
+    entry.acceptedCount,
+    entry.rejectedCount,
+    entry.skippedCount,
+    entry.warningsCount,
+  ].join('|');
+
+  Future<void> _trimToRetainedLimit() async {
+    final excess =
+        await (database.select(database.scheduleImportHistoryRows)
+              ..orderBy([
+                (row) => OrderingTerm.desc(row.importedAt),
+                (row) => OrderingTerm.desc(row.id),
+              ])
+              ..limit(retainedEntryLimit, offset: retainedEntryLimit))
+            .get();
+    if (excess.isNotEmpty) {
+      await (database.delete(
+        database.scheduleImportHistoryRows,
+      )..where((row) => row.id.isIn(excess.map((entry) => entry.id)))).go();
+    }
   }
 }

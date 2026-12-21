@@ -36,6 +36,75 @@ class WorkOccurrenceCoworkerRepository {
     return row == null ? null : _fromRow(row);
   }
 
+  /// Recover only the original dated, source-identified shift from a legacy
+  /// backup. Existing dated assignments, including empty ones, take precedence.
+  Future<void> restoreLegacyItemCoworkers(List<ScheduleItem> items) async {
+    await database.transaction(() async {
+      for (final item in items) {
+        final source = item.importProvenance;
+        final code = item.code?.trim();
+        final isRosterSource =
+            source != null &&
+            (source.format == 'Shift & Study CSV v1' ||
+                (const {
+                      'pdf-ocr',
+                      'csv-roster-table',
+                      'xlsx-roster-table',
+                      'image-ocr',
+                    }.contains(source.format) &&
+                    source.sourceText.startsWith('Roster cell ') &&
+                    ((source.uid.startsWith('roster-cell-') &&
+                            item.id.startsWith('roster-ocr-')) ||
+                        (source.uid.startsWith('roster-correction-') &&
+                            item.id == source.uid))));
+        if (source == null ||
+            !isRosterSource ||
+            source.sourceText.trim().isEmpty ||
+            item.kind != ScheduleKind.work ||
+            (item.workCategory != WorkCategory.shift &&
+                item.workCategory != WorkCategory.callOut) ||
+            item.recurrence != null ||
+            item.hasNoTime ||
+            code == null ||
+            code.isEmpty ||
+            code.length > 128 ||
+            item.id.trim().isEmpty ||
+            item.id.length > 256 ||
+            (item.employerName?.length ?? 0) > 512 ||
+            item.coworkers.length > 500 ||
+            item.coworkers.any((name) => name.length > 256) ||
+            item.coworkers.isEmpty) {
+          continue;
+        }
+        final assignment = WorkOccurrenceCoworkers(
+          shiftItemId: item.id,
+          occurrenceDate: item.startDate,
+          rosterCode: code,
+          employerName: item.employerName,
+          coworkers: item.coworkers,
+        );
+        await _insertIgnoringExisting(assignment);
+      }
+    });
+  }
+
+  Future<void> _insertIgnoringExisting(
+    WorkOccurrenceCoworkers assignment,
+  ) async {
+    await database
+        .into(database.workOccurrenceCoworkerRows)
+        .insert(
+          WorkOccurrenceCoworkerRowsCompanion.insert(
+            shiftItemId: assignment.shiftItemId,
+            occurrenceDate: assignment.occurrenceDate.toString(),
+            rosterCode: assignment.rosterCode,
+            employerName: Value(assignment.employerName),
+            coworkersJson: jsonEncode(assignment.coworkers),
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+  }
+
   Future<void> restoreItems(
     List<WorkOccurrenceCoworkers> assignments, {
     required bool replaceExisting,
@@ -62,7 +131,8 @@ class WorkOccurrenceCoworkerRepository {
         if (shift == null ||
             !_isOccurrence(shift, assignment.occurrenceDate) ||
             shift.kind != ScheduleKind.work ||
-            shift.workCategory != WorkCategory.shift ||
+            (shift.workCategory != WorkCategory.shift &&
+                shift.workCategory != WorkCategory.callOut) ||
             shift.hasNoTime ||
             shift.code?.trim().toUpperCase() !=
                 assignment.rosterCode.trim().toUpperCase() ||

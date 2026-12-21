@@ -36,7 +36,7 @@ void main() {
     );
   });
 
-  test('requests the dedicated next class and deadline widgets', () async {
+  test('requests each dedicated calendar, work and study widget', () async {
     final families = <String>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
@@ -47,8 +47,15 @@ void main() {
     final requester = WidgetPinRequester(channel: channel);
     await requester.requestPin(WidgetFamily.nextClass);
     await requester.requestPin(WidgetFamily.upcomingDeadline);
+    await requester.requestPin(WidgetFamily.monthCalendar);
+    await requester.requestPin(WidgetFamily.workSummary);
 
-    expect(families, ['nextClass', 'upcomingDeadline']);
+    expect(families, [
+      'nextClass',
+      'upcomingDeadline',
+      'monthCalendar',
+      'workSummary',
+    ]);
   });
 
   test('reads the count of widgets pinned in the current launcher', () async {

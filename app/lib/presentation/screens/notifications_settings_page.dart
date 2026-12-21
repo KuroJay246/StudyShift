@@ -4,10 +4,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../platform/local_reminders.dart';
 import '../../platform/notification_settings_bridge.dart';
+import 'weather_settings_page.dart';
 import '../design/studyshift_spacing.dart';
 
 class NotificationsSettingsPage extends ConsumerStatefulWidget {
-  const NotificationsSettingsPage({super.key});
+  const NotificationsSettingsPage({
+    super.key,
+    this.settings = const NotificationSettingsBridge(),
+  });
+
+  final NotificationSettingsBridge settings;
 
   @override
   ConsumerState<NotificationsSettingsPage> createState() =>
@@ -16,8 +22,10 @@ class NotificationsSettingsPage extends ConsumerStatefulWidget {
 
 class _NotificationsSettingsPageState
     extends ConsumerState<NotificationsSettingsPage> {
-  final _settings = const NotificationSettingsBridge();
+  NotificationSettingsBridge get _settings => widget.settings;
   ReminderPermissionResult? _permissions;
+  AndroidNotificationDiagnostics? _notificationDiagnostics;
+  bool? _locationAllowed;
   bool _permissionRequestedBefore = false;
   bool _loading = true;
   bool _requesting = false;
@@ -43,12 +51,30 @@ class _NotificationsSettingsPageState
       _error = null;
     });
     try {
-      final service = ref.read(localReminderServiceProvider);
-      final permissions = await service.currentPermissions();
-      final wasRequested = await _settings.wasNotificationPermissionRequested();
+      final locationAllowed = await ref
+          .read(approximateWeatherLocationProvider)
+          .hasPermission();
+      final permissions = _settings.isSupported
+          ? await ref.read(localReminderServiceProvider).currentPermissions()
+          : null;
+      AndroidNotificationDiagnostics? notificationDiagnostics;
+      if (_settings.isSupported) {
+        try {
+          notificationDiagnostics = await _settings
+              .readNotificationDiagnostics();
+        } catch (_) {
+          // Keep the permission and location status useful if this optional
+          // native diagnostics method is unavailable in the current build.
+        }
+      }
+      final wasRequested = _settings.isSupported
+          ? await _settings.wasNotificationPermissionRequested()
+          : false;
       if (!mounted) return;
       setState(() {
         _permissions = permissions;
+        _notificationDiagnostics = notificationDiagnostics;
+        _locationAllowed = locationAllowed;
         _permissionRequestedBefore = wasRequested;
         _loading = false;
       });
@@ -62,17 +88,19 @@ class _NotificationsSettingsPageState
   }
 
   Future<void> _requestNotifications() async {
+    if (!_settings.isSupported) return;
     setState(() => _requesting = true);
     var allowed = false;
     try {
       allowed = await ref
           .read(localReminderServiceProvider)
           .requestNotificationPermission();
-      await _settings.recordNotificationPermissionRequest();
       await _refresh();
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Android could not update notification access.');
+        setState(
+          () => _error = 'Android could not update notification access.',
+        );
       }
     } finally {
       if (mounted) setState(() => _requesting = false);
@@ -81,9 +109,7 @@ class _NotificationsSettingsPageState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            allowed
-                ? 'Notifications are enabled.'
-                : 'Notifications remain off. You can change this in Android settings.',
+            allowed ? 'Notifications are enabled.' : 'Notifications remain off. You can change this in Android settings.',
           ),
         ),
       );
@@ -91,6 +117,7 @@ class _NotificationsSettingsPageState
   }
 
   Future<void> _openSettings({required bool exactAlarm}) async {
+    if (!_settings.isSupported) return;
     final opened = exactAlarm
         ? await _settings.openExactAlarmSettings()
         : await _settings.openNotificationSettings();
@@ -106,86 +133,152 @@ class _NotificationsSettingsPageState
   Widget build(BuildContext context) {
     final permissions = _permissions;
     return Scaffold(
-      appBar: AppBar(title: const Text('Notifications')),
+      appBar: AppBar(title: const Text('Permissions')),
       body: ListView(
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
         children: [
+          const SizedBox(height: 4),
           Text(
-            'Reminders that fit your schedule',
-            style: Theme.of(context).textTheme.headlineSmall,
+            'Access is requested only when you use a feature that needs it.',
+            style: Theme.of(context).textTheme.bodyMedium,
           ),
-          const SizedBox(height: 8),
-          Text(
-            'StudyShift schedules reminders on this device for events where '
-            'you choose a reminder time. You stay in control of notification access.',
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-          const SizedBox(height: 20),
-          _StatusCard(
-            icon: Icons.notifications_active_outlined,
-            title: 'Notification permission',
-            status: _loading
-                ? 'Checking…'
-                : permissions?.notificationsAllowed == true
-                ? 'Notifications are on'
-                : _permissionRequestedBefore
-                ? 'Notifications are off'
-                : 'Not enabled yet',
-            detail: permissions?.notificationsAllowed == true
-                ? 'Event reminders can appear in your notification shade.'
-                : 'Allow notifications to receive the reminders you set for events.',
-            enabled: permissions?.notificationsAllowed == true,
-          ),
-          if (!_loading &&
-              permissions != null &&
-              !permissions.notificationsAllowed) ...[
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: _requesting ? null : _requestNotifications,
-              icon: _requesting
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.notifications_outlined),
-              label: Text(
-                _requesting ? 'Requesting permission…' : 'Allow notifications',
-              ),
+          const SizedBox(height: 16),
+          if (_settings.isSupported) ...[
+            _StatusCard(
+              icon: Icons.notifications_active_outlined,
+              title: 'Notification permission',
+              status: _loading
+                  ? 'Checking…'
+                  : permissions?.notificationsAllowed == true
+                  ? 'Notifications are on'
+                  : _permissionRequestedBefore
+                  ? 'Notifications are off'
+                  : 'Not enabled yet',
+              detail: permissions?.notificationsAllowed == true
+                  ? ''
+                  : 'Allow notifications for your event reminders.',
+              enabled: permissions?.notificationsAllowed == true,
             ),
-            if (_permissionRequestedBefore) ...[
-              const SizedBox(height: 8),
+            const SizedBox(height: 12),
+            _StatusCard(
+              icon: Icons.notifications_outlined,
+              title: 'Schedule reminder channel',
+              status: _loading
+                  ? 'Checking…'
+                  : switch ((
+                      _notificationDiagnostics?.reminderChannelExists,
+                      _notificationDiagnostics?.reminderChannelEnabled,
+                    )) {
+                      (true, true) => 'Enabled in Android settings',
+                      (true, false) => 'Blocked in Android settings',
+                      (false, _) => 'Not created yet',
+                      _ => 'Status unavailable',
+                    },
+              detail: switch ((
+                _notificationDiagnostics?.reminderChannelExists,
+                _notificationDiagnostics?.reminderChannelEnabled,
+              )) {
+                (true, false) => 'Android is blocking reminders on this channel. Turn it on in notification settings.',
+                (false, _) => 'Android creates this channel when StudyShift schedules a reminder.',
+                _ => '',
+              },
+              enabled: _notificationDiagnostics?.reminderChannelEnabled == true,
+            ),
+            if (!_loading &&
+                _notificationDiagnostics?.reminderChannelExists == true &&
+                _notificationDiagnostics?.reminderChannelEnabled == false) ...[
+              const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: () => _openSettings(exactAlarm: false),
                 icon: const Icon(Icons.settings_outlined),
-                label: const Text('Open notification settings'),
+                label: const Text('Manage reminder notifications'),
               ),
             ],
-          ],
+            if (!_loading &&
+                permissions != null &&
+                !permissions.notificationsAllowed) ...[
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _requesting ? null : _requestNotifications,
+                icon: _requesting
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.notifications_outlined),
+                label: Text(
+                  _requesting
+                      ? 'Requesting permission…'
+                      : 'Allow notifications',
+                ),
+              ),
+              if (_permissionRequestedBefore) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => _openSettings(exactAlarm: false),
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Open notification settings'),
+                ),
+              ],
+            ],
+            const SizedBox(height: 20),
+            _StatusCard(
+              icon: Icons.alarm_on_outlined,
+              title: 'Exact reminder timing',
+              status: _loading
+                  ? 'Checking…'
+                  : permissions?.exactTimingAllowed == true
+                  ? 'Exact timing is on'
+                  : 'Exact timing is off',
+              detail: permissions?.exactTimingAllowed == true
+                  ? ''
+                  : 'Android may delay reminders.',
+              enabled: permissions?.exactTimingAllowed == true,
+            ),
+            if (!_loading &&
+                permissions != null &&
+                !permissions.exactTimingAllowed) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => _openSettings(exactAlarm: true),
+                icon: const Icon(Icons.alarm_add_outlined),
+                label: const Text('Open exact alarm settings'),
+              ),
+            ],
+          ] else
+            const Card(
+              child: ListTile(
+                leading: Icon(Icons.info_outline_rounded),
+                title: Text('Android notification controls unavailable'),
+                subtitle: Text(
+                  'Notification permission and exact-alarm settings are managed by Android. They are available in StudyShift on Android.',
+                ),
+              ),
+            ),
           const SizedBox(height: 20),
           _StatusCard(
-            icon: Icons.alarm_on_outlined,
-            title: 'Exact reminder timing',
+            icon: Icons.location_on_outlined,
+            title: 'Approximate location',
             status: _loading
                 ? 'Checking…'
-                : permissions?.exactTimingAllowed == true
-                ? 'Exact timing is on'
-                : 'Exact timing is off',
-            detail: permissions?.exactTimingAllowed == true
-                ? 'Android can deliver reminders close to the chosen time.'
-                : 'Reminders can still arrive, but Android may delay them. '
-                      'Exact timing is optional.',
-            enabled: permissions?.exactTimingAllowed == true,
+                : _locationAllowed == true
+                ? 'Allowed'
+                : _locationAllowed == false
+                ? 'Not allowed'
+                : 'Status unavailable',
+            detail: 'Used for weather only when you choose your current area.',
+            enabled: _locationAllowed == true,
           ),
-          if (!_loading &&
-              permissions != null &&
-              !permissions.exactTimingAllowed) ...[
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: () => _openSettings(exactAlarm: true),
-              icon: const Icon(Icons.alarm_add_outlined),
-              label: const Text('Open exact alarm settings'),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const WeatherSettingsPage(),
+              ),
             ),
-          ],
+            icon: const Icon(Icons.cloud_outlined),
+            label: const Text('Weather & location settings'),
+          ),
           if (_error != null) ...[
             const SizedBox(height: 16),
             Text(
@@ -198,28 +291,6 @@ class _NotificationsSettingsPageState
               label: const Text('Check again'),
             ),
           ],
-          const SizedBox(height: 20),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(Icons.info_outline_rounded),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Choose a reminder while adding or editing a timed event. '
-                      'No reminder is scheduled unless you select one. Android '
-                      'may limit background delivery while Battery Saver or '
-                      'device-specific restrictions are active.',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -262,13 +333,12 @@ class _StatusCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     status,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: color,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: Theme.of(context).textTheme.titleSmall
+                        ?.copyWith(color: color, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 4),
-                  Text(detail, style: Theme.of(context).textTheme.bodyMedium),
+                  if (detail.isNotEmpty)
+                    Text(detail, style: Theme.of(context).textTheme.bodyMedium),
                 ],
               ),
             ),

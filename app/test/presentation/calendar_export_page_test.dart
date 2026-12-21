@@ -49,6 +49,31 @@ void main() {
     );
   });
 
+  testWidgets('keeps export rules tucked away until requested', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: CalendarExportPage()));
+
+    expect(find.text('Export your schedule'), findsOneWidget);
+    expect(
+      find.text(
+        'Save your events as a calendar file you can use in another app.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('What’s included'), findsOneWidget);
+    expect(
+      find.textContaining('One-time events, split-shift intervals'),
+      findsNothing,
+    );
+
+    await tester.tap(find.text('What’s included'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('One-time events, split-shift intervals'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('exports a confirmed local schedule through the file bridge', (
     tester,
   ) async {
@@ -91,6 +116,8 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Export calendar'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Export calendar'));
     await tester.pumpAndSettle();

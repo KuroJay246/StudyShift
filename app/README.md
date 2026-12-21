@@ -1,7 +1,15 @@
-# Shift & Study Android client
+# StudyShift for Android
 
-This is the Android-only Flutter client for the standalone Shift & Study project. Project-local Flutter, Dart and JDK 21 live in the ignored root `.devtools/` directory.
+Use Flutter with the Dart version specified in pubspec.yaml and an Android SDK. From this directory, run the following with an isolated emulator selected.
 
-From this folder, use `..\tool\dev.ps1` for Flutter commands, `..\tool\dart.ps1` for Dart/build_runner commands, and `..\tool\gradle.ps1 assembleDebug` from the repository root to run Gradle explicitly on the project JDK 21.
+```sh
+flutter pub get
+flutter test
+flutter run --flavor review
+```
 
-The package ID is `app.shiftstudy.mobile`. Keep generated builds, emulator data, local SDKs, imports, preferences and signing material out of Git.
+Use synthetic fixtures from test/fixtures for roster and recovery checks. Review uses a separate Android package. Local database files and backup passphrases belong outside the repository.
+
+## Release builds
+
+The personal flavor requires the private signing configuration. Release builds take their version name and code from the release workflow. For the v0.4.8 source checkpoint the overrides were `--build-name=0.4.8 --build-number=62219`. Verify package, signing identity, version, size and checksum before distributing a signed build. Publishing is a separate step.

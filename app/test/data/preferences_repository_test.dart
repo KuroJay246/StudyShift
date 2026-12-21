@@ -2,6 +2,8 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/domain/work_directory_preferences.dart';
+import 'package:shift_study/domain/planner_personalization.dart';
 
 void main() {
   late ScheduleDatabase database;
@@ -28,6 +30,41 @@ void main() {
     },
   );
 
+  test(
+    'secure screen preference persists and defaults off for old installs',
+    () async {
+      expect((await preferences.load()).secureScreenEnabled, isFalse);
+
+      await preferences.setSecureScreenEnabled(true);
+
+      expect((await preferences.load()).secureScreenEnabled, isTrue);
+      await preferences.setSecureScreenEnabled(false);
+      expect((await preferences.load()).secureScreenEnabled, isFalse);
+    },
+  );
+
+  test(
+    'sensitive notification privacy preference persists and defaults off',
+    () async {
+      expect(
+        (await preferences.load()).hideSensitiveNotificationContent,
+        isFalse,
+      );
+
+      await preferences.setHideSensitiveNotificationContent(true);
+
+      expect(
+        (await preferences.load()).hideSensitiveNotificationContent,
+        isTrue,
+      );
+      await preferences.setHideSensitiveNotificationContent(false);
+      expect(
+        (await preferences.load()).hideSensitiveNotificationContent,
+        isFalse,
+      );
+    },
+  );
+
   test('unknown or corrupt local values fall back to unset defaults', () async {
     await database.setPreference('theme', 'unknown-theme');
     await database.setPreference('schedule_mode', 'bad-mode');
@@ -38,8 +75,59 @@ void main() {
     expect(loaded.use24HourTime, isNull);
   });
 
+  test(
+    'work directory choices persist locally and invalid settings fall back',
+    () async {
+      final configured = WorkDirectoryPreferences.defaults.update(
+        WorkDirectorySectionId.supervisors,
+        label: 'Team leads',
+        enabled: false,
+      );
+      await preferences.setWorkDirectory(configured);
+
+      expect((await preferences.load()).workDirectory, configured);
+
+      await database.setPreference('work_directory', 'not-json');
+      expect(
+        (await preferences.load()).workDirectory,
+        WorkDirectoryPreferences.defaults,
+      );
+    },
+  );
+
+  test('work and study profile preferences persist locally', () async {
+    final repository = PreferencesRepository(database);
+    final personalization = PlannerPersonalizationPreferences(
+      work: WorkProfilePreferences(
+        industry: 'Technology',
+        occupation: 'Software developer',
+        responsibilities: ['Team lead'],
+        scheduleStyle: WorkScheduleStyle.flexibleHours,
+        usesRosterCodes: RosterCodeUsage.no,
+      ),
+      study: StudyProfilePreferences(
+        institution: 'Synthetic college',
+        courses: ['Systems design'],
+        courseTerm: StudyCourseTerm.module,
+        classTerm: StudyClassTerm.lecture,
+      ),
+    );
+
+    await repository.setPlannerPersonalization(personalization);
+
+    expect((await repository.load()).personalization, personalization);
+    expect(
+      PlannerPersonalizationPreferences.tryDecode('{broken'),
+      PlannerPersonalizationPreferences.defaults,
+    );
+  });
+
   test('overtime thresholds persist separately for each employer', () async {
-    await preferences.setOvertimeThreshold('Synthetic Ramp Co', 8 * 60);
+    await preferences.setOvertimeThreshold(
+      'Synthetic Ramp Co',
+      8 * 60,
+      multiplier: 1.5,
+    );
     await preferences.setOvertimeThreshold('Synthetic Campus', 7 * 60);
 
     final loaded = await preferences.load();
@@ -47,9 +135,39 @@ void main() {
     expect(loaded.overtimeThresholdForEmployer(' synthetic  ramp co '), 8 * 60);
     expect(loaded.overtimeThresholdForEmployer('Synthetic Campus'), 7 * 60);
     expect(loaded.overtimeThresholdForEmployer('Another Employer'), isNull);
+    expect(loaded.overtimeMultiplierForEmployer('Synthetic Ramp Co'), 1.5);
+    expect(loaded.overtimeMultiplierForEmployer('Synthetic Campus'), 1.5);
     expect(
       loaded.overtimeEmployerLabel('synthetic ramp co'),
       'Synthetic Ramp Co',
+    );
+  });
+
+  test('call-out multipliers persist independently per employer', () async {
+    await preferences.setOvertimeThreshold(
+      'Synthetic Ramp Co',
+      8 * 60,
+      multiplier: 2.25,
+      callOutMultiplier: 1.75,
+    );
+    await preferences.setOvertimeThreshold('Synthetic Campus', 7 * 60);
+
+    final loaded = await preferences.load();
+
+    expect(loaded.overtimeMultiplierForEmployer('Synthetic Ramp Co'), 2.25);
+    expect(loaded.callOutMultiplierForEmployer(' synthetic  ramp co '), 1.75);
+    expect(loaded.callOutMultiplierForEmployer('Synthetic Campus'), 1.5);
+    expect(loaded.callOutMultiplierForEmployer('Another Employer'), 1.5);
+  });
+
+  test('call-out multiplier rejects invalid values', () async {
+    expect(
+      () => preferences.setOvertimeThreshold(
+        'Synthetic Ramp Co',
+        8 * 60,
+        callOutMultiplier: 3.1,
+      ),
+      throwsArgumentError,
     );
   });
 

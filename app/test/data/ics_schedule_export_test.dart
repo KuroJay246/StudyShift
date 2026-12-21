@@ -91,10 +91,7 @@ void main() {
         unfoldedIcs,
         contains(r'Reporting instructions: Synthetic report at service desk'),
       );
-      expect(
-        unfoldedIcs,
-        contains(r'Code assignment / flights: Synthetic ramp duty'),
-      );
+      expect(unfoldedIcs, contains(r'Work details: Synthetic ramp duty'));
       expect(ics, contains('SUMMARY:Split shift'));
       expect(ics, isNot(contains('Part 1')));
       expect(ics, contains('RRULE:FREQ=WEEKLY;BYDAY=MO'));

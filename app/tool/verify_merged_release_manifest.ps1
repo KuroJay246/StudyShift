@@ -1,22 +1,37 @@
-param([string]$ManifestPath)
+param(
+    [string]$ManifestPath,
+    [ValidateSet('personal', 'review', 'visualReview')]
+    [string]$Variant = 'personal'
+)
 
 $ErrorActionPreference = 'Stop'
 $androidNamespace = 'http://schemas.android.com/apk/res/android'
-$expectedApplicationId = 'app.shiftstudy.mobile'
+$expectedComponentNamespace = 'app.shiftstudy.mobile'
+$applicationIdByVariant = @{
+    personal = 'app.shiftstudy.mobile'
+    review = 'app.shiftstudy.mobile.review'
+    visualReview = 'app.shiftstudy.mobile.visualreview'
+}
+$expectedApplicationId = $applicationIdByVariant[$Variant]
+$variantTitle = switch ($Variant) {
+    'personal' { 'Personal' }
+    'review' { 'Review' }
+    'visualReview' { 'VisualReview' }
+}
 
 if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
     $appRoot = Split-Path -Parent $PSScriptRoot
-    $ManifestPath = Join-Path $appRoot 'build\app\intermediates\merged_manifest\personalRelease\processPersonalReleaseMainManifest\AndroidManifest.xml'
+    $ManifestPath = Join-Path $appRoot "build\app\intermediates\merged_manifest\${Variant}Release\process${variantTitle}ReleaseMainManifest\AndroidManifest.xml"
 }
 if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
-    throw "Merged release manifest not found. Run :app:processPersonalReleaseMainManifest first: $ManifestPath"
+    throw "Merged release manifest not found. Run :app:process${variantTitle}ReleaseMainManifest first: $ManifestPath"
 }
 
 [xml]$manifest = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ManifestPath).Path)
 $root = $manifest.DocumentElement
 $application = $manifest.SelectSingleNode('/manifest/application')
 if ($root.GetAttribute('package') -cne $expectedApplicationId) {
-    throw "Expected personal applicationId '$expectedApplicationId'; got '$($root.GetAttribute('package'))'."
+    throw "Expected $Variant applicationId '$expectedApplicationId'; got '$($root.GetAttribute('package'))'."
 }
 
 function Get-AndroidAttribute($Node, [string]$Name) {
@@ -37,6 +52,7 @@ function Assert-ExactSet([string]$Label, [string[]]$Expected, [string[]]$Actual)
 
 $expectedPermissions = @(
     'android.permission.INTERNET',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
     'android.permission.ACCESS_COARSE_LOCATION',
     'android.permission.RECEIVE_BOOT_COMPLETED',
     'android.permission.SCHEDULE_EXACT_ALARM',
@@ -54,16 +70,19 @@ Write-Output "PASS merged permission allowlist ($($actualPermissions.Count) entr
 $expectedExported = @()
 foreach ($theme in @('Blue','Teal','Violet','Amber','Red')) {
     foreach ($mode in @('','Light','Dark')) {
-        $expectedExported += "$expectedApplicationId.Launcher$theme$mode"
+        $expectedExported += "$expectedComponentNamespace.Launcher$theme$mode"
     }
 }
 $expectedExported += @(
-    "$expectedApplicationId.ScheduleWidgetProvider",
-    "$expectedApplicationId.TodayWidgetProvider",
-    "$expectedApplicationId.WeekWidgetProvider",
-    "$expectedApplicationId.NextClassWidgetProvider",
-    "$expectedApplicationId.DeadlineWidgetProvider",
-    "$expectedApplicationId.ScheduleWidgetConfigureActivity",
+    "$expectedComponentNamespace.ScheduleWidgetProvider",
+    "$expectedComponentNamespace.TodayWidgetProvider",
+    "$expectedComponentNamespace.WeekWidgetProvider",
+    "$expectedComponentNamespace.NextClassWidgetProvider",
+    "$expectedComponentNamespace.DeadlineWidgetProvider",
+    "$expectedComponentNamespace.MonthWidgetProvider",
+    "$expectedComponentNamespace.WorkSummaryWidgetProvider",
+    "$expectedComponentNamespace.ExpandedTodayWidgetProvider",
+    "$expectedComponentNamespace.ScheduleWidgetConfigureActivity",
     'androidx.profileinstaller.ProfileInstallReceiver'
 )
 
@@ -83,14 +102,14 @@ foreach ($component in $componentNodes) {
     if ($name) { $componentsByName[$name] = $component }
 }
 
-$mainActivityName = "$expectedApplicationId.MainActivity"
+$mainActivityName = "$expectedComponentNamespace.MainActivity"
 if (-not $componentsByName.ContainsKey($mainActivityName) -or (Get-AndroidAttribute $componentsByName[$mainActivityName] 'exported') -cne 'false') {
     throw 'MainActivity must exist and remain non-exported.'
 }
 
 foreach ($theme in @('Blue','Teal','Violet','Amber','Red')) {
     foreach ($mode in @('','Light','Dark')) {
-        $aliasName = "$expectedApplicationId.Launcher$theme$mode"
+        $aliasName = "$expectedComponentNamespace.Launcher$theme$mode"
         $alias = $componentsByName[$aliasName]
         if (-not $alias -or $alias.LocalName -cne 'activity-alias' -or (Get-AndroidAttribute $alias 'targetActivity') -cne $mainActivityName) {
             throw "Launcher alias '$aliasName' must target the private MainActivity."
@@ -103,8 +122,8 @@ foreach ($theme in @('Blue','Teal','Violet','Amber','Red')) {
     }
 }
 
-foreach ($widget in @('ScheduleWidgetProvider','TodayWidgetProvider','WeekWidgetProvider','NextClassWidgetProvider','DeadlineWidgetProvider')) {
-    $name = "$expectedApplicationId.$widget"
+foreach ($widget in @('ScheduleWidgetProvider','TodayWidgetProvider','WeekWidgetProvider','NextClassWidgetProvider','DeadlineWidgetProvider','MonthWidgetProvider','WorkSummaryWidgetProvider','ExpandedTodayWidgetProvider')) {
+    $name = "$expectedComponentNamespace.$widget"
     $component = $componentsByName[$name]
     $actions = @($component.SelectNodes('.//action') | ForEach-Object { Get-AndroidAttribute $_ 'name' })
     if (-not $component -or $component.LocalName -cne 'receiver' -or 'android.appwidget.action.APPWIDGET_UPDATE' -notin $actions) {
@@ -112,7 +131,7 @@ foreach ($widget in @('ScheduleWidgetProvider','TodayWidgetProvider','WeekWidget
     }
 }
 
-$configureName = "$expectedApplicationId.ScheduleWidgetConfigureActivity"
+$configureName = "$expectedComponentNamespace.ScheduleWidgetConfigureActivity"
 $configure = $componentsByName[$configureName]
 $configureActions = @($configure.SelectNodes('.//action') | ForEach-Object { Get-AndroidAttribute $_ 'name' })
 if (-not $configure -or $configure.LocalName -cne 'activity' -or 'android.appwidget.action.APPWIDGET_CONFIGURE' -notin $configureActions) {
@@ -125,10 +144,11 @@ if (-not $profileInstaller -or (Get-AndroidAttribute $profileInstaller 'permissi
 }
 
 foreach ($privateName in @(
-    "$expectedApplicationId.ScheduleWidgetRefreshReceiver",
-    "$expectedApplicationId.ScheduleOcrService",
-    'com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver',
-    'com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver'
+    "$expectedComponentNamespace.ScheduleWidgetRefreshReceiver",
+    "$expectedComponentNamespace.ScheduledNotificationRecoveryReceiver",
+    "$expectedComponentNamespace.UpdateInstallStatusReceiver",
+    "$expectedComponentNamespace.ScheduleOcrService",
+    'com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver'
 )) {
     if (-not $componentsByName.ContainsKey($privateName) -or (Get-AndroidAttribute $componentsByName[$privateName] 'exported') -cne 'false') {
         throw "Sensitive integration component '$privateName' must exist and remain non-exported."
@@ -149,4 +169,4 @@ $cleartext = Get-AndroidAttribute $application 'usesCleartextTraffic'
 if ($cleartext -ceq 'true') {
     throw 'Cleartext network traffic must remain disabled.'
 }
-Write-Output 'PASS app backup and cleartext restrictions'
+Write-Output "PASS $Variant app backup and cleartext restrictions"

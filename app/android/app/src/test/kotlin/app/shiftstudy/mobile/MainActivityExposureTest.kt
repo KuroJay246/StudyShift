@@ -62,6 +62,7 @@ class MainActivityExposureTest {
         assertEquals(
             setOf(
                 "android.permission.INTERNET",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
                 "android.permission.ACCESS_COARSE_LOCATION",
                 "android.permission.RECEIVE_BOOT_COMPLETED",
                 "android.permission.SCHEDULE_EXACT_ALARM",

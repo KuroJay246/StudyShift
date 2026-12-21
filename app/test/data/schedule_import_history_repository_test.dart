@@ -96,6 +96,71 @@ void main() {
   );
 
   test(
+    'backup history merges without duplicates and replace replaces it',
+    () async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final repository = ScheduleImportHistoryRepository(database);
+      await repository.record(
+        ScheduleImportHistoryDraft(
+          sourceType: ScheduleImportSourceType.csv,
+          parserVersion: '1',
+          importedAt: DateTime.utc(2026, 11, 10),
+          proposedCount: 1,
+          rejectedCount: 0,
+          skippedCount: 0,
+          warningsCount: 0,
+        ),
+        acceptedCount: 1,
+      );
+
+      final backupHistory = [
+        ScheduleImportHistoryEntry(
+          id: 1,
+          sourceType: ScheduleImportSourceType.csv,
+          importedAt: DateTime.utc(2026, 11, 10),
+          parserVersion: '1',
+          proposedCount: 1,
+          acceptedCount: 1,
+          rejectedCount: 0,
+          skippedCount: 0,
+          warningsCount: 0,
+        ),
+        ScheduleImportHistoryEntry(
+          id: 2,
+          sourceType: ScheduleImportSourceType.pdfOcr,
+          importedAt: DateTime.utc(2026, 11, 12),
+          parserVersion: '2',
+          proposedCount: 4,
+          acceptedCount: 3,
+          rejectedCount: 0,
+          skippedCount: 1,
+          warningsCount: 1,
+        ),
+      ];
+
+      await database.transaction(
+        () => repository.restoreItems(backupHistory, replaceExisting: false),
+      );
+      expect(await repository.getEntries(), hasLength(2));
+
+      await database.transaction(
+        () => repository.restoreItems(backupHistory, replaceExisting: false),
+      );
+      expect(await repository.getEntries(), hasLength(2));
+
+      await database.transaction(
+        () => repository.restoreItems([
+          backupHistory.last,
+        ], replaceExisting: true),
+      );
+      final restored = await repository.getEntries();
+      expect(restored, hasLength(1));
+      expect(restored.single.sourceType, ScheduleImportSourceType.pdfOcr);
+    },
+  );
+
+  test(
     'version 18 migration adds history and preserves prior schedule rows',
     () async {
       final database = ScheduleDatabase.forTesting(
@@ -143,7 +208,7 @@ void main() {
           .customSelect('PRAGMA table_info(work_code_legend_rows)')
           .get();
 
-      expect(version.read<int>('user_version'), 26);
+      expect(version.read<int>('user_version'), 31);
       expect(preserved.read<String>('title'), 'Existing record');
       expect(history, isEmpty);
       expect(occurrenceCoworkers, isEmpty);

@@ -1,7 +1,12 @@
+import '../domain/work_directory_preferences.dart';
+import '../domain/planner_personalization.dart';
+import '../domain/work_overtime.dart';
 import 'schedule_database.dart';
 
 const _overtimeThresholdPrefix = 'overtime_threshold_minutes:';
 const _overtimeEmployerLabelPrefix = 'overtime_threshold_employer:';
+const _overtimeMultiplierPrefix = 'overtime_rate_multiplier:';
+const _callOutMultiplierPrefix = 'call_out_rate_multiplier:';
 
 String _normalizeEmployer(String employer) =>
     employer.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -10,6 +15,8 @@ String _overtimeThresholdKey(String employer) =>
     '$_overtimeThresholdPrefix${Uri.encodeComponent(_normalizeEmployer(employer))}';
 String _overtimeEmployerLabelKey(String employer) =>
     '$_overtimeEmployerLabelPrefix${Uri.encodeComponent(_normalizeEmployer(employer))}';
+String _callOutMultiplierKey(String employer) =>
+    '$_callOutMultiplierPrefix${Uri.encodeComponent(_normalizeEmployer(employer))}';
 
 enum ScheduleMode { workOnly, schoolOnly, workAndSchool, personalPlanner }
 
@@ -52,8 +59,14 @@ class AppPreferences {
     this.weatherShowWindSpeed,
     this.weatherShowSunriseSunset,
     this.weatherShowLastUpdated,
+    this.secureScreenEnabled,
+    this.hideSensitiveNotificationContent,
+    this.workDirectoryJson,
+    this.personalizationJson,
     this.overtimeThresholdsByEmployer = const {},
     this.overtimeEmployerLabels = const {},
+    this.overtimeMultipliersByEmployer = const {},
+    this.callOutMultipliersByEmployer = const {},
   });
 
   final ScheduleMode? scheduleMode;
@@ -76,12 +89,36 @@ class AppPreferences {
   final bool? weatherShowWindSpeed;
   final bool? weatherShowSunriseSunset;
   final bool? weatherShowLastUpdated;
+  final bool? secureScreenEnabled;
+  final bool? hideSensitiveNotificationContent;
+  final String? workDirectoryJson;
+  final String? personalizationJson;
   final Map<String, int> overtimeThresholdsByEmployer;
   final Map<String, String> overtimeEmployerLabels;
+  final Map<String, double> overtimeMultipliersByEmployer;
+  final Map<String, double> callOutMultipliersByEmployer;
+
+  WorkDirectoryPreferences get workDirectory =>
+      WorkDirectoryPreferences.tryDecode(workDirectoryJson);
+  PlannerPersonalizationPreferences get personalization =>
+      PlannerPersonalizationPreferences.tryDecode(personalizationJson);
 
   int? overtimeThresholdForEmployer(String? employer) {
     if (employer == null || employer.trim().isEmpty) return null;
     return overtimeThresholdsByEmployer[_normalizeEmployer(employer)];
+  }
+
+  double overtimeMultiplierForEmployer(String? employer) {
+    if (employer == null || employer.trim().isEmpty) return 1.5;
+    return overtimeMultipliersByEmployer[_normalizeEmployer(employer)] ?? 1.5;
+  }
+
+  double callOutMultiplierForEmployer(String? employer) {
+    if (employer == null || employer.trim().isEmpty) {
+      return callOutOvertimeMultiplier;
+    }
+    return callOutMultipliersByEmployer[_normalizeEmployer(employer)] ??
+        callOutOvertimeMultiplier;
   }
 
   String? overtimeEmployerFor({String? employer, required String title}) {
@@ -146,6 +183,11 @@ class AppPreferences {
       values['weather_metric_sunrise_sunset'],
     ),
     weatherShowLastUpdated: _boolValue(values['weather_metric_last_updated']),
+    secureScreenEnabled: _boolValue(values['secure_screen_enabled']) ?? false,
+    hideSensitiveNotificationContent:
+        _boolValue(values['hide_sensitive_notification_content']) ?? false,
+    workDirectoryJson: values['work_directory'],
+    personalizationJson: values['planner_personalization'],
     overtimeThresholdsByEmployer: {
       for (final entry in values.entries)
         if (entry.key.startsWith(_overtimeThresholdPrefix) &&
@@ -166,6 +208,30 @@ class AppPreferences {
             entry.key.substring(_overtimeEmployerLabelPrefix.length),
           ): entry.value
               .trim(),
+    },
+    overtimeMultipliersByEmployer: {
+      for (final entry in values.entries)
+        if (entry.key.startsWith(_overtimeMultiplierPrefix) &&
+            double.tryParse(entry.value) != null &&
+            double.parse(entry.value) >= 1 &&
+            double.parse(entry.value) <= 3)
+          Uri.decodeComponent(
+            entry.key.substring(_overtimeMultiplierPrefix.length),
+          ): double.parse(
+            entry.value,
+          ),
+    },
+    callOutMultipliersByEmployer: {
+      for (final entry in values.entries)
+        if (entry.key.startsWith(_callOutMultiplierPrefix) &&
+            double.tryParse(entry.value) != null &&
+            double.parse(entry.value) >= 1 &&
+            double.parse(entry.value) <= 3)
+          Uri.decodeComponent(
+            entry.key.substring(_callOutMultiplierPrefix.length),
+          ): double.parse(
+            entry.value,
+          ),
     },
   );
 
@@ -197,12 +263,23 @@ class PreferencesRepository {
 
   Future<void> setScheduleMode(ScheduleMode value) =>
       database.setPreference('schedule_mode', value.name);
+  Future<void> setWorkDirectory(WorkDirectoryPreferences value) =>
+      database.setPreference('work_directory', value.encode());
+  Future<void> setPlannerPersonalization(
+    PlannerPersonalizationPreferences value,
+  ) => database.setPreference('planner_personalization', value.encode());
   Future<void> set24HourTime(bool value) =>
       database.setPreference('use_24_hour_time', value.toString());
   Future<void> setTheme(ThemePreference value) =>
       database.setPreference('theme', value.name);
   Future<void> setAccentTheme(AccentTheme value) =>
       database.setPreference('accent_theme', value.name);
+
+  Future<void> setSecureScreenEnabled(bool value) =>
+      database.setPreference('secure_screen_enabled', value.toString());
+
+  Future<void> setHideSensitiveNotificationContent(bool value) => database
+      .setPreference('hide_sensitive_notification_content', value.toString());
 
   Future<void> setCalendarColor(CalendarColorCategory category, int value) =>
       database.setPreference(
@@ -249,10 +326,26 @@ class PreferencesRepository {
   Future<void> setWeatherSnapshot(String json) =>
       database.setPreference('weather_snapshot', json);
 
-  Future<void> setOvertimeThreshold(String employer, int minutes) {
+  Future<void> setOvertimeThreshold(
+    String employer,
+    int minutes, {
+    double multiplier = 1.5,
+    double? callOutMultiplier,
+  }) {
     final normalizedEmployer = _normalizeEmployer(employer);
-    if (normalizedEmployer.isEmpty || minutes <= 0 || minutes > 24 * 60) {
-      throw ArgumentError('Choose an employer and a threshold up to 24 hours.');
+    if (normalizedEmployer.isEmpty ||
+        minutes <= 0 ||
+        minutes > 24 * 60 ||
+        !multiplier.isFinite ||
+        multiplier < 1 ||
+        multiplier > 3 ||
+        (callOutMultiplier != null &&
+            (!callOutMultiplier.isFinite ||
+                callOutMultiplier < 1 ||
+                callOutMultiplier > 3))) {
+      throw ArgumentError(
+        'Choose an employer, a threshold up to 24 hours, and a multiplier from 1 to 3.',
+      );
     }
     return database.transaction(() async {
       await database.setPreference(
@@ -263,6 +356,16 @@ class PreferencesRepository {
         _overtimeEmployerLabelKey(normalizedEmployer),
         employer.trim(),
       );
+      await database.setPreference(
+        '$_overtimeMultiplierPrefix${Uri.encodeComponent(normalizedEmployer)}',
+        multiplier.toString(),
+      );
+      if (callOutMultiplier != null) {
+        await database.setPreference(
+          _callOutMultiplierKey(normalizedEmployer),
+          callOutMultiplier.toString(),
+        );
+      }
     });
   }
 
@@ -275,6 +378,12 @@ class PreferencesRepository {
       );
       await database.deletePreference(
         _overtimeEmployerLabelKey(normalizedEmployer),
+      );
+      await database.deletePreference(
+        '$_overtimeMultiplierPrefix${Uri.encodeComponent(normalizedEmployer)}',
+      );
+      await database.deletePreference(
+        _callOutMultiplierKey(normalizedEmployer),
       );
     });
   }

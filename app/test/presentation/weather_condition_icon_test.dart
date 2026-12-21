@@ -10,6 +10,23 @@ void main() {
     );
   });
 
+  test('snowfall and snow showers use a snow icon', () {
+    for (final code in [71, 73, 75, 77, 85, 86]) {
+      expect(
+        weatherIconFor(code: code, isDay: true, windSpeedKmh: 0),
+        Icons.ac_unit_rounded,
+        reason: 'WMO code $code represents snow or snow showers.',
+      );
+    }
+  });
+
+  test('wind uses its own icon when no precipitation is reported', () {
+    expect(
+      weatherIconFor(code: 3, isDay: true, windSpeedKmh: 40),
+      Icons.air_rounded,
+    );
+  });
+
   for (final isDay in [true, false]) {
     testWidgets(
       'partly cloudy ${isDay ? 'day' : 'night'} glyph layers sky behind cloud',

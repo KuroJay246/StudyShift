@@ -1,5 +1,12 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:flutter/foundation.dart';
+
+import '../domain/schedule.dart';
+import '../domain/work_occurrence_coworkers.dart';
+import '../platform/web_preview_environment.dart';
 
 part 'schedule_database.g.dart';
 
@@ -88,9 +95,29 @@ class WorkOvertimeRows extends Table {
   TextColumn get occurrenceDate => text()();
   IntColumn get minutes => integer()();
   BoolColumn get isCompleted => boolean().withDefault(const Constant(false))();
+  TextColumn get completedAt => text().nullable()();
+  TextColumn get actualWorkingTimes => text().nullable()();
+  TextColumn get flightAssignment => text().nullable()();
+  TextColumn get supervisorName => text().nullable()();
+  TextColumn get submissionStatus =>
+      text().withDefault(const Constant('draft'))();
+  TextColumn get notes => text().nullable()();
 
   @override
   Set<Column<Object>> get primaryKey => {shiftItemId, occurrenceDate};
+}
+
+class WorkFinishTimeCorrectionRows extends Table {
+  TextColumn get id => text()();
+  TextColumn get shiftItemId =>
+      text().references(ScheduleRows, #id, onDelete: KeyAction.cascade)();
+  TextColumn get occurrenceDate => text()();
+  TextColumn get previousCompletedAt => text()();
+  TextColumn get correctedCompletedAt => text()();
+  TextColumn get correctedAt => text()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
 }
 
 class WorkOccurrenceCoworkerRows extends Table {
@@ -103,6 +130,28 @@ class WorkOccurrenceCoworkerRows extends Table {
 
   @override
   Set<Column<Object>> get primaryKey => {shiftItemId, occurrenceDate};
+}
+
+class WorkSessionRows extends Table {
+  TextColumn get id => text()();
+  TextColumn get scheduleItemId => text().nullable().references(
+    ScheduleRows,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
+  TextColumn get occurrenceDate => text()();
+  TextColumn get title => text()();
+  IntColumn get category => integer()();
+  TextColumn get employerName => text().nullable()();
+  TextColumn get code => text().nullable()();
+  TextColumn get timeZoneId => text().nullable()();
+  TextColumn get supervisorName => text().nullable()();
+  TextColumn get coworkersJson => text().withDefault(const Constant('[]'))();
+  TextColumn get intervalsJson => text()();
+  TextColumn get completedAt => text().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
 }
 
 class WorkCodeLegendRows extends Table {
@@ -149,19 +198,39 @@ class PreferenceRows extends Table {
     ScheduleImportHistoryRows,
     SupervisorProfileRows,
     WorkOvertimeRows,
+    WorkFinishTimeCorrectionRows,
     WorkOccurrenceCoworkerRows,
+    WorkSessionRows,
   ],
 )
 class ScheduleDatabase extends _$ScheduleDatabase {
-  ScheduleDatabase() : super(driftDatabase(name: 'shift_study'));
+  ScheduleDatabase()
+    : super(
+        kIsWeb
+            ? driftDatabase(
+                name: WebPreviewEnvironment.databaseName,
+                web: DriftWebOptions(
+                  sqlite3Wasm: Uri.parse('sqlite3.wasm'),
+                  driftWorker: Uri.parse('drift_worker.js'),
+                ),
+              )
+            : driftDatabase(name: 'shift_study'),
+      );
   ScheduleDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 31;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onCreate: (m) async => m.createAll(),
+    onCreate: (m) async {
+      await m.createAll();
+      await customStatement('''
+        CREATE UNIQUE INDEX IF NOT EXISTS work_session_schedule_occurrence_uq
+        ON work_session_rows (schedule_item_id, occurrence_date)
+        WHERE schedule_item_id IS NOT NULL
+      ''');
+    },
     onUpgrade: (m, from, to) async {
       if (from < 2) await m.addColumn(scheduleRows, scheduleRows.timeZoneId);
       if (from < 3) {
@@ -271,11 +340,140 @@ class ScheduleDatabase extends _$ScheduleDatabase {
           workCodeLegendRows.effectiveEndDate,
         );
       }
+      if (from >= 23 && from < 27) {
+        await m.addColumn(
+          workOvertimeRows,
+          workOvertimeRows.actualWorkingTimes,
+        );
+        await m.addColumn(workOvertimeRows, workOvertimeRows.flightAssignment);
+        await m.addColumn(workOvertimeRows, workOvertimeRows.supervisorName);
+        await m.addColumn(workOvertimeRows, workOvertimeRows.submissionStatus);
+        await m.addColumn(workOvertimeRows, workOvertimeRows.notes);
+      }
+      if (from >= 23 && from < 28) {
+        await m.addColumn(workOvertimeRows, workOvertimeRows.completedAt);
+      }
+      if (from < 29) await m.createTable(workFinishTimeCorrectionRows);
+      if (from < 30) {
+        await m.createTable(workSessionRows);
+        await customStatement('''
+          CREATE UNIQUE INDEX IF NOT EXISTS work_session_schedule_occurrence_uq
+          ON work_session_rows (schedule_item_id, occurrence_date)
+          WHERE schedule_item_id IS NOT NULL
+        ''');
+      }
+      if (from < 31) await _backfillLegacyWorkOccurrenceCoworkers();
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
     },
   );
+
+  /// Moves legacy item-level coworker links to the occurrence table for the
+  /// original record date only. The existing list has no per-recurrence dates,
+  /// so later occurrences must remain untouched unless they have explicit
+  /// occurrence assignments already.
+  Future<void> _backfillLegacyWorkOccurrenceCoworkers() async {
+    // onUpgrade runs inside Drift's migration transaction. The table's
+    // (shift_item_id, occurrence_date) primary key and INSERT OR IGNORE make
+    // this safe to rerun and preserve any already-recorded assignment.
+    final existingTables = await customSelect('''
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN (
+          'schedule_rows',
+          'interval_rows',
+          'work_occurrence_coworker_rows'
+        )
+    ''').get();
+    final tableNames = existingTables.map((row) => row.read<String>('name'));
+    if (!tableNames.contains('schedule_rows') ||
+        !tableNames.contains('interval_rows') ||
+        !tableNames.contains('work_occurrence_coworker_rows')) {
+      // A partial legacy schema has no safe source from which to recreate
+      // occurrence links. Keep migration idempotent and leave those records
+      // untouched instead of preventing the database from opening.
+      return;
+    }
+
+    final legacyRows = await customSelect(
+      '''
+      SELECT s.id, s.start_date, s.code, s.employer_name, s.coworkers_json
+      FROM schedule_rows AS s
+      WHERE s.kind = ${ScheduleKind.work.index}
+        AND s.work_category = ${WorkCategory.shift.index}
+        AND s.code IS NOT NULL
+        AND LENGTH(TRIM(s.code)) BETWEEN 1 AND 128
+        AND EXISTS (
+          SELECT 1 FROM interval_rows AS i WHERE i.item_id = s.id
+        )
+    ''',
+      readsFrom: {scheduleRows, intervalRows},
+    ).get();
+
+    for (final row in legacyRows) {
+      final shiftItemId = row.read<String>('id');
+      final date = _legacyOccurrenceDate(row.read<String>('start_date'));
+      final rosterCode = row.read<String>('code');
+      final employerName = row.readNullable<String>('employer_name');
+      if (shiftItemId.trim().isEmpty ||
+          shiftItemId.length > 256 ||
+          date == null ||
+          (employerName?.length ?? 0) > 512) {
+        continue;
+      }
+
+      final coworkers = _legacyCoworkers(row.read<String>('coworkers_json'));
+      if (coworkers == null || coworkers.isEmpty) continue;
+
+      final assignment = WorkOccurrenceCoworkers(
+        shiftItemId: shiftItemId,
+        occurrenceDate: date,
+        rosterCode: rosterCode,
+        employerName: employerName,
+        coworkers: coworkers,
+      );
+      await into(workOccurrenceCoworkerRows).insert(
+        WorkOccurrenceCoworkerRowsCompanion.insert(
+          shiftItemId: assignment.shiftItemId,
+          occurrenceDate: assignment.occurrenceDate.toString(),
+          rosterCode: assignment.rosterCode,
+          employerName: Value(assignment.employerName),
+          coworkersJson: jsonEncode(assignment.coworkers),
+        ),
+        mode: InsertMode.insertOrIgnore,
+      );
+    }
+  }
+
+  CivilDate? _legacyOccurrenceDate(String value) {
+    final parts = value.split('-');
+    if (parts.length != 3) return null;
+    final date = CivilDate(
+      int.tryParse(parts[0]) ?? 0,
+      int.tryParse(parts[1]) ?? 0,
+      int.tryParse(parts[2]) ?? 0,
+    );
+    return date.isValid ? date : null;
+  }
+
+  List<String>? _legacyCoworkers(String value) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(value);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! List ||
+        decoded.length > 100 ||
+        decoded.any((name) => name is! String)) {
+      return null;
+    }
+    final names = decoded.cast<String>();
+    if (names.any((name) => name.length > 256)) return null;
+    return names;
+  }
 
   Stream<List<ScheduleRow>> watchItems() => select(scheduleRows).watch();
 

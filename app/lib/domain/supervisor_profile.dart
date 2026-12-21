@@ -1,5 +1,11 @@
 enum SupervisorType { permanent, acting }
 
+String normalizeSupervisorName(String name) => name
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+    .trim()
+    .replaceAll(RegExp(r'\s+'), ' ');
+
 class SupervisorProfile {
   const SupervisorProfile({
     required this.id,

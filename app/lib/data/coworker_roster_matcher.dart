@@ -1,4 +1,5 @@
 import '../domain/schedule.dart';
+import '../domain/work_occurrence_coworkers.dart';
 import 'csv_schedule_import.dart';
 
 enum CoworkerRosterMatchStatus { matched, unmatched, ambiguous }
@@ -31,8 +32,9 @@ class CoworkerRosterMatcher {
 
   CoworkerRosterMatch match(
     CoworkerRosterAssignment assignment,
-    Iterable<ScheduleItem> savedItems,
-  ) {
+    Iterable<ScheduleItem> savedItems, {
+    Iterable<WorkOccurrenceCoworkers> occurrenceAssignments = const [],
+  }) {
     final code = _normalizeCode(assignment.code);
     final candidates = savedItems
         .where((item) {
@@ -65,7 +67,18 @@ class CoworkerRosterMatcher {
       );
     }
     final existing = candidates.single;
-    final names = [...existing.coworkers];
+    final names = <String>[];
+    // Legacy names on recurring series are not tied to a specific date. A
+    // one-off event has exactly one scheduled occurrence, so retaining its
+    // existing names on that occurrence remains unambiguous.
+    if (existing.recurrence == null) names.addAll(existing.coworkers);
+    for (final linked in occurrenceAssignments) {
+      if (linked.shiftItemId != existing.id ||
+          linked.occurrenceDate != assignment.date) {
+        continue;
+      }
+      names.addAll(linked.coworkers);
+    }
     for (final name in assignment.coworkers) {
       if (!names.any((stored) => stored.toLowerCase() == name.toLowerCase())) {
         names.add(name);
@@ -76,9 +89,7 @@ class CoworkerRosterMatcher {
       status: CoworkerRosterMatchStatus.matched,
       existingShift: existing,
       occurrenceDate: assignment.date,
-      updatedShift: existing.recurrence == null
-          ? existing.copyWith(coworkers: names)
-          : null,
+      updatedShift: null,
       updatedCoworkersForOccurrence: List.unmodifiable(names),
     );
   }

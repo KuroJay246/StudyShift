@@ -112,8 +112,15 @@ class XlsxScheduleImportParser {
       }
     }
     final decoder = XlsxDecoder(archive);
-    for (final sheet in sheets) {
-      final table = decoder.tables[sheet.getAttribute('name') ?? ''];
+    final gridParser = const RosterGridImportParser();
+    final candidates = <RosterGridCandidate>[];
+    final sourceMatrix = <List<String>>[];
+    final sourceText = <String>[];
+    final sourceTokens = <OcrTextToken>[];
+    for (var sheetIndex = 0; sheetIndex < sheets.length; sheetIndex++) {
+      final sheet = sheets[sheetIndex];
+      final name = sheet.getAttribute('name') ?? '';
+      final table = decoder.tables[name];
       if (table == null || table.rows.isEmpty) continue;
       if (table.rows.length > maxRowsPerSheet + 1 ||
           table.maxCols > maxColumns) {
@@ -124,17 +131,66 @@ class XlsxScheduleImportParser {
       final rows = table.rows
           .map((row) => row.map(_cellText).toList(growable: false))
           .toList(growable: false);
-      if (table.maxCols < 4) continue;
-      final detection = const RosterGridImportParser().detectMatrix(rows);
-      if (detection.candidates.isNotEmpty) return detection;
+      final matrixForParsing = rows
+          .map(
+            (row) => row.length >= 4
+                ? row
+                : List<String>.unmodifiable([
+                    ...row,
+                    ...List<String>.filled(4 - row.length, ''),
+                  ]),
+          )
+          .toList(growable: false);
+      final detection = gridParser.detectMatrix(matrixForParsing);
+      sourceMatrix
+        ..add(['Worksheet: $name:'])
+        ..addAll(rows.map((row) => List<String>.unmodifiable(row)));
+      sourceText
+        // Keep worksheet boundaries explicit for text section parsers. A
+        // worksheet named "Permanent Supervisors" or "Acting Supervisors"
+        // is itself a meaningful section heading, while the marker resets
+        // any previous section before the next worksheet starts.
+        ..add('# Worksheet: $name')
+        ..add(name)
+        ..add(detection.sourceText);
+      sourceTokens.addAll(
+        detection.sourceTokens.map(
+          (token) => OcrTextToken(
+            text: token.text,
+            left: token.left,
+            top: token.top,
+            right: token.right,
+            bottom: token.bottom,
+            page: sheetIndex,
+          ),
+        ),
+      );
+      candidates.addAll(
+        detection.candidates.map(
+          (candidate) => RosterGridCandidate(
+            page: sheetIndex,
+            headerTop: candidate.headerTop,
+            columns: candidate.columns,
+            rows: candidate.rows,
+          ),
+        ),
+      );
     }
-    return const RosterGridDetection([]);
+    if (candidates.isEmpty) return const RosterGridDetection([]);
+    return RosterGridDetection(
+      List.unmodifiable(candidates),
+      sourceMatrix: List.unmodifiable(sourceMatrix),
+      sourceText: sourceText.join('\n'),
+      sourceTokens: List.unmodifiable(sourceTokens),
+    );
   }
 
   Future<ScheduleImportPreview> parse(
     Uint8List bytes, {
     required String sourceName,
     Map<String, String>? headerMapping,
+    String? selectedEmployeeName,
+    String? selectedEmployeeIdentity,
     DateTime? importedAt,
   }) async {
     if (bytes.isEmpty || bytes.length > maxBytes) {
@@ -225,6 +281,7 @@ class XlsxScheduleImportParser {
     final decoder = XlsxDecoder(archive);
     final proposals = <ScheduleImportProposal>[];
     final notices = <ScheduleImportNotice>[];
+    final coworkerLinks = <ScheduleImportCoworkerLink>[];
     for (final sheet in sheets) {
       final name = sheet.getAttribute('name') ?? '';
       final table = decoder.tables[name];
@@ -254,6 +311,7 @@ class XlsxScheduleImportParser {
         continue;
       }
       final sourceIdIndex = header.indexOf('source_id');
+      final validRows = <List<String>>[];
       for (var rowIndex = 1; rowIndex < rows.length; rowIndex++) {
         if (rows[rowIndex].every((value) => value.trim().isEmpty)) continue;
         while (rows[rowIndex].length < header.length) {
@@ -272,15 +330,16 @@ class XlsxScheduleImportParser {
           rows[rowIndex][sourceIdIndex] =
               '$name:${rows[rowIndex][sourceIdIndex].trim()}';
         }
+        validRows.add(rows[rowIndex]);
       }
       final mappedRows = headerMapping == null
-          ? rows
+          ? [rows.first, ...validRows]
           : [
               [
                 for (var i = 0; i < header.length; i++)
                   if (header[i].isNotEmpty) header[i],
               ],
-              for (final row in rows.skip(1))
+              for (final row in validRows)
                 [
                   for (var i = 0; i < header.length; i++)
                     if (header[i].isNotEmpty) row[i],
@@ -290,17 +349,24 @@ class XlsxScheduleImportParser {
       final preview = await _csvParser.parse(
         normalizedCsv,
         sourceName: '$sourceName · $name',
+        selectedEmployeeName: selectedEmployeeName,
+        selectedEmployeeIdentity: selectedEmployeeIdentity,
         importedAt: importedAt,
       );
       proposals.addAll(preview.proposals);
       notices.addAll(preview.notices);
+      coworkerLinks.addAll(preview.coworkerLinks);
     }
     if (proposals.isEmpty && notices.isEmpty) {
       notices.add(
         const ScheduleImportNotice('No supported schedule rows were found.'),
       );
     }
-    return ScheduleImportPreview(proposals: proposals, notices: notices);
+    return ScheduleImportPreview(
+      proposals: proposals,
+      notices: notices,
+      coworkerLinks: List.unmodifiable(coworkerLinks),
+    );
   }
 
   /// Reads coworker-only worksheets without requiring event titles, times, or
@@ -511,6 +577,7 @@ class XlsxScheduleImportParser {
       throw const FormatException('This workbook needs visible worksheets.');
     }
     final decoder = XlsxDecoder(archive);
+    final combinedHeaders = <String>[];
     for (final sheet in sheets) {
       final name = sheet.getAttribute('name') ?? '';
       final table = decoder.tables[name];
@@ -527,9 +594,172 @@ class XlsxScheduleImportParser {
           'The worksheet header contains a blank or repeated column name.',
         );
       }
-      return List.unmodifiable(headers);
+      for (final header in headers) {
+        if (!combinedHeaders.any(
+          (existing) => existing.toLowerCase() == header.toLowerCase(),
+        )) {
+          combinedHeaders.add(header);
+        }
+      }
     }
-    throw const FormatException('This workbook has no worksheet rows to map.');
+    if (combinedHeaders.isEmpty) {
+      throw const FormatException(
+        'This workbook has no worksheet rows to map.',
+      );
+    }
+    return List.unmodifiable(combinedHeaders);
+  }
+
+  /// Returns employee names from an identity column across visible worksheets.
+  List<String> inspectEmployeeNames(
+    Uint8List bytes, {
+    required String employeeColumn,
+    Map<String, String>? headerMapping,
+  }) {
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw const FormatException('This Excel file is empty or too large.');
+    }
+    final archive = _inspectZip(bytes);
+    final workbookFile = archive.findFile('xl/workbook.xml');
+    if (workbookFile == null) {
+      throw const FormatException('Choose a valid .xlsx workbook.');
+    }
+    final workbookXml = _parseXml(
+      Uint8List.fromList(workbookFile.content as List<int>),
+    );
+    final sheets = workbookXml.findAllElements('sheet').toList();
+    if (sheets.isEmpty ||
+        sheets.length > maxSheets ||
+        sheets.any(
+          (sheet) =>
+              sheet.getAttribute('state') != null &&
+              sheet.getAttribute('state') != 'visible',
+        )) {
+      throw const FormatException('This workbook needs visible worksheets.');
+    }
+    final decoder = XlsxDecoder(archive);
+    final names = <String, String>{};
+    for (final sheet in sheets) {
+      final table = decoder.tables[sheet.getAttribute('name') ?? ''];
+      if (table == null || table.rows.isEmpty) continue;
+      final rows = table.rows
+          .map((row) => row.map(_cellText).toList())
+          .toList();
+      final sourceHeaders = rows.first
+          .map((value) => value.trim().toLowerCase())
+          .toList();
+      final headers = _mappedHeaders(sourceHeaders, headerMapping);
+      final identityIndex = headers.indexOf(
+        employeeColumn.trim().toLowerCase(),
+      );
+      if (identityIndex < 0) continue;
+      for (final row in rows.skip(1)) {
+        if (row.length <= identityIndex) continue;
+        final value = row[identityIndex].trim();
+        if (value.isNotEmpty) {
+          names.putIfAbsent(_normalizeEmployeeName(value), () => value);
+        }
+      }
+    }
+    if (names.isEmpty) {
+      throw const FormatException(
+        'No employee names were found in the selected column.',
+      );
+    }
+    final result = names.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return List.unmodifiable(result);
+  }
+
+  List<EmployeeImportChoice> inspectEmployees(
+    Uint8List bytes, {
+    required String employeeColumn,
+    String? identityColumn,
+    Map<String, String>? headerMapping,
+  }) {
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw const FormatException('This Excel file is empty or too large.');
+    }
+    final archive = _inspectZip(bytes);
+    final workbookFile = archive.findFile('xl/workbook.xml');
+    if (workbookFile == null) {
+      throw const FormatException('Choose a valid .xlsx workbook.');
+    }
+    final workbookXml = _parseXml(
+      Uint8List.fromList(workbookFile.content as List<int>),
+    );
+    final sheets = workbookXml.findAllElements('sheet').toList();
+    if (sheets.isEmpty ||
+        sheets.length > maxSheets ||
+        sheets.any(
+          (sheet) =>
+              sheet.getAttribute('state') != null &&
+              sheet.getAttribute('state') != 'visible',
+        )) {
+      throw const FormatException('This workbook needs visible worksheets.');
+    }
+    final decoder = XlsxDecoder(archive);
+    final choices =
+        <String, ({String name, String identity, List<String> rows})>{};
+    for (final sheet in sheets) {
+      final sheetName = sheet.getAttribute('name') ?? '';
+      final table = decoder.tables[sheetName];
+      if (table == null || table.rows.isEmpty) continue;
+      final rows = table.rows
+          .map((row) => row.map(_cellText).toList())
+          .toList();
+      final sourceHeaders = rows.first
+          .map((value) => value.trim().toLowerCase())
+          .toList();
+      final headers = _mappedHeaders(sourceHeaders, headerMapping);
+      final nameIndex = headers.indexOf(employeeColumn.trim().toLowerCase());
+      if (nameIndex < 0) continue;
+      final identityIndex = identityColumn == null
+          ? -1
+          : headers.indexOf(identityColumn.trim().toLowerCase());
+      if (identityColumn != null && identityIndex < 0) {
+        throw const FormatException(
+          'The selected staff ID or context column is not in the workbook.',
+        );
+      }
+      for (var rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+        final row = rows[rowIndex];
+        if (row.length <= nameIndex) continue;
+        final name = row[nameIndex].trim();
+        if (name.isEmpty) continue;
+        final identity = identityIndex >= 0 && row.length > identityIndex
+            ? row[identityIndex].trim()
+            : '';
+        final normalizedName = _csvParser.normalizeEmployeeName(name);
+        final normalizedIdentity = _csvParser.normalizeEmployeeName(identity);
+        final key = '$normalizedName\u0000$normalizedIdentity';
+        final choice = choices.putIfAbsent(
+          key,
+          () => (name: name, identity: identity, rows: <String>[]),
+        );
+        choice.rows.add('$sheetName · row ${rowIndex + 1}');
+      }
+    }
+    if (choices.isEmpty) {
+      throw const FormatException(
+        'No employee names were found in the selected column.',
+      );
+    }
+    final result = choices.values.toList()
+      ..sort((a, b) {
+        final nameOrder = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return nameOrder != 0
+            ? nameOrder
+            : a.identity.toLowerCase().compareTo(b.identity.toLowerCase());
+      });
+    return List.unmodifiable([
+      for (final choice in result)
+        EmployeeImportChoice(
+          name: choice.name,
+          identityValue: choice.identity,
+          sourceRows: List.unmodifiable(choice.rows),
+        ),
+    ]);
   }
 
   List<String> _mappedHeaders(
@@ -560,6 +790,7 @@ class XlsxScheduleImportParser {
       'contact_name',
       'contact_phone',
       'source_id',
+      'employee',
     };
     final normalized = <String, String>{};
     for (final entry in headerMapping.entries) {
@@ -572,8 +803,42 @@ class XlsxScheduleImportParser {
       }
       normalized[source] = target;
     }
-    return sourceHeaders.map((header) => normalized[header] ?? '').toList();
+    const canonicalFields = {
+      'date',
+      'end_date',
+      'title',
+      'category',
+      'start',
+      'end',
+      'time_zone',
+      'code',
+      'code_meaning',
+      'coworkers',
+      'coworker_codes',
+      'employer',
+      'department',
+      'job_role',
+      'location',
+      'notes',
+      'reporting_instruction',
+      'supervisor_name',
+      'supervisor_phone',
+      'contact_name',
+      'contact_phone',
+      'source_id',
+      'employee',
+    };
+    return sourceHeaders
+        .map(
+          (header) =>
+              normalized[header] ??
+              (canonicalFields.contains(header) ? header : ''),
+        )
+        .toList();
   }
+
+  static String _normalizeEmployeeName(String value) =>
+      value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
   static Archive _inspectZip(Uint8List bytes) {
     // Read only the central directory first, preventing decompression of

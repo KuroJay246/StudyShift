@@ -22,17 +22,17 @@ void main() {
   });
 
   test('landscape calendar rows fit more useful hours on screen', () {
-    expect(weekGridHourHeight(411), 48);
-    expect(weekGridHourHeight(499), 48);
-    expect(weekGridHourHeight(500), 64);
-    expect(weekGridHourHeight(800), 64);
+    expect(weekGridHourHeight(411), 44);
+    expect(weekGridHourHeight(499), 44);
+    expect(weekGridHourHeight(500), 52);
+    expect(weekGridHourHeight(800), 52);
   });
 
   test('an empty week opens at the morning hours', () {
-    expect(weekGridInitialScrollOffset(firstScheduledMinute: null), 6 * 64);
+    expect(weekGridInitialScrollOffset(firstScheduledMinute: null), 6 * 52);
   });
 
   test('a scheduled week opens one hour before its first event', () {
-    expect(weekGridInitialScrollOffset(firstScheduledMinute: 9 * 60), 8 * 64);
+    expect(weekGridInitialScrollOffset(firstScheduledMinute: 9 * 60), 8 * 52);
   });
 }

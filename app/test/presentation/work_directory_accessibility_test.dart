@@ -1,0 +1,74 @@
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/application/dependencies.dart';
+import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/domain/work_code_legend.dart';
+import 'package:shift_study/presentation/screens/work_code_legend_page.dart';
+
+void main() {
+  testWidgets(
+    'compact large-text directory supports clearing PM search via semantics',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 740);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      final codes = container.read(workCodeLegendRepositoryProvider);
+      for (final code in ['AM', 'PM', 'PM2']) {
+        await codes.save(
+          WorkCodeLegend(
+            id: 'synthetic-accessible-$code',
+            code: code,
+            assignmentDetails: 'Synthetic $code',
+          ),
+        );
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(1.5),
+              ),
+              child: child!,
+            ),
+            home: const WorkCodeLegendPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final search = find.byKey(const ValueKey('work-code-search'));
+      await tester.enterText(search, 'pM');
+      await tester.pumpAndSettle();
+      expect(find.text('2 results'), findsOneWidget);
+      expect(find.text('AM'), findsNothing);
+
+      final clear = find.semantics.byPredicate(
+        (node) => node.tooltip == 'Clear search' || node.label == 'Clear search',
+      );
+      expect(clear, findsOne);
+      tester.semantics.tap(clear);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      expect(clear, findsNothing);
+      expect(find.text('2 results'), findsNothing);
+      expect(find.text('AM'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

@@ -1,0 +1,205 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../application/dependencies.dart';
+import '../../platform/secure_screen_bridge.dart';
+import '../widgets/privacy_information_dialog.dart';
+import '../widgets/settings_list.dart';
+import 'app_diagnostics_page.dart';
+
+class SecurityPrivacyPage extends ConsumerWidget {
+  const SecurityPrivacyPage({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final preferences = ref.watch(appPreferencesProvider);
+    final secureScreenBridge = ref.watch(secureScreenBridgeProvider);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Security & privacy')),
+      body: preferences.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (_, _) => Center(
+          child: TextButton(
+            onPressed: () => ref.invalidate(appPreferencesProvider),
+            child: const Text('Could not load privacy settings. Try again.'),
+          ),
+        ),
+        data: (value) => SettingsList(
+          children: [
+            SettingsSection(
+              title: 'Security',
+              children: [
+                SwitchListTile(
+                  key: const ValueKey('secureScreenSwitch'),
+                  minTileHeight: 72,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  secondary: Icon(
+                    Icons.screen_lock_portrait_outlined,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: const Text('Secure screen'),
+                  subtitle: Text(
+                    secureScreenBridge.isAvailable
+                        ? 'Hide StudyShift in screenshots and the app switcher.'
+                        : 'Available on Android devices.',
+                  ),
+                  value: value.secureScreenEnabled ?? false,
+                  onChanged: secureScreenBridge.isAvailable
+                      ? (enabled) => _setSecureScreen(
+                          context,
+                          ref,
+                          secureScreenBridge,
+                          enabled,
+                        )
+                      : null,
+                ),
+                const ListTile(
+                  minTileHeight: 64,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                  leading: Icon(Icons.storage_outlined),
+                  title: Text('On-device schedule storage'),
+                  subtitle: Text(
+                    'Your schedule is kept in this app on this device. Screen protection does not encrypt the database.',
+                  ),
+                ),
+              ],
+            ),
+            SettingsSection(
+              title: 'Privacy',
+              children: [
+                const ListTile(
+                  minTileHeight: 64,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                  leading: Icon(Icons.shield_outlined),
+                  title: Text('Offline by default'),
+                  subtitle: Text(
+                    'StudyShift does not automatically send schedules or diagnostic reports.',
+                  ),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('hideSensitiveNotificationContentSwitch'),
+                  minTileHeight: 72,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  secondary: Icon(
+                    Icons.notifications_paused_outlined,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: const Text('Hide sensitive notification content'),
+                  subtitle: const Text(
+                    'Use a general reminder title without event names or details.',
+                  ),
+                  value: value.hideSensitiveNotificationContent ?? false,
+                  onChanged: (enabled) => _setHideSensitiveNotificationContent(
+                    context,
+                    ref,
+                    enabled,
+                  ),
+                ),
+                const ListTile(
+                  minTileHeight: 64,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                  leading: Icon(Icons.document_scanner_outlined),
+                  title: Text('Smart Import'),
+                  subtitle: Text(
+                    'ML Kit may send technical metrics to Google.',
+                  ),
+                ),
+                SettingsNavigationRow(
+                  icon: Icons.share_outlined,
+                  title: 'Review diagnostic information',
+                  subtitle: 'Choose whether to copy a sanitized device summary',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AppDiagnosticsPage(),
+                    ),
+                  ),
+                ),
+                SettingsNavigationRow(
+                  icon: Icons.policy_outlined,
+                  title: 'Privacy information',
+                  onTap: () => showPrivacyInformationDialog(context),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _setHideSensitiveNotificationContent(
+    BuildContext context,
+    WidgetRef ref,
+    bool enabled,
+  ) async {
+    final service = ref.read(localReminderServiceProvider);
+    final previous = service.hideSensitiveContent;
+    service.hideSensitiveContent = enabled;
+    try {
+      await ref
+          .read(preferencesRepositoryProvider)
+          .setHideSensitiveNotificationContent(enabled);
+    } catch (_) {
+      service.hideSensitiveContent = previous;
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Notification privacy could not be saved.'),
+          ),
+        );
+      }
+      return;
+    }
+    ref.invalidate(appPreferencesProvider);
+    try {
+      final items = await ref.read(scheduleRepositoryProvider).getItems();
+      await service.reconcile(items);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Privacy was saved, but scheduled reminders could not be updated.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _setSecureScreen(
+    BuildContext context,
+    WidgetRef ref,
+    SecureScreenBridge secureScreenBridge,
+    bool enabled,
+  ) async {
+    final repository = ref.read(preferencesRepositoryProvider);
+    final previous = (await repository.load()).secureScreenEnabled ?? false;
+    try {
+      await repository.setSecureScreenEnabled(enabled);
+      if (!await secureScreenBridge.setEnabled(enabled)) {
+        await repository.setSecureScreenEnabled(previous);
+        ref.invalidate(appPreferencesProvider);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Screen protection could not be changed.'),
+            ),
+          );
+        }
+        return;
+      }
+      ref.invalidate(appPreferencesProvider);
+    } catch (_) {
+      await repository.setSecureScreenEnabled(previous);
+      ref.invalidate(appPreferencesProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Screen protection could not be saved.'),
+          ),
+        );
+      }
+    }
+  }
+}

@@ -10,6 +10,9 @@ import '../domain/supervisor_profile.dart';
 import '../domain/work_code_legend.dart';
 import '../domain/work_overtime.dart';
 import '../domain/work_occurrence_coworkers.dart';
+import '../domain/work_session.dart';
+import '../domain/widget_configuration_profile.dart';
+import 'schedule_import_history_repository.dart';
 
 class ScheduleBackup {
   const ScheduleBackup({
@@ -19,8 +22,12 @@ class ScheduleBackup {
     this.academicTerms = const [],
     this.supervisors = const [],
     this.overtimeAdjustments = const [],
+    this.finishTimeCorrections = const [],
     this.occurrenceCoworkers = const [],
+    this.workSessions = const [],
+    this.importHistory = const [],
     this.preferences = const {},
+    this.widgetProfiles = const [],
   });
 
   final DateTime createdAt;
@@ -29,11 +36,25 @@ class ScheduleBackup {
   final List<AcademicTerm> academicTerms;
   final List<SupervisorProfile> supervisors;
   final List<WorkOvertimeAdjustment> overtimeAdjustments;
+  final List<WorkFinishTimeCorrection> finishTimeCorrections;
   final List<WorkOccurrenceCoworkers> occurrenceCoworkers;
+  final List<WorkSession> workSessions;
+
+  /// Legacy-only data decoded from backup versions 1 through 8.
+  final List<ScheduleImportHistoryEntry> importHistory;
+
+  /// Legacy-only data decoded from backup versions 1 through 8.
   final Map<String, String> preferences;
+
+  /// Legacy-only data decoded from backup versions 1 through 8.
+  final List<WidgetConfigurationProfile> widgetProfiles;
 }
 
 /// A portable, authenticated, passphrase-encrypted schedule backup.
+///
+/// New files contain schedule records and the related reference data needed to
+/// restore them. Settings and widget setup are read only from older files so
+/// those files remain importable; new files never include them.
 class ScheduleBackupCodec {
   const ScheduleBackupCodec();
 
@@ -43,8 +64,26 @@ class ScheduleBackupCodec {
   static const _saltBytes = 16;
   static const _format = 'shift-study-encrypted-backup';
   static const _payloadFormat = 'shift-study-schedule';
-  static const _currentVersion = 4;
-  static const _supportedVersions = {1, 2, 3, _currentVersion};
+
+  /// Compares the complete portable event representation before restoring
+  /// records linked by event ID. This prevents a merge from attaching backup
+  /// relationships to a different local event that happens to reuse an ID.
+  static bool eventContentsMatch(ScheduleItem left, ScheduleItem right) =>
+      jsonEncode(_encodeItem(left)) == jsonEncode(_encodeItem(right));
+  static const _currentVersion = 11;
+  static const _supportedVersions = {
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    _currentVersion,
+  };
 
   static String _aadFor(int version) => 'ShiftStudy.ScheduleBackup.v$version';
 
@@ -56,18 +95,25 @@ class ScheduleBackupCodec {
     List<AcademicTerm> academicTerms = const [],
     List<SupervisorProfile> supervisors = const [],
     List<WorkOvertimeAdjustment> overtimeAdjustments = const [],
+    List<WorkFinishTimeCorrection> finishTimeCorrections = const [],
     List<WorkOccurrenceCoworkers> occurrenceCoworkers = const [],
-    Map<String, String> preferences = const {},
+    List<WorkSession> workSessions = const [],
   }) async {
     _validatePassphrase(passphrase);
     if (items.length > maxItems) {
       throw const FormatException('This schedule contains too many events.');
     }
+    if (workCodeLegends.length > maxItems) {
+      throw const FormatException(
+        'This backup contains too many roster codes.',
+      );
+    }
     _checkUniqueIds(items);
     _checkTermReferences(items, academicTerms);
     _checkOvertimeReferences(items, overtimeAdjustments);
+    _checkFinishTimeCorrectionReferences(items, finishTimeCorrections);
     _checkOccurrenceCoworkerReferences(items, occurrenceCoworkers);
-    _validatePreferences(preferences);
+    _checkWorkSessionReferences(items, workSessions);
     if (supervisors.length > 1000) {
       throw const FormatException(
         'This schedule contains too many supervisors.',
@@ -89,13 +135,13 @@ class ScheduleBackupCodec {
       final windows = entry.timeWindows;
       if (entry.id.trim().isEmpty ||
           entry.id.length > 256 ||
-          entry.employer.trim().isEmpty ||
           entry.employer.trim().length > 512 ||
           entry.code.trim().isEmpty ||
           entry.code.trim().length > 128 ||
           entry.assignmentDetails.trim().length > 4000 ||
           windows.length > 2 ||
           windows.any((window) => !window.isValid) ||
+          !entry.hasValidLegacyTimeEndpoints ||
           (entry.effectiveStartDate != null &&
               !entry.effectiveStartDate!.isValid) ||
           (entry.effectiveEndDate != null &&
@@ -103,10 +149,11 @@ class ScheduleBackupCodec {
           (entry.effectiveStartDate != null &&
               entry.effectiveEndDate != null &&
               entry.effectiveStartDate!.compareTo(entry.effectiveEndDate!) >
-                  0) ||
-          (windows.isEmpty && entry.assignmentDetails.trim().isEmpty) ||
-          ((entry.startMinute == null) != (entry.endMinute == null))) {
-        throw const FormatException('Roster-code definitions are invalid.');
+                  0)) {
+        throw const FormatException(
+          'A saved shift-code definition is incomplete or unreadable. '
+          'Review Work > Shift codes, then try again. No backup was written.',
+        );
       }
     }
     final plain = utf8.encode(
@@ -114,7 +161,6 @@ class ScheduleBackupCodec {
         'format': _payloadFormat,
         'version': _currentVersion,
         'createdAt': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-        'preferences': preferences,
         'events': [for (final item in items) _encodeItem(item)],
         'workOvertimeAdjustments': [
           for (final adjustment in overtimeAdjustments)
@@ -123,6 +169,27 @@ class ScheduleBackupCodec {
               'occurrenceDate': adjustment.occurrenceDate.toString(),
               'minutes': adjustment.minutes,
               'isCompleted': adjustment.isCompleted,
+              'completedAt': adjustment.completedAt?.toUtc().toIso8601String(),
+              'actualWorkingTimes': adjustment.actualWorkingTimes,
+              'flightAssignment': adjustment.flightAssignment,
+              'supervisorName': adjustment.supervisorName,
+              'submissionStatus': adjustment.submissionStatus.name,
+              'notes': adjustment.notes,
+            },
+        ],
+        'workFinishTimeCorrections': [
+          for (final correction in finishTimeCorrections)
+            {
+              'id': correction.id,
+              'shiftItemId': correction.shiftItemId,
+              'occurrenceDate': correction.occurrenceDate.toString(),
+              'previousCompletedAt': correction.previousCompletedAt
+                  .toUtc()
+                  .toIso8601String(),
+              'correctedCompletedAt': correction.correctedCompletedAt
+                  .toUtc()
+                  .toIso8601String(),
+              'correctedAt': correction.correctedAt.toUtc().toIso8601String(),
             },
         ],
         'workOccurrenceCoworkers': [
@@ -134,6 +201,9 @@ class ScheduleBackupCodec {
               'employerName': entry.employerName,
               'coworkers': entry.coworkers,
             },
+        ],
+        'workSessions': [
+          for (final session in workSessions) _encodeWorkSession(session),
         ],
         'academicTerms': [for (final term in academicTerms) _encodeTerm(term)],
         'workCodeLegends': [
@@ -283,6 +353,8 @@ class ScheduleBackupCodec {
         payload['events'] is! List ||
         (payload['workOvertimeAdjustments'] != null &&
             payload['workOvertimeAdjustments'] is! List) ||
+        (payload['workFinishTimeCorrections'] != null &&
+            payload['workFinishTimeCorrections'] is! List) ||
         (payload['workCodeLegends'] != null &&
             payload['workCodeLegends'] is! List) ||
         (payload['academicTerms'] != null &&
@@ -290,8 +362,15 @@ class ScheduleBackupCodec {
         (payload['supervisors'] != null && payload['supervisors'] is! List) ||
         (payload['workOccurrenceCoworkers'] != null &&
             payload['workOccurrenceCoworkers'] is! List) ||
+        (payload['workSessions'] != null && payload['workSessions'] is! List) ||
+        (payload['importHistory'] != null &&
+            payload['importHistory'] is! List) ||
         (payload['preferences'] != null && payload['preferences'] is! Map)) {
       throw const FormatException('Backup contents are not supported.');
+    }
+    if (payload['widgetProfiles'] != null &&
+        payload['widgetProfiles'] is! List) {
+      throw const FormatException('Backup widget setups are invalid.');
     }
     final createdAt = DateTime.tryParse(payload['createdAt']! as String);
     if (createdAt == null || !createdAt.isUtc) {
@@ -349,12 +428,40 @@ class ScheduleBackupCodec {
             'Backup overtime completion status is invalid.',
           );
         }
+        final completedAtValue = value['completedAt'];
+        final completedAt = completedAtValue == null
+            ? null
+            : completedAtValue is String
+            ? DateTime.tryParse(completedAtValue)
+            : null;
+        if (completedAtValue != null &&
+            (completedAt == null || !completedAt.isUtc)) {
+          throw const FormatException(
+            'Backup shift completion time is invalid.',
+          );
+        }
         overtimeAdjustments.add(
           WorkOvertimeAdjustment(
             shiftItemId: _requiredString(value, 'shiftItemId', 256),
             occurrenceDate: _readDateValue(value['occurrenceDate']),
             minutes: _requiredInt(value, 'minutes'),
             isCompleted: isCompleted == true,
+            completedAt: completedAt,
+            actualWorkingTimes: _optionalString(
+              value,
+              'actualWorkingTimes',
+              512,
+            ),
+            flightAssignment: _optionalString(value, 'flightAssignment', 256),
+            supervisorName: _optionalString(value, 'supervisorName', 256),
+            submissionStatus: version >= 5
+                ? _requiredEnum(
+                    WorkOvertimeSubmissionStatus.values,
+                    value['submissionStatus'],
+                    'submissionStatus',
+                  )
+                : WorkOvertimeSubmissionStatus.draft,
+            notes: _optionalString(value, 'notes', 2000),
           ),
         );
       }
@@ -363,6 +470,45 @@ class ScheduleBackupCodec {
       rethrow;
     } on Object {
       throw const FormatException('Backup overtime entries are invalid.');
+    }
+    final finishTimeCorrections = <WorkFinishTimeCorrection>[];
+    final rawFinishTimeCorrections =
+        payload['workFinishTimeCorrections'] as List? ?? const [];
+    if (rawFinishTimeCorrections.length > maxItems) {
+      throw const FormatException(
+        'This backup contains too many finish-time corrections.',
+      );
+    }
+    try {
+      for (final raw in rawFinishTimeCorrections) {
+        final value = _readObject(
+          raw,
+          'Backup finish-time correction is invalid.',
+        );
+        finishTimeCorrections.add(
+          WorkFinishTimeCorrection(
+            id: _requiredString(value, 'id', 256),
+            shiftItemId: _requiredString(value, 'shiftItemId', 256),
+            occurrenceDate: _readDateValue(value['occurrenceDate']),
+            previousCompletedAt: _requiredUtcDateTime(
+              value,
+              'previousCompletedAt',
+            ),
+            correctedCompletedAt: _requiredUtcDateTime(
+              value,
+              'correctedCompletedAt',
+            ),
+            correctedAt: _requiredUtcDateTime(value, 'correctedAt'),
+          ),
+        );
+      }
+      _checkFinishTimeCorrectionReferences(items, finishTimeCorrections);
+    } on FormatException {
+      rethrow;
+    } on Object {
+      throw const FormatException(
+        'Backup finish-time corrections are invalid.',
+      );
     }
     final occurrenceCoworkers = <WorkOccurrenceCoworkers>[];
     final rawOccurrenceCoworkers =
@@ -395,6 +541,27 @@ class ScheduleBackupCodec {
     } on Object {
       throw const FormatException('Backup shift coworkers are invalid.');
     }
+    final workSessions = <WorkSession>[];
+    final rawWorkSessions = payload['workSessions'] as List? ?? const [];
+    if (rawWorkSessions.length > maxItems) {
+      throw const FormatException(
+        'This backup contains too many work sessions.',
+      );
+    }
+    try {
+      for (final raw in rawWorkSessions) {
+        workSessions.add(
+          _decodeWorkSession(
+            _readObject(raw, 'Backup work session is invalid.'),
+          ),
+        );
+      }
+      _checkWorkSessionReferences(items, workSessions);
+    } on FormatException {
+      rethrow;
+    } on Object {
+      throw const FormatException('Backup work sessions are invalid.');
+    }
     final legends = <WorkCodeLegend>[];
     final rawLegends = payload['workCodeLegends'] as List? ?? const [];
     if (rawLegends.length > maxItems) {
@@ -422,11 +589,12 @@ class ScheduleBackupCodec {
         effectiveEndDate: _optionalDate(value['effectiveEndDate']),
       );
       final windows = entry.timeWindows;
-      if (entry.employer.isEmpty ||
+      if (entry.employer.length > 512 ||
           entry.code.isEmpty ||
-          (entry.assignmentDetails.isEmpty && windows.isEmpty) ||
+          entry.assignmentDetails.length > 4000 ||
           windows.length > 2 ||
           windows.any((window) => !window.isValid) ||
+          !entry.hasValidLegacyTimeEndpoints ||
           (entry.effectiveStartDate != null &&
               entry.effectiveEndDate != null &&
               entry.effectiveStartDate!.compareTo(entry.effectiveEndDate!) >
@@ -437,19 +605,6 @@ class ScheduleBackupCodec {
         );
       }
       legends.add(entry);
-    }
-    for (var index = 0; index < legends.length; index++) {
-      for (var other = index + 1; other < legends.length; other++) {
-        final left = legends[index];
-        final right = legends[other];
-        if (left.employer.toLowerCase() == right.employer.toLowerCase() &&
-            left.code.toUpperCase() == right.code.toUpperCase() &&
-            left.overlapsEffectivePeriod(right)) {
-          throw const FormatException(
-            'Backup roster codes contain invalid or duplicate entries.',
-          );
-        }
-      }
     }
     final supervisors = <SupervisorProfile>[];
     final rawSupervisors = payload['supervisors'] as List? ?? const [];
@@ -492,6 +647,86 @@ class ScheduleBackupCodec {
       preferences[entry.key as String] = entry.value as String;
     }
     _validatePreferences(preferences);
+    final widgetProfiles = <WidgetConfigurationProfile>[];
+    final rawWidgetProfiles = payload['widgetProfiles'] as List? ?? const [];
+    if (rawWidgetProfiles.length > 1000) {
+      throw const FormatException(
+        'This backup contains too many widget setups.',
+      );
+    }
+    for (final raw in rawWidgetProfiles) {
+      final profile = WidgetConfigurationProfile.tryParse(raw);
+      if (profile == null || widgetProfiles.contains(profile)) {
+        throw const FormatException('Backup widget setups are invalid.');
+      }
+      widgetProfiles.add(profile);
+    }
+    _validateWidgetProfiles(widgetProfiles);
+    final importHistory = <ScheduleImportHistoryEntry>[];
+    final rawImportHistory = payload['importHistory'] as List? ?? const [];
+    if (rawImportHistory.length >
+        ScheduleImportHistoryRepository.retainedEntryLimit) {
+      throw const FormatException(
+        'This backup contains too much import history.',
+      );
+    }
+    for (var index = 0; index < rawImportHistory.length; index++) {
+      final value = _readObject(
+        rawImportHistory[index],
+        'Backup import history is invalid.',
+      );
+      final sourceName = value['sourceType'];
+      final sourceType = sourceName is String
+          ? ScheduleImportSourceType.values.where(
+              (source) => source.name == sourceName,
+            )
+          : const <ScheduleImportSourceType>[];
+      final importedAtValue = value['importedAt'];
+      final importedAt = importedAtValue is String
+          ? DateTime.tryParse(importedAtValue)
+          : null;
+      final parserVersion = value['parserVersion'];
+      final proposed = value['proposedCount'];
+      final accepted = value['acceptedCount'];
+      final rejected = value['rejectedCount'];
+      final skipped = value['skippedCount'];
+      final warnings = value['warningsCount'];
+      if (sourceType.isEmpty ||
+          importedAt == null ||
+          !importedAt.isUtc ||
+          parserVersion is! String ||
+          parserVersion.trim().isEmpty ||
+          parserVersion.length > 32 ||
+          proposed is! int ||
+          accepted is! int ||
+          rejected is! int ||
+          skipped is! int ||
+          warnings is! int ||
+          [
+            proposed,
+            accepted,
+            rejected,
+            skipped,
+            warnings,
+          ].any((count) => count < 0) ||
+          accepted + rejected + skipped != proposed) {
+        throw const FormatException('Backup import history is invalid.');
+      }
+      importHistory.add(
+        ScheduleImportHistoryEntry(
+          id: index + 1,
+          sourceType: sourceType.first,
+          importedAt: importedAt,
+          parserVersion: parserVersion,
+          proposedCount: proposed,
+          acceptedCount: accepted,
+          rejectedCount: rejected,
+          skippedCount: skipped,
+          warningsCount: warnings,
+        ),
+      );
+    }
+    _validateImportHistory(importHistory);
     return ScheduleBackup(
       createdAt: createdAt,
       items: items,
@@ -499,8 +734,12 @@ class ScheduleBackupCodec {
       academicTerms: terms,
       supervisors: supervisors,
       overtimeAdjustments: overtimeAdjustments,
+      finishTimeCorrections: finishTimeCorrections,
       occurrenceCoworkers: occurrenceCoworkers,
+      workSessions: workSessions,
+      importHistory: importHistory,
       preferences: preferences,
+      widgetProfiles: widgetProfiles,
     );
   }
 
@@ -513,6 +752,39 @@ class ScheduleBackupCodec {
               entry.value.length > 100000,
         )) {
       throw const FormatException('Backup preferences are invalid.');
+    }
+  }
+
+  static void _validateWidgetProfiles(
+    List<WidgetConfigurationProfile> profiles,
+  ) {
+    if (profiles.length > 1000 || profiles.toSet().length != profiles.length) {
+      throw const FormatException('Backup widget setups are invalid.');
+    }
+    if (profiles.any(
+      (profile) =>
+          WidgetConfigurationProfile.tryParse(profile.toJson()) == null,
+    )) {
+      throw const FormatException('Backup widget setups are invalid.');
+    }
+  }
+
+  static void _validateImportHistory(List<ScheduleImportHistoryEntry> entries) {
+    if (entries.length > ScheduleImportHistoryRepository.retainedEntryLimit ||
+        entries.any((entry) {
+          final parserVersion = entry.parserVersion.trim();
+          return !entry.importedAt.isUtc ||
+              parserVersion.isEmpty ||
+              parserVersion.length > 32 ||
+              entry.proposedCount < 0 ||
+              entry.acceptedCount < 0 ||
+              entry.rejectedCount < 0 ||
+              entry.skippedCount < 0 ||
+              entry.warningsCount < 0 ||
+              entry.acceptedCount + entry.rejectedCount + entry.skippedCount !=
+                  entry.proposedCount;
+        })) {
+      throw const FormatException('Backup import history is invalid.');
     }
   }
 
@@ -569,13 +841,77 @@ class ScheduleBackupCodec {
       final key = '${adjustment.shiftItemId}|${adjustment.occurrenceDate}';
       if (!validOccurrence ||
           shift.kind != ScheduleKind.work ||
-          shift.workCategory != WorkCategory.shift ||
+          (shift.workCategory != WorkCategory.shift &&
+              shift.workCategory != WorkCategory.callOut) ||
           shift.hasNoTime ||
           shift.intervals.isEmpty ||
           !seen.add(key)) {
         throw const FormatException('Backup overtime entries are invalid.');
       }
     }
+  }
+
+  static void _checkFinishTimeCorrectionReferences(
+    List<ScheduleItem> items,
+    List<WorkFinishTimeCorrection> corrections,
+  ) {
+    if (corrections.length > maxItems) {
+      throw const FormatException(
+        'This backup contains too many finish-time corrections.',
+      );
+    }
+    final byId = {for (final item in items) item.id: item};
+    final seen = <String>{};
+    for (final correction in corrections) {
+      final shift = byId[correction.shiftItemId];
+      final recurrence = shift?.recurrence;
+      final validOccurrence =
+          shift != null &&
+          (recurrence == null
+              ? correction.occurrenceDate == shift.startDate
+              : correction.occurrenceDate.compareTo(shift.startDate) >= 0 &&
+                    (recurrence.until == null ||
+                        correction.occurrenceDate.compareTo(
+                              recurrence.until!,
+                            ) <=
+                            0) &&
+                    recurrence.weekdays.contains(
+                      correction.occurrenceDate.weekday,
+                    ) &&
+                    !recurrence.exceptionDates.contains(
+                      correction.occurrenceDate,
+                    ));
+      final key = correction.id;
+      if (!validOccurrence ||
+          shift.kind != ScheduleKind.work ||
+          (shift.workCategory != WorkCategory.shift &&
+              shift.workCategory != WorkCategory.callOut) ||
+          shift.hasNoTime ||
+          shift.intervals.isEmpty ||
+          correction.id.trim().isEmpty ||
+          correction.id.length > 256 ||
+          correction.shiftItemId.trim().isEmpty ||
+          !correction.previousCompletedAt.isUtc ||
+          !correction.correctedCompletedAt.isUtc ||
+          !correction.correctedAt.isUtc ||
+          correction.previousCompletedAt == correction.correctedCompletedAt ||
+          !seen.add(key)) {
+        throw const FormatException(
+          'Backup finish-time corrections are invalid.',
+        );
+      }
+    }
+  }
+
+  static DateTime _requiredUtcDateTime(Map<String, Object?> value, String key) {
+    final raw = value[key];
+    final parsed = raw is String ? DateTime.tryParse(raw) : null;
+    if (parsed == null || !parsed.isUtc) {
+      throw const FormatException(
+        'Backup finish-time correction timestamps are invalid.',
+      );
+    }
+    return parsed;
   }
 
   static void _checkOccurrenceCoworkerReferences(
@@ -605,7 +941,8 @@ class ScheduleBackupCodec {
       final key = '${assignment.shiftItemId}|$date';
       if (!validOccurrence ||
           shift.kind != ScheduleKind.work ||
-          shift.workCategory != WorkCategory.shift ||
+          (shift.workCategory != WorkCategory.shift &&
+              shift.workCategory != WorkCategory.callOut) ||
           shift.hasNoTime ||
           shift.intervals.isEmpty ||
           shift.code?.trim().toUpperCase() !=
@@ -616,6 +953,119 @@ class ScheduleBackupCodec {
         throw const FormatException('Backup shift coworkers are invalid.');
       }
     }
+  }
+
+  static void _checkWorkSessionReferences(
+    List<ScheduleItem> items,
+    List<WorkSession> sessions,
+  ) {
+    if (sessions.length > maxItems) {
+      throw const FormatException(
+        'This backup contains too many work sessions.',
+      );
+    }
+    final byId = {for (final item in items) item.id: item};
+    final ids = <String>{};
+    final scheduledKeys = <String>{};
+    for (final session in sessions) {
+      if (!ids.add(session.id) || session.id.length > 256) {
+        throw const FormatException(
+          'Backup work session identities are invalid.',
+        );
+      }
+      if (session.category != WorkCategory.shift &&
+          session.category != WorkCategory.callOut) {
+        throw const FormatException('Backup work session category is invalid.');
+      }
+      final linkedId = session.scheduleItemId;
+      if (linkedId == null) continue;
+      final item = byId[linkedId];
+      final recurrence = item?.recurrence;
+      final date = session.occurrenceDate;
+      final validOccurrence =
+          item != null &&
+          (recurrence == null
+              ? date == item.startDate
+              : date.compareTo(item.startDate) >= 0 &&
+                    (recurrence.until == null ||
+                        date.compareTo(recurrence.until!) <= 0) &&
+                    recurrence.weekdays.contains(date.weekday) &&
+                    !recurrence.exceptionDates.contains(date));
+      final key = '$linkedId|$date';
+      if (!validOccurrence ||
+          item.kind != ScheduleKind.work ||
+          item.workCategory != session.category ||
+          item.hasNoTime ||
+          !scheduledKeys.add(key)) {
+        throw const FormatException('Backup work session links are invalid.');
+      }
+    }
+  }
+
+  static Map<String, Object?> _encodeWorkSession(WorkSession session) => {
+    'id': session.id,
+    'scheduleItemId': session.scheduleItemId,
+    'occurrenceDate': session.occurrenceDate.toString(),
+    'title': session.title,
+    'category': session.category.name,
+    'employerName': session.employerName,
+    'code': session.code,
+    'timeZoneId': session.timeZoneId,
+    'supervisorName': session.supervisorName,
+    'coworkers': session.coworkers,
+    'intervals': [
+      for (final interval in session.intervals)
+        {
+          'startedAt': interval.startedAt.toIso8601String(),
+          'endedAt': interval.endedAt?.toIso8601String(),
+          'endReason': interval.endReason?.name,
+        },
+    ],
+    'completedAt': session.completedAt?.toIso8601String(),
+  };
+
+  static WorkSession _decodeWorkSession(Map<String, Object?> json) {
+    final rawIntervals = _requiredList(json, 'intervals', 100);
+    final intervals = <WorkSessionInterval>[];
+    for (final raw in rawIntervals) {
+      final value = _readObject(raw, 'Backup work interval is invalid.');
+      intervals.add(
+        WorkSessionInterval(
+          startedAt: _requiredUtcDateTime(value, 'startedAt'),
+          endedAt: value['endedAt'] == null
+              ? null
+              : _requiredUtcDateTime(value, 'endedAt'),
+          endReason: value['endReason'] == null
+              ? null
+              : _requiredEnum(
+                  WorkSessionIntervalEndReason.values,
+                  value['endReason'],
+                  'endReason',
+                ),
+        ),
+      );
+    }
+    final completedAt = json['completedAt'] == null
+        ? null
+        : _requiredUtcDateTime(json, 'completedAt');
+    return WorkSession(
+      id: _requiredString(json, 'id', 256),
+      scheduleItemId: _optionalString(json, 'scheduleItemId', 256),
+      occurrenceDate: _readDateValue(json['occurrenceDate']),
+      title: _requiredString(json, 'title', 512),
+      category: _requiredEnum(
+        WorkCategory.values,
+        json['category'],
+        'category',
+      ),
+      employerName: _optionalString(json, 'employerName', 512),
+      code: _optionalString(json, 'code', 256),
+      timeZoneId: _optionalString(json, 'timeZoneId', 256),
+      supervisorName: _optionalString(json, 'supervisorName', 512),
+      coworkers: _readCoworkers(json['coworkers']),
+      intervals: intervals,
+      completedAt: completedAt,
+    );
   }
 
   static void _checkTermReferences(
@@ -787,7 +1237,9 @@ class ScheduleBackupCodec {
         kind == ScheduleKind.deadline ||
         (kind == ScheduleKind.work &&
             (workCategory == WorkCategory.shift ||
-                workCategory == WorkCategory.overtime));
+                workCategory == WorkCategory.overtime ||
+                workCategory == WorkCategory.training ||
+                workCategory == WorkCategory.callOut));
     if (isCompleted == true && !completionSupported) {
       throw const FormatException(
         'This event type does not support completion tracking.',
@@ -795,7 +1247,7 @@ class ScheduleBackupCodec {
     }
     if (actualIntervals != null && isCompleted != true) {
       throw const FormatException(
-        'Actual shift times require a completed shift.',
+        'Actual work times require a completed shift or training session.',
       );
     }
     final provenanceJson = json['importProvenance'];

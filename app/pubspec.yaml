@@ -1,13 +1,14 @@
 name: shift_study
 description: "Private, offline-first personal scheduling for work, study and everyday life."
 publish_to: 'none'
-version: 0.1.0+28447
+version: 0.4.5+62176
 
 environment:
   sdk: ^3.13.7
 
 dependencies:
   archive: 3.6.1
+  ffi: ^2.1.4
   crypto: 3.0.8
   cryptography: 2.9.0
   cryptography_flutter: 2.3.4
@@ -19,6 +20,8 @@ dependencies:
   flutter_svg: 2.3.2
   flutter_local_notifications: 21.0.0
   flutter_riverpod: 3.4.3
+  http: 1.6.0
+  pdfium_flutter: 0.4.3
   go_router: 18.1.3
   spreadsheet_decoder: 2.3.0
   timezone: 0.11.2
@@ -32,6 +35,14 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   drift_dev: ^2.35.2
   build_runner: ^2.17.1
+  qr: 3.0.2
+  sqlite3: ^3.5.2
+
+# path_provider_android 2.3.x moved its Android path lookup to JNI. The current
+# release build reaches JNI before the runtime is ready on the Galaxy target.
+# Keep the platform-channel implementation until a fixed release is verified.
+dependency_overrides:
+  path_provider_android: 2.2.23
 
 flutter:
   uses-material-design: true

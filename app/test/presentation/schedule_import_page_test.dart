@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,33 +19,241 @@ import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_legend_import.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/planner_personalization.dart';
 import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
+import 'package:shift_study/presentation/screens/schedule_import_history_page.dart';
 import 'package:shift_study/presentation/screens/settings_page.dart';
+import 'package:shift_study/platform/local_reminders.dart';
 
-Future<void> selectRosterStaffRow(
-  WidgetTester tester,
-  String name, {
-  int tableIndex = 0,
+class _ImportReminderService extends LocalReminderService {
+  _ImportReminderService({required this.permissionGranted}) : super();
+
+  bool permissionGranted;
+  int permissionRequests = 0;
+  final reconciledItems = <List<ScheduleItem>>[];
+
+  @override
+  Future<bool> requestNotificationPermission() async {
+    permissionRequests++;
+    return permissionGranted;
+  }
+
+  @override
+  Future<void> reconcile(List<ScheduleItem> items, {DateTime? now}) async {
+    reconciledItems.add(List.unmodifiable(items));
+  }
+}
+
+Future<void> openMoreItem(
+  WidgetTester tester, {
+  required String section,
+  required String item,
 }) async {
-  await tester.tap(find.byKey(ValueKey('roster-staff-row-$tableIndex')));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text(name).last);
+  final itemFinder = find.text(item);
+  if (itemFinder.evaluate().isEmpty &&
+      find.byType(SettingsPage).evaluate().isNotEmpty) {
+    final sectionFinder = find.byKey(ValueKey('more-section-$section'));
+    await tester.dragUntilVisible(
+      sectionFinder,
+      find
+          .descendant(
+            of: find.byType(SettingsPage).first,
+            matching: find.byType(ListView),
+          )
+          .first,
+      const Offset(0, -180),
+    );
+    if (itemFinder.evaluate().isEmpty) {
+      await tester.tap(sectionFinder);
+      await tester.pumpAndSettle();
+    }
+  }
+  await tester.ensureVisible(itemFinder);
+  await tester.tap(itemFinder);
   await tester.pumpAndSettle();
 }
 
-Future<void> showBuildRosterReview(WidgetTester tester) async {
-  await tester.scrollUntilVisible(
-    find.text('Build shift review'),
-    240,
-    scrollable: find
-        .descendant(
-          of: find.byKey(const ValueKey('smart-import-list')),
-          matching: find.byType(Scrollable),
-        )
-        .first,
-  );
+class _DelayedSupervisorRepository extends SupervisorRepository {
+  _DelayedSupervisorRepository(
+    super.database, {
+    required this.onRead,
+    required this.allowRead,
+  });
+
+  final Completer<void> onRead;
+  final Future<void> allowRead;
+
+  @override
+  Future<List<SupervisorProfile>> getItems() async {
+    if (!onRead.isCompleted) onRead.complete();
+    await allowRead;
+    return const [];
+  }
+}
+
+Future<void> selectRosterStaffRow(WidgetTester tester, String name) async {
+  if (find.text('Step 2 of 4 · Check document').evaluate().isNotEmpty) {
+    final continueButton = find.byKey(const ValueKey('confirm-roster-dates'));
+    await tester.ensureVisible(continueButton);
+    await tester.tap(continueButton);
+    await tester.pumpAndSettle();
+  }
+  final search = find.byKey(const ValueKey('roster-staff-search'));
+  await tester.ensureVisible(search);
+  await tester.enterText(search, name);
   await tester.pumpAndSettle();
+  final option = find.byWidgetPredicate(
+    (widget) =>
+        widget is RadioListTile<int> &&
+        widget.title is Text &&
+        (widget.title! as Text).data == name,
+  );
+  expect(option, findsOneWidget);
+  await tester.tap(option);
+  await tester.pumpAndSettle();
+}
+
+Future<void> openRosterDateCorrections(WidgetTester tester) async {
+  final correctionSection = find.text('Review dates');
+  final list = find.byKey(const ValueKey('smart-import-date-list'));
+  final scrollable = find
+      .descendant(of: list, matching: find.byType(Scrollable))
+      .first;
+  await tester.scrollUntilVisible(
+    correctionSection,
+    180,
+    scrollable: scrollable,
+  );
+  await tester.ensureVisible(correctionSection);
+  if (find.byKey(const ValueKey('roster-date-column-1')).evaluate().isEmpty) {
+    await tester.tap(correctionSection);
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> openImportSection(WidgetTester tester, String key) async {
+  final section = find.byKey(ValueKey(key));
+  final list = find.byKey(const ValueKey('smart-import-list'));
+  if (list.evaluate().isNotEmpty) {
+    final scrollableFinder = find
+        .descendant(of: list, matching: find.byType(Scrollable))
+        .first;
+    final scrollable = tester.state<ScrollableState>(scrollableFinder);
+    for (
+      var attempt = 0;
+      attempt < 24 && section.evaluate().isEmpty;
+      attempt++
+    ) {
+      final position = scrollable.position;
+      if (position.pixels >= position.maxScrollExtent) break;
+      position.jumpTo(
+        (position.pixels + position.viewportDimension * .75).clamp(
+          0.0,
+          position.maxScrollExtent,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    if (section.evaluate().isEmpty) return;
+    await ensureImportListVisible(tester, section);
+  }
+  if (section.evaluate().isEmpty) return;
+  final expansionTile = tester.widget<ExpansionTile>(section);
+  if (expansionTile.initiallyExpanded) return;
+  final sectionTitle = find.descendant(
+    of: section,
+    matching: find.byWidget(expansionTile.title),
+  );
+  await ensureImportListVisible(tester, sectionTitle);
+  await tester.tap(sectionTitle);
+  await tester.pumpAndSettle();
+}
+
+Future<void> ensureImportListVisible(WidgetTester tester, Finder target) async {
+  final list = find.byKey(const ValueKey('smart-import-list'));
+  final scrollable = tester.state<ScrollableState>(
+    find.descendant(of: list, matching: find.byType(Scrollable)).first,
+  );
+  final appBarBottom = find.byType(AppBar).evaluate().isEmpty
+      ? tester.getRect(list).top
+      : tester.getRect(find.byType(AppBar).first).bottom;
+  final saveButton = find.byKey(const ValueKey('smart-import-save-changes'));
+  final usableBottom = saveButton.evaluate().isEmpty
+      ? tester.getRect(list).bottom
+      : tester.getRect(saveButton).top;
+  for (var attempt = 0; attempt < 8; attempt++) {
+    final targetRect = tester.getRect(target);
+    final viewportRect = tester.getRect(list);
+    final usableTop = viewportRect.top > appBarBottom
+        ? viewportRect.top + 8
+        : appBarBottom + 8;
+    final visibleBottom = usableBottom < viewportRect.bottom
+        ? usableBottom - 8
+        : viewportRect.bottom - 8;
+    if (targetRect.top >= usableTop && targetRect.bottom <= visibleBottom) {
+      return;
+    }
+    final delta = targetRect.top < usableTop
+        ? targetRect.top - usableTop
+        : targetRect.bottom - visibleBottom;
+    scrollable.position.jumpTo(
+      (scrollable.position.pixels + delta).clamp(
+        0.0,
+        scrollable.position.maxScrollExtent,
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> jumpToSmartImportListStart(WidgetTester tester) async {
+  final list = find.byKey(const ValueKey('smart-import-list'));
+  final scrollable = find
+      .descendant(of: list, matching: find.byType(Scrollable))
+      .first;
+  tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+  await tester.pumpAndSettle();
+}
+
+Future<void> jumpToSmartImportDateListStart(WidgetTester tester) async {
+  final list = find.byKey(const ValueKey('smart-import-date-list'));
+  final scrollable = find
+      .descendant(of: list, matching: find.byType(Scrollable))
+      .first;
+  tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+  await tester.pumpAndSettle();
+}
+
+Finder importCoworkerDetails() => find.byWidgetPredicate((widget) {
+  final key = widget.key;
+  return widget is ExpansionTile &&
+      key is ValueKey<String> &&
+      key.value.startsWith('import-coworkers-');
+});
+
+Future<void> showBuildRosterReview(WidgetTester tester) async {
+  final continueButton = find.text('Continue');
+  await tester.ensureVisible(continueButton);
+  await tester.tap(continueButton);
+  await tester.pumpAndSettle();
+}
+
+Future<void> excludeAllUnresolvedRosterCells(WidgetTester tester) async {
+  final hasVisibleReviewControls = List.generate(
+    40,
+    (index) => find.byKey(ValueKey('exclude-roster-cell-$index')),
+  ).any((finder) => finder.evaluate().isNotEmpty);
+  if (!hasVisibleReviewControls) {
+    await openImportSection(tester, 'smart-import-group-issues');
+  }
+  for (var index = 0; index < 40; index++) {
+    final exclude = find.byKey(ValueKey('exclude-roster-cell-$index'));
+    if (exclude.evaluate().isEmpty) continue;
+    await ensureImportListVisible(tester, exclude);
+    await tester.tap(exclude);
+    await tester.pumpAndSettle();
+  }
 }
 
 void main() {
@@ -61,6 +271,48 @@ SUMMARY:Chemistry lecture
 LOCATION:Science 101
 END:VEVENT
 END:VCALENDAR''';
+
+  testWidgets('Import history keeps diagnostics behind each summary', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleImportHistoryProvider.overrideWith(
+            (ref) => Stream.value([
+              ScheduleImportHistoryEntry(
+                id: 1,
+                sourceType: ScheduleImportSourceType.csv,
+                importedAt: DateTime(2026, 4, 10),
+                parserVersion: '3',
+                proposedCount: 7,
+                acceptedCount: 4,
+                rejectedCount: 1,
+                skippedCount: 2,
+                warningsCount: 3,
+              ),
+            ]),
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleImportHistoryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('file names, paths and contents'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('4 accepted'), findsOneWidget);
+    expect(find.text('Parser 3'), findsNothing);
+    expect(find.textContaining('7 proposed'), findsNothing);
+    await tester.tap(find.text('CSV'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parser 3'), findsOneWidget);
+    expect(
+      find.text('7 proposed · 1 rejected · 2 skipped · 3 warnings'),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('Smart Import previews and saves only reviewed events', (
     tester,
@@ -94,13 +346,28 @@ END:VCALENDAR''';
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     expect(find.byTooltip('Import coworkers to saved shifts'), findsNothing);
     expect(find.text('Import coworkers'), findsNothing);
-    expect(find.text('Choose a file to get started'), findsOneWidget);
+    expect(find.text('Import a roster or timetable'), findsOneWidget);
     expect(
-      find.textContaining('Smart Import detects the file type and content'),
+      find.textContaining('Changes apply only after you save.'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('smart-import-step-node-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('smart-import-step-node-2')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('smart-import-step-node-3')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('smart-import-step-node-4')),
       findsOneWidget,
     );
     expect(find.text('Choose a file'), findsOneWidget);
@@ -108,63 +375,41 @@ END:VCALENDAR''';
     expect(find.text('Read a PDF or schedule image offline'), findsNothing);
     expect(find.text('Read a roster table'), findsNothing);
     expect(find.text('Read an exam timetable'), findsNothing);
-    await tester.tap(find.text('CSV and Excel file format'));
+    await tester.tap(find.text('Supported formats & help'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining(
-        'code_meaning,coworkers,coworker_codes,reporting_instruction',
-      ),
+      find.text('PDF, images, CSV, Excel (.xlsx), and ICS calendars.'),
       findsOneWidget,
     );
-    expect(find.textContaining('department, job_role'), findsOneWidget);
-    expect(find.textContaining('date,end_date,title'), findsOneWidget);
-    expect(find.textContaining('one row per interval'), findsOneWidget);
     expect(
-      find.textContaining('Timed events also need start, end and a time_zone'),
+      find.textContaining('One roster can include your shifts'),
       findsOneWidget,
     );
-    expect(find.textContaining('SYNTH-001'), findsOneWidget);
-    final sampleCsv = tester
-        .widget<SelectableText>(
-          find.byWidgetPredicate(
-            (widget) =>
-                widget is SelectableText &&
-                widget.data?.contains('SYNTH-001') == true,
-          ),
-        )
-        .data!;
-    final sample = await const CsvScheduleImportParser().parse(
-      sampleCsv,
-      sourceName: 'sample.csv',
-    );
-    expect(sample.proposals.first.item.coworkers, ['Synthetic coworker']);
-    expect(
-      sample.proposals.first.item.reportingInstruction,
-      'Sample reporting text',
-    );
-    expect(sample.proposals.first.item.location, 'Sample location');
-    await tester.tap(find.text('CSV and Excel file format'));
+    await tester.tap(find.text('Supported formats & help'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Add another file'), findsOneWidget);
+    expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
     expect(
-      find.textContaining('Add other timetable files to the same review'),
+      find.byKey(const ValueKey('smart-import-step-node-4')),
       findsOneWidget,
     );
+    expect(find.text('Draft · Not saved'), findsOneWidget);
+    expect(find.text('Review before applying changes'), findsOneWidget);
+    expect(find.text('Study / calendar items'), findsOneWidget);
+    expect(find.text('Save changes'), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, -800));
     await tester.pumpAndSettle();
-    expect(find.text('Document recognized'), findsOneWidget);
-    expect(find.text('Detected type'), findsOneWidget);
-    expect(find.text('Destination'), findsOneWidget);
-    expect(find.text('Action'), findsOneWidget);
-    expect(find.text('ICS calendar'), findsOneWidget);
-    expect(find.text('Calendar'), findsWidgets);
-    expect(find.text('Add reviewed schedule entries'), findsOneWidget);
     expect(find.text('Chemistry lecture'), findsOneWidget);
     expect(find.textContaining('classes.ics'), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, -900));
+    await tester.drag(find.byType(ListView), const Offset(0, -1800));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Add 1 selected'));
+    expect(
+      find.text('Your existing schedule stays unchanged until you save.'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final items = await ScheduleRepository(database).getItems();
@@ -191,6 +436,208 @@ END:VCALENDAR''';
     expect(history.read<int>('rejected_count'), 0);
     expect(history.read<int>('skipped_count'), 0);
     expect(history.read<int>('warnings_count'), 0);
+  });
+
+  testWidgets(
+    'review returns to the staged draft and system back protects it',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            fileChannel,
+            (call) async => {
+              'name': 'classes.ics',
+              'bytes': Uint8List.fromList(utf8.encode(source)),
+            },
+          );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review before applying changes'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      expect(find.text('Return to review'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Leave Smart Import?'), findsOneWidget);
+      await tester.tap(find.text('Keep reviewing'));
+      await tester.pumpAndSettle();
+      expect(find.text('Return to review'), findsOneWidget);
+
+      await tester.tap(find.text('Return to review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review before applying changes'), findsOneWidget);
+      expect(find.text('Chemistry lecture'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Return to review'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets('canceling replacement file selection keeps the staged roster', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    var selectionCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          selectionCount++;
+          if (selectionCount > 1) return null;
+          return {
+            'name': 'synthetic-roster.csv',
+            'bytes': Uint8List.fromList(
+              utf8.encode(
+                'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+                'Synthetic Owner,AV,,\n',
+              ),
+            ),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back to previous step'));
+    await tester.pumpAndSettle();
+    expect(find.text('Continue setup'), findsOneWidget);
+    await tester.tap(find.text('Choose a different file'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Continue setup'), findsOneWidget);
+    expect(find.text('synthetic-roster.csv'), findsOneWidget);
+    expect(find.text('Step 2 of 4 · Check document'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('a new roster clears the previous staff-row search', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    const firstCsv =
+        'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+        'Synthetic old owner,AV,,\n';
+    final secondCsv = StringBuffer(
+      'Employee,Nov 26 2026,Nov 27 2026,Nov 28 2026\n',
+    );
+    for (final name in [
+      'Amber',
+      'Birch',
+      'Cedar',
+      'Dahlia',
+      'Elm',
+      'Fern',
+      'Gold',
+      'Hazel',
+    ]) {
+      secondCsv.writeln('Synthetic fresh $name,AV,,');
+    }
+    var selectionCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          selectionCount++;
+          final csv = selectionCount == 1 ? firstCsv : secondCsv.toString();
+          return {
+            'name': 'synthetic-roster-$selectionCount.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('roster-staff-search')),
+      'old owner',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic old owner'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back to previous step'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back to previous step'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('smart-import-choose-file')));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+    expect(find.text('synthetic-roster-2.csv'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('roster-staff-search')), findsOneWidget);
+    expect(find.text('No rows match that search.'), findsNothing);
+    expect(find.text('Synthetic fresh Amber'), findsOneWidget);
+    expect(find.text('Synthetic old owner'), findsNothing);
+    expect(selectionCount, 2);
   });
 
   testWidgets('CSV roster matrix enters review without changing saved shifts', (
@@ -249,24 +696,527 @@ END:VCALENDAR''';
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
 
-    expect(find.text('Confirm roster dates'), findsOneWidget);
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+    expect(find.text('Check document'), findsOneWidget);
+    expect(find.text('Find your row'), findsNothing);
+    expect(find.text('Adjust start date'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('roster-time-zone')),
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byKey(const ValueKey('roster-time-zone')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 3 of 4 · Find your row'), findsOneWidget);
+    expect(find.text('Choose your name'), findsOneWidget);
+    expect(find.text('Search names'), findsOneWidget);
+    expect(find.text('Roster row 1'), findsNothing);
+    expect(find.text('Continue'), findsOneWidget);
+    expect(find.text('How should coworkers be matched?'), findsOneWidget);
+    expect(
+      find.text('Shows people listed under your roster code on the same date.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('roster-coworker-scope')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Overlapping shift times').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Shows people whose listed work times overlap yours, even if their roster code is different.',
+      ),
+      findsOneWidget,
+    );
     final beforeReview = await ScheduleRepository(database).getItems();
     expect(beforeReview, hasLength(1));
     expect(beforeReview.single.id, savedShift.id);
     expect(beforeReview.single.coworkers, isEmpty);
   });
 
+  testWidgets('roster draft errors remain visible on staff selection', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    const csv =
+        'Employee,Nov 25 2026,Nov 26 2026,Nov 27 2026\n'
+        'Synthetic Owner,VA,VA,VA\n';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-invalid-zone.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith((ref) async => 'Invalid/Zone'),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('roster-staff-option-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Enter a recognized IANA time zone, such as America/Barbados.'),
+      findsOneWidget,
+    );
+    expect(find.text('Choose your name'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('Review shortcut reaches six offscreen roster decisions', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    const csv =
+        'Employee,Dec 1 2026,Dec 2 2026,Dec 3 2026,Dec 4 2026,Dec 5 2026,Dec 6 2026,Dec 7 2026,Dec 8 2026,Dec 9 2026,Dec 10 2026,Dec 11 2026,Dec 12 2026,Dec 13 2026,Dec 14 2026,Dec 15 2026\n'
+        'Synthetic Owner,AA,A,AV,DL,BC,BA,OFF,OFF,OFF,OFF,OFF,OFF,OFF,OFF,OFF\n';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-long-review.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic Owner');
+    await showBuildRosterReview(tester);
+    expect(find.textContaining('6 shift cells need review'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('smart-import-group-issues')),
+      findsNothing,
+    );
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    final issues = find.byKey(const ValueKey('smart-import-group-issues'));
+    expect(issues, findsOneWidget);
+    expect(
+      find.textContaining('Choose one shift code for each unclear cell'),
+      findsOneWidget,
+    );
+    final top = tester.getTopLeft(issues).dy;
+    final screenHeight =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    expect(top, lessThan(screenHeight));
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+    for (var index = 0; index < 6; index++) {
+      final correction = find.byKey(ValueKey('correct-roster-cell-$index'));
+      await ensureImportListVisible(tester, correction);
+      await tester.tap(correction);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('confirm-roster-cell-correction')),
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['Starts', 'Ends']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Use in import'));
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    final saved = await ScheduleRepository(database).getItems();
+    expect(saved, hasLength(15));
+    expect(saved.map((item) => item.startDate).toSet(), hasLength(15));
+  });
+
+  for (final supplyTimes in [false, true]) {
+    testWidgets(
+      'unknown roster codes: ${supplyTimes ? "correct times" : "exclude"} before confirmed changes save',
+      (tester) async {
+        final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(database.close);
+        const csv =
+            'Employee,Nov 25 2026,Nov 26 2026,Nov 27 2026\n'
+            'Synthetic Owner,VA,A1,OFF\n'
+            'Synthetic Coworker,,A1,\n';
+        await WorkCodeLegendRepository(database).save(
+          const WorkCodeLegend(
+            id: 'synthetic-va',
+            employer: 'Synthetic employer',
+            code: 'VA',
+            timeWindows: [
+              WorkCodeTimeWindow(startMinute: 720, endMinute: 1200),
+            ],
+          ),
+        );
+        if (supplyTimes) {
+          // An older import could already own the former date/index ID.
+          // Correcting this source must not overwrite that other definition.
+          await WorkCodeLegendRepository(database).save(
+            const WorkCodeLegend(
+              id: 'cell-time-0-2026-11-26',
+              employer: 'Other employer',
+              code: 'OLD',
+              effectiveStartDate: CivilDate(2026, 11, 26),
+              effectiveEndDate: CivilDate(2026, 11, 26),
+              timeWindows: [
+                WorkCodeTimeWindow(startMinute: 480, endMinute: 720),
+              ],
+            ),
+          );
+        }
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, (call) async {
+              expect(call.method, 'openImport');
+              return {
+                'name': 'synthetic-unknown-code.csv',
+                'bytes': Uint8List.fromList(utf8.encode(csv)),
+              };
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(fileChannel, null);
+        });
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(database),
+              deviceTimeZoneIdProvider.overrideWith(
+                (ref) async => 'America/Barbados',
+              ),
+            ],
+            child: const MaterialApp(
+              home: SettingsPage(mode: ScheduleMode.workAndSchool),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+        await tester.tap(find.text('Choose a file'));
+        await tester.pumpAndSettle();
+        expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+        await tester.pumpAndSettle();
+        await selectRosterStaffRow(tester, 'Synthetic Owner');
+        await showBuildRosterReview(tester);
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Choose one shift code for each unclear cell'),
+          findsOneWidget,
+        );
+        await openImportSection(tester, 'smart-import-group-issues');
+        final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+        await ensureImportListVisible(tester, correction);
+
+        expect(
+          find.textContaining('1 roster cell needs review'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Choose one shift code for each unclear cell'),
+          findsOneWidget,
+        );
+        expect(find.text('Review roster cells to continue'), findsOneWidget);
+        expect(find.text('Scanned code: A1'), findsOneWidget);
+        expect(
+          find.textContaining('roster date need a decision'),
+          findsNothing,
+        );
+        expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+        await tester.tap(correction);
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'The scan found “A1”. Confirm it or enter one shift code you can verify.',
+          ),
+          findsOneWidget,
+        );
+        final correctionField = tester.widget<TextFormField>(
+          find.byKey(const ValueKey('roster-cell-correction-code')),
+        );
+        expect(correctionField.initialValue, 'A1');
+        if (supplyTimes) {
+          await tester.tap(
+            find.byKey(const ValueKey('confirm-roster-cell-correction')),
+          );
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Shift times for'), findsOneWidget);
+          for (final label in ['Starts', 'Ends']) {
+            await tester.ensureVisible(find.text(label));
+            await tester.tap(find.text(label));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('OK'));
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.text('Use in import'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Corrected to A1'), findsOneWidget);
+          expect(await ScheduleRepository(database).getItems(), isEmpty);
+        } else {
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+
+          await excludeAllUnresolvedRosterCells(tester);
+        }
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
+        await tester.pumpAndSettle();
+
+        final saved = await ScheduleRepository(database).getItems();
+        expect(saved, hasLength(supplyTimes ? 3 : 2));
+        expect(saved.map((item) => item.code).toSet(), {
+          'VA',
+          'OFF',
+          if (supplyTimes) 'A1',
+        });
+        expect(
+          saved.singleWhere((item) => item.code == 'OFF').workCategory,
+          WorkCategory.dayOff,
+        );
+        if (supplyTimes) {
+          final shift = saved.singleWhere((item) => item.code == 'A1');
+          expect(shift.startDate, CivilDate(2026, 11, 26));
+          expect(shift.intervals.single.startMinute, 360);
+          expect(shift.intervals.single.endMinute, 840);
+          expect(shift.coworkers, ['Synthetic Coworker']);
+          final definitions = await WorkCodeLegendRepository(database)
+              .getItems();
+          expect(
+            definitions
+                .singleWhere((entry) => entry.id == 'cell-time-0-2026-11-26')
+                .code,
+            'OLD',
+          );
+          expect(definitions.any((entry) => entry.code == 'A1'), isTrue);
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'mixed CSV roster and timetable are reviewed together and cancel safely',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Owner,AA,,
+
+date,title,category,start,end,time_zone,location
+2026-11-24,Synthetic class,class,09:00,10:00,America/Barbados,Synthetic campus
+''';
+      await WorkCodeLegendRepository(database).save(
+        const WorkCodeLegend(
+          id: 'synthetic-aa',
+          employer: 'Synthetic employer',
+          code: 'AA',
+          assignmentDetails: 'Synthetic ramp shift',
+          timeWindows: [WorkCodeTimeWindow(startMinute: 360, endMinute: 720)],
+        ),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-mixed-roster.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic Owner');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-study-calendar');
+
+      expect(find.text('My schedule'), findsOneWidget);
+      expect(find.text('Study / calendar items'), findsOneWidget);
+      expect(find.text('Synthetic class'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      expect(find.text('Leave Smart Import?'), findsOneWidget);
+      await tester.tap(find.text('Discard import'));
+      await tester.pumpAndSettle();
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mixed CSV roster and timetable save both reviewed destinations',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Owner,AA,,
+
+date,title,category,start,end,time_zone,location
+2026-11-24,Synthetic class,class,09:00,10:00,America/Barbados,Synthetic campus
+''';
+      await WorkCodeLegendRepository(database).save(
+        const WorkCodeLegend(
+          id: 'synthetic-aa',
+          employer: 'Synthetic employer',
+          code: 'AA',
+          assignmentDetails: 'Synthetic ramp shift',
+          timeWindows: [WorkCodeTimeWindow(startMinute: 360, endMinute: 720)],
+        ),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-mixed-roster.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic Owner');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-study-calendar');
+      await excludeAllUnresolvedRosterCells(tester);
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
+      await tester.pumpAndSettle();
+
+      final saved = await ScheduleRepository(database).getItems();
+      expect(saved, hasLength(2));
+      expect(
+        saved.where((item) => item.kind == ScheduleKind.work),
+        hasLength(1),
+      );
+      expect(
+        saved.where((item) => item.kind == ScheduleKind.classSession),
+        hasLength(1),
+      );
+      expect(saved.map((item) => item.title), contains('Synthetic class'));
+      expect(
+        saved.map((item) => item.title),
+        contains('Synthetic employer AA - Synthetic ramp shift'),
+      );
+    },
+  );
+
   testWidgets('CSV roster matrix also stages labeled supervisor sections', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
+    const savedPermanent = SupervisorProfile(
+      id: 'saved-permanent-lead',
+      name: 'Synthetic Permanent Lead',
+      type: SupervisorType.permanent,
+    );
+    const savedActing = SupervisorProfile(
+      id: 'saved-acting-lead',
+      name: 'Synthetic Acting Lead',
+      type: SupervisorType.acting,
+    );
+    await SupervisorRepository(database).save(savedPermanent);
+    await SupervisorRepository(database).save(savedActing);
     const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
 Synthetic owner,AV,,
 Synthetic coworker,AV,,
@@ -302,20 +1252,355 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, -1000));
-    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic owner');
+    await showBuildRosterReview(tester);
+    await openImportSection(tester, 'smart-import-group-supervisors');
+    await tester.scrollUntilVisible(
+      find.text('Supervisors'),
+      220,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
 
-    expect(find.text('Confirm roster dates'), findsOneWidget);
-    expect(find.text('Supervisor profiles · 2'), findsOneWidget);
-    expect(find.text('Synthetic Permanent Lead'), findsOneWidget);
-    expect(find.text('Synthetic Acting Lead'), findsOneWidget);
+    expect(find.text('Supervisors'), findsOneWidget);
+    expect(find.textContaining('2 saved supervisors matched'), findsWidgets);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
-    expect(await SupervisorRepository(database).getItems(), isEmpty);
+    expect((await SupervisorRepository(database).getItems()).toSet(), {
+      savedPermanent,
+      savedActing,
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'roster review lets the user classify multiple detected names without guessing roles',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic owner,AV,VC,AV
+Synthetic Taylor,AV,VC,AV
+Synthetic Morgan,VC,AV,VC
+SHIFT LEGEND,,,
+AV,12:00 PM-8:00 PM,Arrival shift,
+VC,6:00 AM-2:00 PM,Departure shift,
+Permanent Supervisors:
+Synthetic Labeled Lead
+Acting Supervisors:
+Synthetic Labeled Acting Lead
+''';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            return {
+              'name': 'synthetic-supervisor-selection.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic owner');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      final manualRoleSection = find.byKey(
+        const ValueKey('roster-supervisor-role-review'),
+      );
+      await ensureImportListVisible(tester, manualRoleSection);
+      await tester.tap(manualRoleSection);
+      await tester.pumpAndSettle();
+
+      final taylor = find.byKey(
+        const ValueKey('roster-supervisor-candidate-0-1'),
+      );
+      final morgan = find.byKey(
+        const ValueKey('roster-supervisor-candidate-0-2'),
+      );
+      expect(taylor, findsOneWidget);
+      expect(morgan, findsOneWidget);
+      expect(
+        tester.widget<CheckboxListTile>(taylor).value,
+        isFalse,
+        reason:
+            'Roster presence alone must not classify a person as a supervisor.',
+      );
+
+      await ensureImportListVisible(tester, taylor);
+      await tester.tap(taylor);
+      await tester.pumpAndSettle();
+      await ensureImportListVisible(tester, morgan);
+      await tester.tap(morgan);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('roster-supervisor-type-0-1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('roster-supervisor-type-0-2')),
+        findsOneWidget,
+      );
+      expect(await SupervisorRepository(database).getItems(), isEmpty);
+
+      await excludeAllUnresolvedRosterCells(tester);
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(save, findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(await SupervisorRepository(database).getItems(), isEmpty);
+
+      final taylorRole = find.byKey(
+        const ValueKey('roster-supervisor-type-0-1'),
+      );
+      await ensureImportListVisible(tester, taylorRole);
+      await tester.tap(taylorRole);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Permanent supervisor').last);
+      await tester.pumpAndSettle();
+      final morganRole = find.byKey(
+        const ValueKey('roster-supervisor-type-0-2'),
+      );
+      await ensureImportListVisible(tester, morganRole);
+      await tester.tap(morganRole);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Acting supervisor').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final supervisors = await SupervisorRepository(database).getItems();
+      expect(
+        supervisors.map((profile) => (profile.name, profile.type)).toSet(),
+        {
+          ('Synthetic Taylor', SupervisorType.permanent),
+          ('Synthetic Morgan', SupervisorType.acting),
+          ('Synthetic Labeled Lead', SupervisorType.permanent),
+          ('Synthetic Labeled Acting Lead', SupervisorType.acting),
+        },
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'one CSV roster applies shifts, same-code coworkers, code definitions, and supervisor roles together',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic owner,A1,OFF,VC
+Synthetic A1 coworker,A1,VC,VC
+Synthetic different-code coworker,VC,A1,A1
+SHIFT LEGEND,,,
+A1,"6:00 AM-9:00 AM / 12:00 PM-4:00 PM",Split shift,B6361
+A1,"6:00 AM-9:00 AM / 12:00 PM-4:00 PM",Split shift,C634
+VC,12:00 PM-8:00 PM,Arrival and departure,VA650
+Permanent Supervisors:
+Synthetic Permanent Lead
+Acting Supervisors:
+Synthetic Acting Lead
+''';
+      final detectedMatrix = const CsvScheduleImportParser().detectRosterGrid(
+        csv,
+      );
+      expect(detectedMatrix.candidates, hasLength(1));
+      final detectedDefinitions = const RosterLegendImportParser()
+          .detect(detectedMatrix.sourceTokens)
+          .definitions;
+      expect(detectedDefinitions.map((definition) => definition.code).toSet(), {
+        'A1',
+        'VC',
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-complete-roster.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic owner');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-codes');
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      await openImportSection(tester, 'smart-import-group-coworkers');
+
+      expect(find.text('Synthetic Permanent Lead'), findsOneWidget);
+      expect(find.text('Synthetic Acting Lead'), findsOneWidget);
+      expect(find.textContaining('Synthetic A1 coworker'), findsNWidgets(2));
+      expect(
+        find.textContaining('Synthetic different-code coworker'),
+        findsNothing,
+      );
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(await WorkCodeLegendRepository(database).getItems(), isEmpty);
+      expect(await SupervisorRepository(database).getItems(), isEmpty);
+
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      final shifts = await ScheduleRepository(database).getItems();
+      expect(shifts, hasLength(3));
+      final a1 = shifts.singleWhere((item) => item.code == 'A1');
+      final vc = shifts.singleWhere((item) => item.code == 'VC');
+      expect(a1.title, isNot('A1'));
+      expect(a1.intervals, [
+        EventInterval.sameDay(startMinute: 360, endMinute: 540),
+        EventInterval.sameDay(startMinute: 720, endMinute: 960),
+      ]);
+      expect(a1.coworkers, ['Synthetic A1 coworker']);
+      expect(vc.coworkers, ['Synthetic A1 coworker']);
+      for (final shift in [a1, vc]) {
+        final dated = await WorkOccurrenceCoworkerRepository(database)
+            .getForOccurrence(shift.id, shift.startDate);
+        expect(dated?.rosterCode, shift.code);
+        expect(dated?.coworkers, ['Synthetic A1 coworker']);
+      }
+
+      final definitions = await WorkCodeLegendRepository(database).getItems();
+      expect(definitions.map((definition) => definition.code).toSet(), {
+        'A1',
+        'VC',
+      });
+      expect(
+        definitions
+            .singleWhere((definition) => definition.code == 'A1')
+            .flightIds,
+        containsAll(['B6361', 'C634']),
+      );
+      final supervisors = await SupervisorRepository(database).getItems();
+      expect(
+        supervisors.map((profile) => (profile.name, profile.type)).toSet(),
+        {
+          ('Synthetic Permanent Lead', SupervisorType.permanent),
+          ('Synthetic Acting Lead', SupervisorType.acting),
+        },
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('later roster imports a saved code omitted from its legend', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await WorkCodeLegendRepository(database).save(
+      const WorkCodeLegend(
+        id: 'prior-da',
+        code: 'DA',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 540, endMinute: 1020)],
+        effectiveStartDate: CivilDate(2026, 12, 1),
+        effectiveEndDate: CivilDate(2026, 12, 15),
+      ),
+    );
+    const csv = '''Employee,Dec 16 2026,Dec 17 2026,Dec 18 2026
+Synthetic owner,DA,OFF,DA
+Synthetic coworker,DA,OFF,DA
+''';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          fileChannel,
+          (call) async => {
+            'name': 'synthetic-later-roster.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          },
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic owner');
+    await showBuildRosterReview(tester);
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await ensureImportListVisible(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final items = await ScheduleRepository(database).getItems();
+    expect(items, hasLength(3));
+    final shifts = items.where((item) => item.code == 'DA').toList();
+    expect(shifts, hasLength(2));
+    expect(
+      shifts.every(
+        (item) =>
+            item.intervals.single ==
+            EventInterval.sameDay(startMinute: 540, endMinute: 1020),
+      ),
+      isTrue,
+    );
+    final saved = await WorkCodeLegendRepository(database).getItems();
+    expect(saved.single.id, 'prior-da');
     expect(tester.takeException(), isNull);
   });
 
@@ -360,24 +1645,26 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.drag(find.byType(ListView), const Offset(0, -800));
     await tester.pumpAndSettle();
-    expect(find.text('Synthetic roster A'), findsOneWidget);
-    expect(find.text('Add another file to this import'), findsOneWidget);
-    await tester.ensureVisible(find.text('Add another file to this import'));
-    await tester.tap(find.text('Add another file to this import'));
+    await openImportSection(tester, 'smart-import-group-schedule');
+    expect(find.text('Synthetic roster A'), findsWidgets);
+    expect(find.text('Add another file'), findsOneWidget);
+    final addFile = find.byKey(const ValueKey('smart-import-add-file'));
+    await ensureImportListVisible(tester, addFile);
+    await tester.tap(addFile);
     await tester.pumpAndSettle();
-    expect(find.text('Synthetic roster A'), findsOneWidget);
-    expect(find.text('Synthetic roster B'), findsOneWidget);
+    await openImportSection(tester, 'smart-import-group-schedule');
+    expect(find.text('Synthetic roster A'), findsWidgets);
+    expect(find.text('Synthetic roster B'), findsWidgets);
     await tester.drag(find.byType(ListView), const Offset(0, -5000));
     await tester.pumpAndSettle();
     expect(find.textContaining('files are staged together'), findsNothing);
-    await tester.ensureVisible(find.text('Add 2 selected'));
-    await tester.tap(find.text('Add 2 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final items = await ScheduleRepository(database).getItems();
@@ -399,6 +1686,95 @@ Synthetic Acting Lead
     expect(history.single.sourceType, ScheduleImportSourceType.batch);
     expect(selectedFile, 2);
   });
+  testWidgets(
+    'keeps separate effective dates for seasonal codes across roster files',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const first = '''Employee,Nov 16 2026,Nov 17 2026,Nov 18 2026
+Synthetic owner,AL,OFF,AL
+Synthetic coworker,AL,AL,AL
+SHIFT LEGEND,,,
+AL,4:15 AM-7:15 AM / 12:00 PM-4:00 PM,Split shift - winter block''';
+      const second = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic owner,AL,OFF,AL
+Synthetic coworker,AL,AL,AL
+SHIFT LEGEND,,,
+AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
+      var selectedFile = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            final source = selectedFile++ == 0 ? first : second;
+            return {
+              'name': 'synthetic-seasonal-roster.csv',
+              'bytes': Uint8List.fromList(utf8.encode(source)),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic owner');
+      await showBuildRosterReview(tester);
+      await tester.ensureVisible(find.text('Add another file'));
+      await tester.tap(find.text('Add another file'));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic owner');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-codes');
+      expect(find.textContaining('winter block'), findsOneWidget);
+      expect(find.textContaining('summer block'), findsOneWidget);
+      expect(
+        find.textContaining('Source: synthetic-seasonal-roster.csv'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Source: synthetic-seasonal-roster (2).csv'),
+        findsOneWidget,
+      );
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final definitions = await WorkCodeLegendRepository(database).getItems();
+      expect(definitions, hasLength(2));
+      expect(
+        definitions
+            .map(
+              (entry) => (
+                entry.effectiveStartDate.toString(),
+                entry.effectiveEndDate.toString(),
+              ),
+            )
+            .toSet(),
+        {('2026-11-16', '2026-11-18'), ('2026-11-23', '2026-11-25')},
+      );
+      expect(
+        definitions.map((entry) => entry.assignmentDetails).join(' '),
+        allOf(contains('winter block'), contains('summer block')),
+      );
+      expect(await ScheduleRepository(database).getItems(), hasLength(6));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'overlapping roster revisions with changed times require choosing one',
@@ -407,10 +1783,10 @@ Synthetic Acting Lead
       addTearDown(database.close);
       const firstCsv =
           'date,title,category,start,end,time_zone,employer,code\n'
-          '2026-11-24,Synthetic earlier roster,shift,09:00,17:00,America/Barbados,Synthetic CAH,A1';
+          '2026-11-24,Synthetic earlier roster,shift,09:00,17:00,America/Barbados,Synthetic Example Employer,A1';
       const revisedCsv =
           'date,title,category,start,end,time_zone,employer,code\n'
-          '2026-11-24,Synthetic revised roster,shift,10:00,18:00,America/Barbados,Synthetic CAH,A1';
+          '2026-11-24,Synthetic revised roster,shift,10:00,18:00,America/Barbados,Synthetic Example Employer,A1';
       var fileIndex = 0;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(fileChannel, (call) async {
@@ -442,21 +1818,20 @@ Synthetic Acting Lead
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView), const Offset(0, -800));
       await tester.pumpAndSettle();
       expect(find.text('Synthetic earlier roster'), findsOneWidget);
-      await tester.ensureVisible(find.text('Add another file to this import'));
-      await tester.tap(find.text('Add another file to this import'));
+      await tester.ensureVisible(find.text('Add another file'));
+      await tester.tap(find.text('Add another file'));
       await tester.pumpAndSettle();
 
       expect(find.text('Synthetic earlier roster'), findsOneWidget);
       expect(find.text('Synthetic revised roster'), findsOneWidget);
-      expect(find.text('Proposed events · 0 selected'), findsOneWidget);
+      expect(find.textContaining('none selected'), findsOneWidget);
 
       await tester.drag(find.byType(ListView), const Offset(0, -500));
       await tester.pumpAndSettle();
@@ -467,8 +1842,8 @@ Synthetic Acting Lead
         find.widgetWithText(CheckboxListTile, 'Synthetic revised roster'),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Add 1 selected'));
-      await tester.tap(find.text('Add 1 selected'));
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
 
       final saved = await ScheduleRepository(database).getItems();
@@ -518,8 +1893,7 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
@@ -528,16 +1902,27 @@ Synthetic Acting Lead
     await tester.pumpAndSettle();
     expect(find.text('Chemistry lecture'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Add another file to this import'));
-    await tester.tap(find.text('Add another file to this import'));
+    final addFile = find.byKey(const ValueKey('smart-import-add-file'));
+    await ensureImportListVisible(tester, addFile);
+    await tester.tap(addFile);
     await tester.pumpAndSettle();
     expect(selectedFile, 2);
+    await openImportSection(tester, 'smart-import-group-study-calendar');
+    await openImportSection(tester, 'smart-import-group-schedule');
     expect(find.text('Chemistry lecture'), findsOneWidget);
     expect(find.text('Synthetic roster shift'), findsOneWidget);
-    expect(find.text('Multiple timetable files'), findsOneWidget);
+    final stagedFiles = find.text(
+      '2 files are staged for one review and save.',
+    );
+    await tester.scrollUntilVisible(
+      stagedFiles,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(stagedFiles, findsOneWidget);
 
-    await tester.ensureVisible(find.text('Add 2 selected'));
-    await tester.tap(find.text('Add 2 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     final items = await ScheduleRepository(database).getItems();
     expect(items, hasLength(2));
@@ -603,35 +1988,33 @@ Synthetic Acting Lead
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
 
-      expect(find.text('Document recognized'), findsOneWidget);
+      expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
       expect(find.text('Employee roster'), findsOneWidget);
-      expect(find.textContaining('Shift Legend · Coworkers'), findsOneWidget);
-      expect(find.text('Update coworkers on matched shifts'), findsOneWidget);
+      expect(find.text('Coworkers'), findsOneWidget);
+      expect(find.text('Coworkers'), findsOneWidget);
+      expect(find.text('Review matches before saving'), findsNothing);
       expect(find.textContaining('Found 2 saved sections'), findsNothing);
       await tester.drag(find.byType(ListView), const Offset(0, -1000));
       await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      expect(find.text('Review matches before saving'), findsNothing);
       await tester.ensureVisible(find.text('Owner shift title'));
       expect(find.text('3 coworkers to add'), findsOneWidget);
       expect(find.text('Synthetic Coworker'), findsNothing);
-      await tester.tap(
-        find.ancestor(
-          of: find.text('3 coworkers to add'),
-          matching: find.byType(ExpansionTile),
-        ),
-      );
+      await tester.tap(importCoworkerDetails());
       await tester.pumpAndSettle();
       expect(find.text('Synthetic Coworker'), findsOneWidget);
       expect(find.text('Synthetic Bailey'), findsOneWidget);
       expect(find.text('Synthetic Casey'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Apply 1 selected'));
-      await tester.tap(find.text('Apply 1 selected'));
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
       final items = await ScheduleRepository(database).getItems();
       expect(items, hasLength(1));
@@ -696,12 +2079,12 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
 
+    await openImportSection(tester, 'smart-import-group-issues');
     await tester.scrollUntilVisible(
       find.textContaining('coworker codes are missing'),
       300,
@@ -781,21 +2164,20 @@ Synthetic Acting Lead
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
 
-      expect(find.text('Update coworkers on matched shifts'), findsOneWidget);
+      expect(find.text('Coworkers'), findsOneWidget);
       await tester.drag(find.byType(ListView), const Offset(0, -1000));
       await tester.pumpAndSettle();
       expect(find.text('1 coworker to add'), findsNWidgets(2));
       await tester.drag(find.byType(ListView), const Offset(0, -5000));
       await tester.pumpAndSettle();
       expect(find.textContaining('Found 2 saved sections'), findsNothing);
-      await tester.ensureVisible(find.text('Apply 2 selected'));
-      await tester.tap(find.text('Apply 2 selected'));
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
 
       final items = await repository.getItems();
@@ -838,6 +2220,7 @@ Synthetic Acting Lead
         'right': .12,
         'bottom': .22,
         'page': 0,
+        'confidence': .99,
       },
       for (final entry in [('A1', .18), ('A1', .43), ('OFF', .68)])
         {
@@ -905,8 +2288,7 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -917,12 +2299,13 @@ Synthetic Acting Lead
       250,
       scrollable: find.byType(Scrollable).first,
     );
-    await tester.ensureVisible(find.text('Add another file to this import'));
-    await tester.tap(find.text('Add another file to this import'));
+    await jumpToSmartImportListStart(tester);
+    final addFile = find.byKey(const ValueKey('smart-import-add-file'));
+    expect(addFile, findsOneWidget);
+    await ensureImportListVisible(tester, addFile);
+    await tester.tap(addFile);
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView), const Offset(0, -700));
     await tester.pumpAndSettle();
-    expect(find.text('Synthetic CSV shift'), findsOneWidget);
     await tester.ensureVisible(
       find.byKey(const ValueKey('confirm-roster-dates')),
     );
@@ -930,19 +2313,12 @@ Synthetic Acting Lead
     await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
     await tester.pumpAndSettle();
     await tester.ensureVisible(
-      find.byKey(const ValueKey('roster-staff-row-0')),
+      find.byKey(const ValueKey('roster-staff-search')),
     );
     await tester.pumpAndSettle();
     await selectRosterStaffRow(tester, 'Synthetic staff row');
-    await tester.scrollUntilVisible(
-      find.text('Synthetic CSV shift'),
-      240,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Synthetic CSV shift'), findsOneWidget);
     await showBuildRosterReview(tester);
-    await tester.tap(find.text('Build shift review'));
-    await tester.pumpAndSettle();
+    await openImportSection(tester, 'smart-import-group-schedule');
     await tester.scrollUntilVisible(
       find.text('Synthetic CSV shift'),
       240,
@@ -950,10 +2326,10 @@ Synthetic Acting Lead
     );
     expect(find.text('Synthetic CSV shift'), findsOneWidget);
     expect(find.textContaining('A1'), findsWidgets);
-    expect(find.text('Proposed events · 4 selected'), findsOneWidget);
+    expect(find.text('4 items'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Add 4 selected'));
-    await tester.tap(find.text('Add 4 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     final items = await ScheduleRepository(database).getItems();
     expect(items, hasLength(4));
@@ -1003,8 +2379,7 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -1016,8 +2391,8 @@ Synthetic Acting Lead
     final beforeImport = await ScheduleRepository(database).getItems();
     expect(beforeImport, hasLength(1));
     expect(beforeImport.single.id, existingShift.id);
-    await tester.ensureVisible(find.text('Add 1 selected'));
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final imported = await ScheduleRepository(database).getItems();
@@ -1028,6 +2403,903 @@ Synthetic Acting Lead
     expect(imported.last.code, 'BIOL1100');
     expect(imported.last.importProvenance!.sourceName, 'synthetic-exams.pdf');
   });
+
+  testWidgets(
+    'named roster with supervisor text does not fall through to generic OCR rows',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final recognizedText = [
+        'Roster period December 2026',
+        'Permanent Supervisors',
+        'Synthetic Supervisor One',
+        'Synthetic Supervisor Two',
+        'Employees',
+        'Name Shift Code',
+        ...List.generate(1005, (index) => 'Unaligned roster text $index'),
+      ].join('\n');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-unclear-roster.pdf',
+              'text': recognizedText,
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const ValueKey('smart-import-list')),
+        const Offset(0, -800),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('line need manual review'), findsNothing);
+      expect(find.text('Synthetic Supervisor One'), findsOneWidget);
+      final recognizedTextSection = find.byKey(
+        const ValueKey('smart-import-recognized-text'),
+      );
+      expect(recognizedTextSection, findsOneWidget);
+      expect(find.text(recognizedText), findsNothing);
+      await tester.ensureVisible(recognizedTextSection);
+      await tester.tap(find.text('Recognized text'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(recognizedText), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('positioned partial roster OCR enters guided row review', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await WorkCodeLegendRepository(database).save(
+      const WorkCodeLegend(
+        id: 'synthetic-manual-a1',
+        employer: 'Synthetic employer',
+        code: 'A1',
+        assignmentDetails: 'Synthetic ramp shift',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 480, endMinute: 960)],
+      ),
+    );
+    final tokens = [
+      for (final entry in [
+        ('November 2026', .18, .04, .32, .06),
+        ('Nov 23, 2026', .18, .10, .29, .12),
+        ('Nov 24, 2026', .42, .10, .53, .12),
+        ('Synthetic Worker', .02, .20, .13, .22),
+        ('A1', .20, .20, .23, .22),
+        ('OFF', .44, .20, .48, .22),
+      ])
+        {
+          'text': entry.$1,
+          'left': entry.$2,
+          'top': entry.$3,
+          'right': entry.$4,
+          'bottom': entry.$5,
+          'page': 0,
+          if (entry.$1 == 'Synthetic Worker') 'confidence': .42,
+        },
+    ];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          if (call.method == 'extractSelectedOcr') {
+            throw PlatformException(
+              code: 'visual_verification_timeout',
+              message: 'Visual verification timed out.',
+            );
+          }
+          expect(call.method, 'openImport');
+          return {
+            'name': 'november-work-schedule.pdf',
+            'text': 'November 2026\nNov 23, 2026 Nov 24, 2026\nSynthetic Worker A1 OFF',
+            'tokens': jsonEncode(tokens),
+            'requiresOcr': true,
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Document privacy'), findsOneWidget);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('We couldn’t confirm all date headings.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('confirm-roster-dates')), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic Worker'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.tap(find.byKey(const ValueKey('roster-staff-option-0')));
+    await tester.pumpAndSettle();
+
+    final continueButton = find.ancestor(
+      of: find.text('Continue'),
+      matching: find.byType(FilledButton),
+    );
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+
+    await tester.tap(find.byKey(const ValueKey('correct-roster-staff-name-0')));
+    await tester.pumpAndSettle();
+    expect(find.text('Correct roster name'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('save-roster-staff-name-correction')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNotNull);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Review changes'), findsOneWidget);
+    await tester.drag(
+      find.byKey(const ValueKey('smart-import-list')),
+      const Offset(0, -900),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('visual cross-check timed out'), findsOneWidget);
+    expect(
+      find.textContaining('every drafted shift starts unchecked'),
+      findsOneWidget,
+    );
+    expect(find.text('Save changes'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('date-range title endpoints cannot become roster date columns', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final tokens = [
+      for (final entry in [
+        ('DEPARTMENT', .01, .03, .13, .045),
+        ('RAMP', .14, .03, .20, .045),
+        ('ROSTER', .21, .03, .28, .045),
+        ('DECEMBER', .29, .03, .40, .045),
+        ('1ST', .41, .03, .45, .045),
+        ('TILL', .46, .03, .51, .045),
+        ('15TH', .52, .03, .57, .045),
+        ('2026', .58, .03, .64, .045),
+        ('Synthetic Worker', .02, .20, .14, .22),
+        ('A1', .42, .20, .45, .22),
+        ('Another Worker', .02, .28, .14, .30),
+        ('OFF', .52, .28, .56, .30),
+      ])
+        {
+          'text': entry.$1,
+          'left': entry.$2,
+          'top': entry.$3,
+          'right': entry.$4,
+          'bottom': entry.$5,
+          'page': 0,
+        },
+    ];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-december-1st-till-15th-roster.pdf',
+            'text': 'Department Ramp Roster December 1st till 15th 2026\nSynthetic Worker A1',
+            'tokens': jsonEncode(tokens),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const ValueKey('smart-import-list')),
+      const Offset(0, -800),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        "This roster's date grid wasn't recognized. No schedule rows will be added. Try a clearer scan or a spreadsheet version; recognized text remains available below.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('2 date columns detected'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'employee schedule with a separate supervisor section stays an employee roster',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final tokens = [
+        for (final entry in [
+          ('Nov 23, 2026', .18, .08, .26, .10, 0),
+          ('Nov 24, 2026', .42, .08, .50, .10, 0),
+          ('Nov 25, 2026', .66, .08, .74, .10, 0),
+          ('Alex Example', .01, .20, .09, .22, 0),
+          ('A1', .20, .20, .24, .22, 0),
+          ('PM', .44, .20, .48, .22, 0),
+          ('OFF', .68, .20, .72, .22, 0),
+          ('Permanent Supervisors', .05, .10, .30, .12, 1),
+          ('Jordan Lee', .05, .16, .30, .18, 1),
+          ('Acting Supervisors', .05, .25, .30, .27, 1),
+          ('Taylor Reed', .05, .31, .30, .33, 1),
+        ])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': entry.$3,
+            'right': entry.$4,
+            'bottom': entry.$5,
+            'page': entry.$6,
+            'confidence': .99,
+          },
+      ];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-employee-roster.pdf',
+              'text': '''
+November 23-25, 2026
+Employee schedule
+Alex Example A1 PM OFF
+Permanent Supervisors:
+Jordan Lee
+Acting Supervisors:
+Taylor Reed
+''',
+              'tokens': jsonEncode(tokens),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Step 2 of 4'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((widget) => widget.data)
+            .join(' | '),
+      );
+      expect(
+        find.textContaining('Employee roster detected'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((widget) => widget.data)
+            .join(' | '),
+      );
+      expect(find.textContaining('Supervisor roster detected'), findsNothing);
+      final stepTwoContinue = find.widgetWithText(FilledButton, 'Continue');
+      if (stepTwoContinue.evaluate().isNotEmpty) {
+        await tester.ensureVisible(stepTwoContinue);
+        await tester.tap(stepTwoContinue);
+        await tester.pumpAndSettle();
+        expect(find.text('Alex Example'), findsOneWidget);
+        await tester.tap(find.text('Alex Example'));
+        await tester.pumpAndSettle();
+        final stepThreeContinue = find.widgetWithText(FilledButton, 'Continue');
+        await tester.ensureVisible(stepThreeContinue);
+        await tester.tap(stepThreeContinue);
+        await tester.pumpAndSettle();
+        await tester.drag(find.byType(ListView), const Offset(0, -1200));
+        await tester.pumpAndSettle();
+        expect(find.text('Jordan Lee'), findsOneWidget);
+        expect(find.text('Taylor Reed'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final (excludeAfterCorrection, manualCode) in <(bool, bool)>[
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets(
+      manualCode
+          ? 'excluding a corrected coloured cell drops its temporary code definition'
+          : excludeAfterCorrection
+          ? 'excluding a corrected coloured cell removes its shift proposal'
+          : 'confirming a corrected coloured cell keeps one shift proposal',
+      (tester) async {
+        final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(database.close);
+        if (!manualCode) {
+          await WorkCodeLegendRepository(database).save(
+            const WorkCodeLegend(
+              id: 'synthetic-colour-a1',
+              code: 'A1',
+              timeWindows: [
+                WorkCodeTimeWindow(startMinute: 540, endMinute: 1020),
+              ],
+            ),
+          );
+        }
+        final tokens = [
+          for (final entry in [
+            ('December 2026', .18, .04, .32, .06),
+            ('Dec 1, 2026', .18, .10, .29, .12),
+            ('Dec 2, 2026', .42, .10, .53, .12),
+            ('Synthetic Worker', .02, .20, .13, .22),
+            ('A1', .20, .20, .23, .22),
+            ('OFF', .44, .20, .48, .22),
+          ])
+            {
+              'text': entry.$1,
+              'left': entry.$2,
+              'top': entry.$3,
+              'right': entry.$4,
+              'bottom': entry.$5,
+              'page': 0,
+              if (entry.$1 == 'Synthetic Worker') 'confidence': .99,
+              if (entry.$1 == 'A1')
+                'visualRegions': [
+                  {
+                    'id': 'unmapped-a1-fill',
+                    'page': 0,
+                    'left': .19,
+                    'top': .195,
+                    'right': .24,
+                    'bottom': .225,
+                    'argb': 0xFF00AA44,
+                    'confidence': .98,
+                    'source': 'synthetic-rendered-fill',
+                  },
+                ],
+            },
+        ];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              fileChannel,
+              (call) async => {
+                'name': 'synthetic-colour-review.pdf',
+                'text': 'December 2026 Dec 1 Dec 2 Synthetic Worker A1 OFF',
+                'tokens': jsonEncode(tokens),
+              },
+            );
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(fileChannel, null),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(database),
+              deviceTimeZoneIdProvider.overrideWith(
+                (ref) async => 'America/Barbados',
+              ),
+            ],
+            child: const MaterialApp(
+              home: SettingsPage(mode: ScheduleMode.workAndSchool),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+        await tester.tap(find.text('Choose a file'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+        await tester.pumpAndSettle();
+        await selectRosterStaffRow(tester, 'Synthetic Worker');
+        await showBuildRosterReview(tester);
+        await openImportSection(tester, 'smart-import-group-issues');
+
+        final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+        expect(
+          find.byKey(const ValueKey('smart-import-list')),
+          findsOneWidget,
+          reason: tester
+              .widgetList<Text>(find.byType(Text))
+              .map((e) => e.data)
+              .join(' | '),
+        );
+        await ensureImportListVisible(tester, correction);
+        await tester.tap(correction);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('roster-cell-correction-code')),
+          'A1',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('confirm-roster-cell-correction')),
+        );
+        await tester.pumpAndSettle();
+        if (manualCode) {
+          expect(find.textContaining('Shift times for'), findsOneWidget);
+          await tester.tap(find.widgetWithText(OutlinedButton, 'Starts'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('OK'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(OutlinedButton, 'Ends'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('OK'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Use in import'));
+          await tester.pumpAndSettle();
+        }
+        if (excludeAfterCorrection) {
+          final exclude = find.byKey(const ValueKey('exclude-roster-cell-0'));
+          await ensureImportListVisible(tester, exclude);
+          await tester.tap(exclude);
+          await tester.pumpAndSettle();
+        } else {
+          final confirmVisual = find.byKey(
+            const ValueKey('confirm-roster-cell-visual-0'),
+          );
+          await ensureImportListVisible(tester, confirmVisual);
+          await tester.tap(confirmVisual);
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey('confirm-roster-cell-visual-meaning')),
+          );
+          await tester.pumpAndSettle();
+        }
+        final list = find.byKey(const ValueKey('smart-import-list'));
+        tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: list, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position
+            .jumpTo(0);
+        await tester.pumpAndSettle();
+        final scheduleGroup = find.byKey(
+          const ValueKey('smart-import-group-schedule'),
+        );
+        expect(scheduleGroup, findsOneWidget);
+        expect(
+          find.descendant(
+            of: scheduleGroup,
+            matching: find.text(excludeAfterCorrection ? '1 item' : '2 items'),
+          ),
+          findsOneWidget,
+        );
+        final save = find.byKey(const ValueKey('smart-import-save-changes'));
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        final imported = await ScheduleRepository(database).getItems();
+        expect(
+          imported.where((item) => item.code == 'A1'),
+          hasLength(excludeAfterCorrection ? 0 : 1),
+        );
+        if (manualCode) {
+          expect(
+            (await WorkCodeLegendRepository(
+              database,
+            ).getItems()).where((item) => item.code == 'A1'),
+            isEmpty,
+          );
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'Smart Import requires confirmation when roster date columns are missing',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      await WorkCodeLegendRepository(database).save(
+        const WorkCodeLegend(
+          id: 'synthetic-partial-a1',
+          employer: 'Synthetic employer',
+          code: 'A1',
+          assignmentDetails: 'Synthetic shift',
+          timeWindows: [WorkCodeTimeWindow(startMinute: 480, endMinute: 960)],
+        ),
+      );
+      final tokens = [
+        for (final entry in [
+          ('December 2026', .18, .04, .32, .06),
+          ('Dec 1, 2026', .18, .10, .29, .12),
+          ('Dec 15, 2026', .42, .10, .53, .12),
+          ('Synthetic Worker', .02, .20, .13, .22),
+          ('A1', .20, .20, .23, .22),
+          ('OFF', .44, .20, .48, .22),
+        ])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': entry.$3,
+            'right': entry.$4,
+            'bottom': entry.$5,
+            'page': 0,
+            if (entry.$1 == 'Synthetic Worker') 'confidence': .99,
+          },
+      ];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-partial-roster.pdf',
+              'text': 'December 2026\nDec 1, 2026 Dec 15, 2026\nSynthetic Worker A1 OFF',
+              'tokens': jsonEncode(tokens),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+
+      final acknowledge = find.byKey(
+        const ValueKey('confirm-partial-roster-dates'),
+      );
+      await tester.scrollUntilVisible(
+        acknowledge,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('13 roster dates need review.'), findsOneWidget);
+      expect(
+        find.text('I’ll correct or exclude them before saving'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Each missing date will need a correction'),
+        findsNothing,
+      );
+      expect(acknowledge, findsOneWidget);
+      final dateReviewButton = find.byKey(
+        const ValueKey('open-roster-date-review'),
+      );
+      await jumpToSmartImportDateListStart(tester);
+      await tester.scrollUntilVisible(
+        dateReviewButton,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(dateReviewButton);
+      await tester.pumpAndSettle();
+      final missingSecondDate = find.byKey(
+        const ValueKey('roster-missing-date-1'),
+      );
+      await tester.scrollUntilVisible(
+        missingSecondDate,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(missingSecondDate, findsOneWidget);
+      final continueButton = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('confirm-roster-dates')),
+      );
+      expect(continueButton.onPressed, isNull);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.ensureVisible(acknowledge);
+      await tester.tap(acknowledge);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('confirm-roster-dates')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic Worker');
+      await showBuildRosterReview(tester);
+      expect(find.text('13 roster dates need review.'), findsOneWidget);
+      await openImportSection(tester, 'smart-import-group-issues');
+      final correctMissingDate = find.byKey(
+        const ValueKey('correct-roster-cell-0'),
+      );
+      await ensureImportListVisible(tester, correctMissingDate);
+      await tester.tap(correctMissingDate);
+      await tester.pumpAndSettle();
+      final correctedCode = find.byKey(
+        const ValueKey('roster-cell-correction-code'),
+      );
+      await tester.enterText(correctedCode, 'A1');
+      await tester.tap(
+        find.byKey(const ValueKey('confirm-roster-cell-correction')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Corrected to A1'), findsOneWidget);
+      // A different missing date has no saved or detected definition. The
+      // times entered here must be retained as a selected definition when the
+      // import is explicitly saved, not only used to stage the shift cell.
+      final newCodeCell = find.byKey(const ValueKey('correct-roster-cell-1'));
+      await ensureImportListVisible(tester, newCodeCell);
+      await tester.tap(newCodeCell);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('roster-cell-correction-code')),
+        'Z9',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('confirm-roster-cell-correction')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Shift times for'), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Starts'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Ends'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use in import'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Corrected to Z9'), findsOneWidget);
+      await excludeAllUnresolvedRosterCells(tester);
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await ensureImportListVisible(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final imported = await ScheduleRepository(database).getItems();
+      expect(imported, hasLength(4));
+      expect(imported.where((item) => item.code == 'A1'), hasLength(2));
+      expect(imported.where((item) => item.code == 'Z9'), hasLength(1));
+      final savedCodes = await WorkCodeLegendRepository(database).getItems();
+      expect(savedCodes.where((legend) => legend.code == 'Z9'), hasLength(1));
+      expect(
+        imported.singleWhere((item) => item.code == 'OFF').workCategory,
+        WorkCategory.dayOff,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Save changes is hidden when every proposed event is unchecked', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-classes.ics',
+            'bytes': Uint8List.fromList(utf8.encode(source)),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save changes'), findsOneWidget);
+
+    final selection = find.byType(CheckboxListTile).first;
+    await ensureImportListVisible(tester, selection);
+    expect(tester.widget<CheckboxListTile>(selection).value, isTrue);
+    await tester.tap(selection);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Save changes'), findsNothing);
+    await jumpToSmartImportListStart(tester);
+    expect(find.text('Nothing is ready to save'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Smart Import warns when a printed weekday disagrees with its date',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final tokens = [
+        {
+          'text': 'November 2026',
+          'left': .18,
+          'top': .04,
+          'right': .32,
+          'bottom': .06,
+          'page': 0,
+        },
+        for (final entry in [('Sun 23', .18), ('Tue 24', .40), ('Wed 25', .62)])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': .10,
+            'right': entry.$2 + .09,
+            'bottom': .12,
+            'page': 0,
+          },
+        {
+          'text': 'Synthetic Staff',
+          'left': .02,
+          'top': .20,
+          'right': .12,
+          'bottom': .22,
+          'page': 0,
+        },
+        for (final entry in [('A1', .20), ('OFF', .42), ('VC', .64)])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': .20,
+            'right': entry.$2 + .04,
+            'bottom': .22,
+            'page': 0,
+          },
+      ];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-weekday-mismatch.pdf',
+              'text': 'Synthetic roster date headers',
+              'tokens': jsonEncode(tokens),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+
+      final weekdayWarning = find.textContaining('Printed weekdays disagree');
+      await tester.scrollUntilVisible(
+        weekdayWarning,
+        180,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('smart-import-date-list')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(weekdayWarning, findsOneWidget);
+      expect(find.textContaining('columns 1'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('duplicate exact exam OCR matches remain ambiguous', (
     tester,
@@ -1079,17 +3351,15 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
     await tester.pumpAndSettle();
 
+    await openImportSection(tester, 'smart-import-group-issues');
     expect(
-      find.text(
-        'Ambiguous match: multiple saved events match this import. Review before adding.',
-      ),
+      find.text('Ambiguous saved matches need a decision.'),
       findsOneWidget,
     );
     final row = tester.widget<CheckboxListTile>(
@@ -1097,10 +3367,12 @@ Synthetic Acting Lead
     );
     expect(row.value, isFalse);
     expect(row.onChanged, isNull);
-    expect(find.text('Add 0 selected'), findsOneWidget);
-    await tester.ensureVisible(find.text('Add 0 selected'));
-    await tester.tap(find.text('Add 0 selected'));
-    await tester.pumpAndSettle();
+    await jumpToSmartImportListStart(tester);
+    expect(find.text('Nothing is ready to save'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('smart-import-save-changes')),
+      findsNothing,
+    );
     expect(await ScheduleRepository(database).getItems(), hasLength(2));
   });
 
@@ -1148,9 +3420,8 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Choose a file'));
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -1161,9 +3432,9 @@ Synthetic Acting Lead
       find.textContaining('Already saved with no schedule changes'),
       findsNothing,
     );
-    expect(find.text('Add 1 selected'), findsOneWidget);
+    expect(find.text('Save changes'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), hasLength(1));
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final imported = await ScheduleRepository(database).getItems();
@@ -1206,21 +3477,34 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Before using OCR'), findsOneWidget);
-    expect(find.textContaining('technical diagnostics'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    expect(find.text('Document privacy'), findsOneWidget);
+    expect(
+      find.textContaining('StudyShift reads this file on device'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'Google may receive technical usage metrics from ML Kit',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Your document and recognized text are not sent'),
+      findsOneWidget,
+    );
+    expect(find.text('Continue once'), findsNothing);
+    await tester.tap(find.text('Not now'));
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(ocrCalls, 0);
-    expect(find.text('Before using OCR'), findsNothing);
+    expect(find.text('Document privacy'), findsNothing);
   });
 
-  testWidgets('full roster dates prefill the first-date confirmation', (
+  testWidgets('full roster dates prefill a guided, editable date step', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -1246,6 +3530,7 @@ Synthetic Acting Lead
         'right': .13,
         'bottom': .22,
         'page': 0,
+        'confidence': .99,
       },
       for (final entry in [('A1', .18), ('VS', .43), ('OFF', .68)])
         {
@@ -1258,18 +3543,18 @@ Synthetic Acting Lead
         },
     ];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(fileChannel, (call) async {
-          expect(call.method, 'openImport');
-          return {
+        .setMockMethodCallHandler(
+          fileChannel,
+          (call) async => {
             'name': 'synthetic-full-date-roster.pdf',
             'text': 'Synthetic roster table',
             'tokens': jsonEncode(tokens),
-          };
-        });
-    addTearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(fileChannel, null);
-    });
+          },
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
 
     await tester.pumpWidget(
       ProviderScope(
@@ -1285,49 +3570,30 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
-
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.drag(find.byType(ListView), const Offset(0, -700));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.textContaining('First roster date ·'), findsOneWidget);
-    expect(
-      find.text(
-        'Detected dates · tap any date to correct it, then confirm the full sequence',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Confirm roster dates'), findsOneWidget);
-    await selectRosterStaffRow(tester, 'Person One');
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('confirm-roster-dates')),
-    );
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<FilledButton>(
-            find.ancestor(
-              of: find.text('Build shift review'),
-              matching: find.byType(FilledButton),
-            ),
-          )
-          .onPressed,
-      isNull,
-      reason:
-          'Shift drafts stay locked until every displayed date is reviewed.',
+
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+    expect(find.byKey(const ValueKey('roster-first-date')), findsOneWidget);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('open-roster-date-review')),
     );
+    await tester.tap(find.byKey(const ValueKey('open-roster-date-review')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('roster-date-coverage')), findsOneWidget);
+    expect(find.text('Find your row'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+
     await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
     await tester.pumpAndSettle();
-    expect(find.text('Dates confirmed'), findsOneWidget);
-    await showBuildRosterReview(tester);
+    expect(find.text('Step 3 of 4 · Find your row'), findsOneWidget);
+    await selectRosterStaffRow(tester, 'Person One');
     expect(
       tester
           .widget<FilledButton>(
             find.ancestor(
-              of: find.text('Build shift review'),
+              of: find.text('Continue'),
               matching: find.byType(FilledButton),
             ),
           )
@@ -1335,35 +3601,142 @@ Synthetic Acting Lead
       isNotNull,
     );
 
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('roster-date-column-2')),
-    );
-    await tester.drag(find.byType(ListView).first, const Offset(0, 120));
+    await tester.tap(find.byTooltip('Back to previous step'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('roster-date-column-2')));
+    await openRosterDateCorrections(tester);
+    final secondDate = find.byKey(const ValueKey('roster-date-column-1'));
+    await tester.ensureVisible(secondDate);
+    await tester.tap(secondDate);
     await tester.pumpAndSettle();
     expect(find.byType(DatePickerDialog), findsOneWidget);
-    await tester.tap(find.text('3').last);
+    await tester.tap(find.text('4').last);
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
-    expect(find.text('Confirm roster dates'), findsOneWidget);
-    await showBuildRosterReview(tester);
     expect(
-      tester
-          .widget<FilledButton>(
-            find.ancestor(
-              of: find.text('Build shift review'),
-              matching: find.byType(FilledButton),
-            ),
-          )
-          .onPressed,
-      isNull,
-      reason: 'Changing any reviewed date must require confirmation again.',
+      find.text(
+        'Reviewed roster dates must be in increasing order without duplicates.',
+      ),
+      findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('roster-date-column-2')), findsOneWidget);
-    expect(find.text('Build shift review'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
+  testWidgets('date summary distinguishes detected columns from roster span', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final tokens = [
+      for (final entry in [('2026-12-01', .18), ('2026-12-15', .62)])
+        {
+          'text': entry.$1,
+          'left': entry.$2,
+          'top': .10,
+          'right': entry.$2 + .15,
+          'bottom': .12,
+          'page': 0,
+        },
+      {
+        'text': 'Synthetic employee',
+        'left': .02,
+        'top': .22,
+        'right': .17,
+        'bottom': .24,
+        'page': 0,
+        'confidence': .99,
+      },
+      for (final entry in [('A1', .20), ('VC', .64)])
+        {
+          'text': entry.$1,
+          'left': entry.$2,
+          'top': .22,
+          'right': entry.$2 + .04,
+          'bottom': .24,
+          'page': 0,
+        },
+    ];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          fileChannel,
+          (call) async => {
+            'name': 'synthetic-15-day-roster.pdf',
+            'text': 'Synthetic roster table',
+            'tokens': jsonEncode(tokens),
+          },
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+    expect(
+      find.textContaining('2/15 dates'),
+      findsOneWidget,
+      reason: 'Two detected headers must not read as only two roster days.',
+    );
+    expect(
+      find.textContaining('Dec 1, 2026 – Dec 15, 2026 · 2/15 dates'),
+      findsOneWidget,
+      reason: 'The final year must not be repeated in the range label.',
+    );
+    final stepTwoList = find.byKey(const ValueKey('smart-import-date-list'));
+    await tester.drag(stepTwoList, const Offset(0, -350));
+    await tester.pumpAndSettle();
+    final stepTwoScrollable = find
+        .descendant(of: stepTwoList, matching: find.byType(Scrollable))
+        .first;
+    expect(
+      tester.state<ScrollableState>(stepTwoScrollable).position.pixels,
+      greaterThan(0),
+    );
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('confirm-partial-roster-dates')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('confirm-partial-roster-dates')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    final stepThreeList = find.byKey(const ValueKey('smart-import-staff-list'));
+    final stepThreeScrollable = find
+        .descendant(of: stepThreeList, matching: find.byType(Scrollable))
+        .first;
+    expect(
+      tester.state<ScrollableState>(stepThreeScrollable).position.pixels,
+      0,
+      reason: 'A new import step should start at its own top position.',
+    );
+    await tester.tap(find.text('Synthetic employee'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nothing is ready to save'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('smart-import-save-changes')),
+      findsNothing,
+    );
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
   testWidgets('date-column corrections remain available after a bad mapping', (
     tester,
   ) async {
@@ -1429,13 +3802,13 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.drag(find.byType(ListView), const Offset(0, -700));
     await tester.pumpAndSettle();
 
+    await openRosterDateCorrections(tester);
     await tester.ensureVisible(
       find.byKey(const ValueKey('roster-date-column-1')),
     );
@@ -1453,6 +3826,7 @@ Synthetic Acting Lead
       ),
       findsOneWidget,
     );
+    await openRosterDateCorrections(tester);
     expect(
       find.byKey(const ValueKey('roster-date-column-1')),
       findsOneWidget,
@@ -1475,7 +3849,9 @@ Synthetic Acting Lead
       findsNothing,
       reason: 'Changing the bad column must recover the date sequence.',
     );
-    expect(find.text('Confirm roster dates'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, 700));
+    await tester.pumpAndSettle();
+    expect(find.text('Check document'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
@@ -1505,6 +3881,7 @@ Synthetic Acting Lead
           'right': .05,
           'bottom': .22,
           'page': 0,
+          'confidence': .99,
         },
         for (final entry in [('Q7', .12), ('OFF', .29), ('Q7', .46)])
           {
@@ -1610,40 +3987,34 @@ Synthetic Acting Lead
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pumpAndSettle();
-
-      await tester.drag(find.byType(ListView).first, const Offset(0, -700));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('confirm-roster-dates')),
+      final rosterZone = find.byKey(const ValueKey('roster-time-zone'));
+      await tester.scrollUntilVisible(
+        rosterZone,
+        220,
+        scrollable: find.byType(Scrollable).first,
       );
-      await tester.pumpAndSettle();
+      expect(rosterZone, findsOneWidget);
+      await tester.enterText(rosterZone, 'America/Barbados');
       await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
       await tester.pumpAndSettle();
-      final rosterZone = find.byKey(const ValueKey('roster-time-zone'));
-      expect(rosterZone, findsOneWidget);
-      await tester.ensureVisible(rosterZone);
-      await tester.enterText(rosterZone, 'America/Barbados');
-      await tester.drag(
-        find.byKey(const ValueKey('smart-import-list')),
-        const Offset(0, 1200),
-      );
+      expect(find.text('Step 3 of 4 · Find your row'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back to previous step'));
       await tester.pumpAndSettle();
       final chooseFile = find.byKey(const ValueKey('smart-import-choose-file'));
       expect(chooseFile, findsOneWidget);
-      await tester.ensureVisible(chooseFile);
       await tester.tap(chooseFile);
       await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('confirm-roster-dates')),
-      );
-      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
-      await tester.pumpAndSettle();
       final resetRosterZone = find.byKey(const ValueKey('roster-time-zone'));
-      await tester.ensureVisible(resetRosterZone);
+      await tester.scrollUntilVisible(
+        resetRosterZone,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
       final resetZoneText = tester.widget<EditableText>(
         find.descendant(
           of: resetRosterZone,
@@ -1652,39 +4023,34 @@ Synthetic Acting Lead
       );
       expect(resetZoneText.controller.text, 'America/Halifax');
       await tester.enterText(resetRosterZone, 'America/Barbados');
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(
-        find.byKey(const ValueKey('roster-staff-row-0')),
+        find.byKey(const ValueKey('roster-staff-search')),
       );
-      expect(find.text('Select your name in the roster'), findsOneWidget);
+      expect(find.text('Search names'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('roster-coworker-scope')),
         findsOneWidget,
       );
-      await tester.tap(find.byKey(const ValueKey('roster-staff-row-0')));
-      await tester.pumpAndSettle();
-      final staffSearch = find.byKey(const ValueKey('roster-staff-row-search'));
-      expect(staffSearch, findsOneWidget);
-      await tester.enterText(staffSearch, 'Synthetic employee');
-      await tester.pumpAndSettle();
-      final staffOption = find.byKey(const ValueKey('roster-staff-option-0'));
-      expect(staffOption, findsOneWidget);
-      await tester.tap(staffOption);
-      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic employee');
       await showBuildRosterReview(tester);
-      await tester.tap(find.text('Build shift review'));
-      await tester.pumpAndSettle();
+      await openImportSection(tester, 'smart-import-group-codes');
       await tester.drag(find.byType(ListView).first, const Offset(0, -500));
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Shift code definitions · 1'),
+        find.text('Shift codes'),
         findsOneWidget,
         reason: tester
             .widgetList<Text>(find.byType(Text))
             .map((widget) => widget.data)
             .join(' | '),
       );
-      expect(find.textContaining('ZX1020'), findsOneWidget);
+      expect(
+        find.textContaining('Work references: ZX1020, YK204, QW3601'),
+        findsOneWidget,
+      );
       expect(find.textContaining('Q7'), findsWidgets);
       expect(find.byTooltip('Review or correct Q7'), findsOneWidget);
       await tester.tap(find.byTooltip('Review or correct Q7'));
@@ -1704,9 +4070,8 @@ Synthetic Acting Lead
       await tester.tap(find.text('Use in import'));
       await tester.pumpAndSettle();
       expect(await WorkCodeLegendRepository(database).getItems(), isEmpty);
-      final applyReviewedChanges = find.byWidgetPredicate(
-        (widget) =>
-            widget is Text && (widget.data?.startsWith('Apply ') ?? false),
+      final applyReviewedChanges = find.byKey(
+        const ValueKey('smart-import-save-changes'),
       );
       await tester.ensureVisible(applyReviewedChanges);
       await tester.tap(applyReviewedChanges);
@@ -1721,7 +4086,7 @@ Synthetic Acting Lead
       expect(saved.where((item) => item.code == 'Q7'), hasLength(2));
       expect(
         saved.firstWhere((item) => item.code == 'Q7').title,
-        'Corrected duties',
+        'Q7 - Corrected duties',
       );
       expect(saved.firstWhere((item) => item.code == 'Q7').intervals, [
         EventInterval.sameDay(startMinute: 390, endMinute: 570),
@@ -1730,6 +4095,216 @@ Synthetic Acting Lead
       expect(
         saved.firstWhere((item) => item.code == 'Q7').timeZoneId,
         'America/Barbados',
+      );
+    },
+  );
+
+  testWidgets(
+    'new roster definition replaces the saved code for reviewed cells',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      await PreferencesRepository(database).setPlannerPersonalization(
+        PlannerPersonalizationPreferences(
+          work: WorkProfilePreferences(workplace: 'Synthetic employer'),
+        ),
+      );
+      final today = DateTime.now();
+      final dates = [
+        for (var offset = 0; offset < 3; offset++)
+          DateTime(today.year, today.month, today.day + offset),
+      ];
+      String iso(DateTime date) => date.toIso8601String().substring(0, 10);
+      final datePositions = [.07, .24, .41];
+      final tokens = [
+        for (var index = 0; index < dates.length; index++)
+          {
+            'text': iso(dates[index]),
+            'left': datePositions[index],
+            'top': .10,
+            'right': datePositions[index] + .14,
+            'bottom': .12,
+            'page': 0,
+          },
+        {
+          'text': 'Synthetic employee',
+          'left': .01,
+          'top': .20,
+          'right': .05,
+          'bottom': .22,
+          'page': 0,
+          'confidence': .99,
+        },
+        for (final entry in [('OFF', .29), ('Q7', .46)])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': .20,
+            'right': entry.$2 + .04,
+            'bottom': .22,
+            'page': 0,
+          },
+        {
+          'text': 'SHIFT',
+          'left': .64,
+          'top': .30,
+          'right': .68,
+          'bottom': .31,
+          'page': 0,
+        },
+        {
+          'text': 'LEGEND',
+          'left': .685,
+          'top': .30,
+          'right': .73,
+          'bottom': .31,
+          'page': 0,
+        },
+        {
+          'text': 'Q7',
+          'left': .642,
+          'top': .34,
+          'right': .662,
+          'bottom': .35,
+          'page': 0,
+        },
+        {
+          'text': '0630-0930/1200-1600',
+          'left': .67,
+          'top': .34,
+          'right': .78,
+          'bottom': .35,
+          'page': 0,
+        },
+      ];
+      final firstDate = CivilDate.fromDateTime(dates.first);
+      final lastDate = CivilDate.fromDateTime(dates.last);
+      await WorkCodeLegendRepository(database).save(
+        WorkCodeLegend(
+          id: 'saved-q7-definition',
+          code: 'Q7',
+          employer: 'Synthetic employer',
+          timeWindows: const [
+            WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+          ],
+          effectiveStartDate: firstDate,
+          effectiveEndDate: lastDate,
+        ),
+      );
+      await WorkCodeLegendRepository(database).save(
+        WorkCodeLegend(
+          id: 'other-employer-q7-definition',
+          code: 'Q7',
+          employer: 'Different employer',
+          assignmentDetails: 'Other employer assignment',
+          timeWindows: const [
+            WorkCodeTimeWindow(startMinute: 540, endMinute: 1020),
+          ],
+          effectiveStartDate: firstDate,
+          effectiveEndDate: lastDate,
+        ),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-code-conflict.pdf',
+              'text': 'Synthetic roster with a shift-code conflict',
+              'tokens': jsonEncode(tokens),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Halifax',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      final rosterZone = find.byKey(const ValueKey('roster-time-zone'));
+      await tester.scrollUntilVisible(
+        rosterZone,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(rosterZone, 'America/Barbados');
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic employee');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-codes');
+      await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+      await tester.pumpAndSettle();
+      await openImportSection(tester, 'smart-import-group-issues');
+
+      // The first physical cell is unreadable. Once its code is confirmed, the
+      // detected definition from this newer roster takes precedence.
+      final cellCorrection = find.byKey(
+        const ValueKey('correct-roster-cell-0'),
+      );
+      await ensureImportListVisible(tester, cellCorrection);
+      await tester.tap(cellCorrection);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('roster-cell-correction-code')),
+        'Q7',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('confirm-roster-cell-correction')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Other employer assignment'), findsNothing);
+      expect(find.textContaining('Corrected to Q7'), findsOneWidget);
+      expect(find.byTooltip('Review conflict for Q7'), findsNothing);
+
+      final saved = await WorkCodeLegendRepository(database).getItems();
+      expect(saved, hasLength(2));
+      final original = saved.singleWhere(
+        (entry) => entry.id == 'saved-q7-definition',
+      );
+      expect(original.timeWindows, const [
+        WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+      ]);
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await ensureImportListVisible(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final imported = await ScheduleRepository(database).getItems();
+      expect(imported, hasLength(3));
+      expect(imported.where((item) => item.code == 'Q7'), hasLength(2));
+      expect(
+        imported
+            .where((item) => item.code == 'Q7')
+            .expand((item) => item.intervals.map((block) => block.startMinute)),
+        containsAll([390, 720]),
+      );
+      final after = await WorkCodeLegendRepository(database).getItems();
+      expect(
+        after.where((entry) => entry.employer == 'Synthetic employer'),
+        hasLength(1),
+      );
+      expect(
+        after
+            .singleWhere((entry) => entry.employer == 'Synthetic employer')
+            .timeWindows,
+        const [
+          WorkCodeTimeWindow(startMinute: 390, endMinute: 570),
+          WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+        ],
       );
     },
   );
@@ -1763,6 +4338,7 @@ Synthetic Acting Lead
           'right': .12,
           'bottom': .22,
           'page': 0,
+          'confidence': .95,
         },
         {
           'text': 'A1',
@@ -1779,6 +4355,7 @@ Synthetic Acting Lead
           'right': .14,
           'bottom': .30,
           'page': 0,
+          'confidence': .95,
         },
         {
           'text': 'A1',
@@ -1901,8 +4478,7 @@ Synthetic Acting Lead
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
 
       await tester.tap(find.text('Choose a file'));
       await tester.pumpAndSettle();
@@ -1919,17 +4495,19 @@ Synthetic Acting Lead
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Choose first date'), findsNothing);
+      final dateReview = find.byKey(const ValueKey('open-roster-date-review'));
+      await tester.ensureVisible(dateReview);
+      await tester.tap(dateReview);
+      await tester.pumpAndSettle();
       expect(
-        find.text(
-          'Detected dates · tap any date to correct it, then confirm the full sequence',
-        ),
+        find.byKey(const ValueKey('roster-date-coverage')),
         findsOneWidget,
       );
       expect(
         find.textContaining(
           MaterialLocalizations.of(
-            tester.element(find.text('Build shift review')),
-          ).formatMediumDate(today),
+            tester.element(find.byKey(const ValueKey('roster-first-date'))),
+          ).formatShortDate(today),
         ),
         findsWidgets,
       );
@@ -1940,23 +4518,27 @@ Synthetic Acting Lead
       await tester.pumpAndSettle();
       await selectRosterStaffRow(tester, 'Person One');
       await tester.ensureVisible(
-        find.byKey(const ValueKey('roster-staff-row-0')),
+        find.byKey(const ValueKey('roster-staff-search')),
       );
-      final staffRowButton = tester.widget<OutlinedButton>(
-        find.byKey(const ValueKey('roster-staff-row-0')),
+      expect(
+        find.byKey(const ValueKey('roster-staff-option-0')),
+        findsOneWidget,
       );
-      expect(staffRowButton.onPressed, isNotNull);
-      expect(find.text('Person One'), findsOneWidget);
+      final staffRowGroup = tester.widget<RadioGroup<int>>(
+        find.byType(RadioGroup<int>),
+      );
+      expect(staffRowGroup.onChanged, isNotNull);
+      expect(find.text('Person One'), findsWidgets);
       final buildAction = tester.widget<FilledButton>(
         find.ancestor(
-          of: find.text('Build shift review'),
+          of: find.text('Continue'),
           matching: find.byType(FilledButton),
         ),
       );
       expect(buildAction.onPressed, isNotNull);
       await tester.tap(
         find.ancestor(
-          of: find.text('Build shift review'),
+          of: find.text('Continue'),
           matching: find.byType(FilledButton),
         ),
       );
@@ -1966,16 +4548,27 @@ Synthetic Acting Lead
         const Offset(0, 700),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Document recognized'));
+      await tester.ensureVisible(find.text('Step 4 of 4 · Review changes'));
       expect(find.text('Employee roster'), findsOneWidget);
-      expect(find.textContaining('My Work Schedule'), findsOneWidget);
-      expect(find.textContaining('Shift Legend · Coworkers'), findsOneWidget);
-      expect(
-        find.text('Add new entries and update matched coworkers'),
-        findsOneWidget,
-      );
+      expect(find.text('My schedule'), findsOneWidget);
+      await openImportSection(tester, 'smart-import-group-schedule');
+      await openImportSection(tester, 'smart-import-group-coworkers');
+      expect(find.text('Coworkers'), findsOneWidget);
+      await openImportSection(tester, 'smart-import-group-schedule');
+      await jumpToSmartImportListStart(tester);
       await tester.scrollUntilVisible(
-        find.text('1 coworker to add'),
+        find.text('Day off'),
+        240,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('smart-import-list')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(find.text('Day off'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('1 coworker in reviewed roster'),
         240,
         scrollable: find
             .descendant(
@@ -1986,35 +4579,22 @@ Synthetic Acting Lead
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('Shift code: A1'), findsOneWidget);
-      expect(find.text('Day off'), findsOneWidget);
-      expect(find.text('1 coworker to add'), findsOneWidget);
-      await tester.tap(
-        find.ancestor(
-          of: find.text('1 coworker to add'),
-          matching: find.byType(ExpansionTile),
-        ),
-      );
+      expect(find.text('1 coworker in reviewed roster'), findsOneWidget);
+      await tester.tap(importCoworkerDetails());
       await tester.pumpAndSettle();
       expect(find.text('Synthetic Coworker'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('Codes to review · 1'),
-        240,
-        scrollable: find
-            .descendant(
-              of: find.byKey(const ValueKey('smart-import-list')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      expect(find.text('Codes to review · 1'), findsOneWidget);
+      await openImportSection(tester, 'smart-import-group-issues');
+      expect(find.textContaining('Items that need attention'), findsOneWidget);
       expect(find.textContaining('UNMAPPED'), findsOneWidget);
       final saved = await ScheduleRepository(database).getItems();
       expect(saved, hasLength(1));
       expect(saved.single.id, existingShift.id);
       expect(saved.single.title, 'Owner entered ramp duty');
+      await excludeAllUnresolvedRosterCells(tester);
 
-      await tester.tap(find.byIcon(Icons.playlist_add_check_rounded));
+      await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(
         find.text(
           'Added 1, replaced 0, skipped 0. Updated coworkers for 1 saved shift entry.',
@@ -2036,6 +4616,175 @@ Synthetic Acting Lead
             CivilDate(today.year, today.month, today.day),
           );
       expect(occurrenceCoworkers?.coworkers, ['Synthetic Coworker']);
+    },
+  );
+
+  testWidgets(
+    'roster OCR links same-code coworkers to every saved split-shift block',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final today = DateTime.now();
+      final nextDay = DateTime(today.year, today.month, today.day + 1);
+      final followingDay = DateTime(today.year, today.month, today.day + 2);
+      final tokens = [
+        for (final entry in [
+          (today.day, .20),
+          (nextDay.day, .40),
+          (followingDay.day, .60),
+        ])
+          {
+            'text': '${entry.$1}',
+            'left': entry.$2 - .02,
+            'top': .10,
+            'right': entry.$2 + .02,
+            'bottom': .12,
+            'page': 0,
+          },
+        {
+          'text': 'Person One',
+          'left': .02,
+          'top': .20,
+          'right': .12,
+          'bottom': .22,
+          'page': 0,
+          'confidence': .95,
+        },
+        {
+          'text': 'A1',
+          'left': .18,
+          'top': .20,
+          'right': .22,
+          'bottom': .22,
+          'page': 0,
+        },
+        {
+          'text': 'Synthetic Coworker',
+          'left': .02,
+          'top': .28,
+          'right': .14,
+          'bottom': .30,
+          'page': 0,
+          'confidence': .95,
+        },
+        {
+          'text': 'A1',
+          'left': .18,
+          'top': .28,
+          'right': .22,
+          'bottom': .30,
+          'page': 0,
+        },
+      ];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-split-roster.pdf',
+              'text': 'Synthetic split-shift roster',
+              'tokens': jsonEncode(tokens),
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null);
+      });
+      await WorkCodeLegendRepository(database).save(
+        const WorkCodeLegend(
+          id: 'a1-split',
+          code: 'A1',
+          employer: 'Synthetic employer',
+          timeWindows: [
+            WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
+            WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+          ],
+        ),
+      );
+      final date = CivilDate(today.year, today.month, today.day);
+      final morning = ScheduleItem(
+        id: 'synthetic-a1-morning',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Saved A1 morning block',
+        startDate: date,
+        timeZoneId: 'America/Barbados',
+        code: 'A1',
+        employerName: 'Synthetic employer',
+        intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 540)],
+      );
+      final afternoon = ScheduleItem(
+        id: 'synthetic-a1-afternoon',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Saved A1 afternoon block',
+        startDate: date,
+        timeZoneId: 'America/Barbados',
+        code: 'A1',
+        employerName: 'Synthetic employer',
+        intervals: [EventInterval.sameDay(startMinute: 720, endMinute: 960)],
+      );
+      final repository = ScheduleRepository(database);
+      await repository.save(morning);
+      await repository.save(afternoon);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -700));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('roster-first-date')),
+      );
+      await tester.drag(find.byType(ListView).first, const Offset(0, 120));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('roster-first-date')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('confirm-roster-dates')),
+      );
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Person One');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-coworkers');
+      expect(find.text('1 coworker to add'), findsNWidgets(2));
+      await openImportSection(tester, 'smart-import-group-issues');
+      expect(find.textContaining('Items that need attention'), findsWidgets);
+      expect(await repository.getItems(), hasLength(2));
+      await excludeAllUnresolvedRosterCells(tester);
+
+      await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+      await tester.pumpAndSettle();
+
+      final applied = await repository.getItems();
+      expect(applied, hasLength(2));
+      expect(applied.map((item) => item.id).toSet(), {
+        morning.id,
+        afternoon.id,
+      });
+      expect(applied.map((item) => item.title).toSet(), {
+        morning.title,
+        afternoon.title,
+      });
+      expect(applied.map((item) => item.coworkers.single).toSet(), {
+        'Synthetic Coworker',
+      });
     },
   );
 
@@ -2066,6 +4815,7 @@ Synthetic Acting Lead
         'right': .12,
         'bottom': .22,
         'page': 0,
+        'confidence': .99,
       },
       {
         'text': 'A1',
@@ -2137,8 +4887,7 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
 
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
@@ -2158,25 +4907,35 @@ Synthetic Acting Lead
     await tester.pumpAndSettle();
     await selectRosterStaffRow(tester, 'Person One');
     await showBuildRosterReview(tester);
-    await tester.tap(find.text('Build shift review'));
-    await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView), const Offset(0, -700));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.text(
-        'Ambiguous match: multiple saved events match this import. Review before adding.',
-      ),
-      findsOneWidget,
+    final scheduleGroup = find.byKey(
+      const ValueKey('smart-import-group-schedule'),
     );
+    await openImportSection(tester, 'smart-import-group-schedule');
     final row = tester.widget<CheckboxListTile>(
-      find.byType(CheckboxListTile).first,
+      find
+          .descendant(
+            of: scheduleGroup,
+            matching: find.byType(CheckboxListTile),
+          )
+          .first,
     );
     expect(row.value, isFalse);
     expect(row.onChanged, isNull);
     row.onChanged?.call(true);
     await tester.pumpAndSettle();
-    expect(find.text('Add 0 selected'), findsOneWidget);
+    await openImportSection(tester, 'smart-import-group-issues');
+    expect(
+      find.text('Ambiguous saved matches need a decision.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Ambiguous saved matches need a decision.'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('smart-import-save-changes')),
+      findsNothing,
+    );
     expect(await ScheduleRepository(database).getItems(), hasLength(6));
   });
 
@@ -2217,18 +4976,16 @@ Synthetic Acting Lead
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Add 1 selected'));
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2238,7 +4995,10 @@ Synthetic Acting Lead
       find.textContaining('Already saved with no schedule changes'),
       findsOneWidget,
     );
-    expect(find.text('Add 0 selected'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('smart-import-save-changes')),
+      findsNothing,
+    );
     expect(await ScheduleRepository(database).getItems(), hasLength(1));
   });
 
@@ -2290,8 +5050,7 @@ Synthetic Acting Lead
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2301,7 +5060,10 @@ Synthetic Acting Lead
       find.textContaining('Already saved with no schedule changes'),
       findsOneWidget,
     );
-    expect(find.text('Add 0 selected'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('smart-import-save-changes')),
+      findsNothing,
+    );
     expect(await ScheduleRepository(database).getItems(), hasLength(1));
   });
 
@@ -2350,8 +5112,7 @@ END:VCALENDAR''';
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2368,8 +5129,8 @@ END:VCALENDAR''';
     await tester.tap(find.text('Save review'));
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('Add 1 selected'));
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     final saved = (await ScheduleRepository(database).getItems()).single;
     expect(saved.recurrence?.weekdays, {DateTime.monday, DateTime.wednesday});
@@ -2412,8 +5173,7 @@ END:VCALENDAR''';
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2424,7 +5184,7 @@ END:VCALENDAR''';
     expect(await ScheduleRepository(database).getItems(), isEmpty);
     await tester.drag(find.byType(ListView), const Offset(0, -900));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final items = await ScheduleRepository(database).getItems();
@@ -2437,8 +5197,7 @@ END:VCALENDAR''';
     expect(items.single.importProvenance!.format, 'Shift & Study CSV v1');
     expect(items.single.importProvenance!.sourceName, 'classes.csv');
 
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -900));
@@ -2447,7 +5206,7 @@ END:VCALENDAR''';
       find.textContaining('Already saved with no schedule changes'),
       findsOneWidget,
     );
-    expect(find.text('Proposed events · 0 selected'), findsOneWidget);
+    expect(find.textContaining('none selected'), findsOneWidget);
     expect(
       (await ScheduleRepository(database).getItems()).single.title,
       'Chemistry lecture',
@@ -2455,10 +5214,107 @@ END:VCALENDAR''';
   });
 
   testWidgets(
+    'new imported timed shifts get a 30-minute reminder and permission failure does not undo the import',
+    (tester) async {
+      var csv = '''date,title,category,start,end,time_zone
+2026-12-20,Sample imported shift,shift,09:00,17:00,America/Barbados
+''';
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final reminders = _ImportReminderService(permissionGranted: false);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-shifts.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+            localReminderServiceProvider.overrideWithValue(reminders),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SettingsPage(mode: ScheduleMode.workAndSchool),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> importAndSave() async {
+        await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+        await tester.tap(find.text('Choose a file'));
+        await tester.pumpAndSettle();
+        final save = find.byKey(const ValueKey('smart-import-save-changes'));
+        await tester.ensureVisible(save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+      }
+
+      await importAndSave();
+      var saved = await ScheduleRepository(database).getItems();
+      expect(saved, hasLength(1));
+      expect(saved.single.title, 'Sample imported shift');
+      expect(saved.single.reminderMinutesBefore, 30);
+      expect(reminders.permissionRequests, 1);
+      expect(
+        find.textContaining('Enable notifications'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((widget) => widget.data)
+            .join(' | '),
+      );
+
+      reminders.permissionGranted = true;
+      csv = '''date,title,category,start,end,time_zone
+2026-12-21,Second imported shift,shift,09:00,17:00,America/Barbados
+''';
+      await importAndSave();
+
+      saved = await ScheduleRepository(database).getItems();
+      expect(saved, hasLength(2));
+      expect(
+        saved
+            .singleWhere((item) => item.title == 'Second imported shift')
+            .reminderMinutesBefore,
+        30,
+      );
+      expect(reminders.permissionRequests, 2);
+      expect(
+        reminders.reconciledItems.any(
+          (items) => items.any(
+            (item) =>
+                item.title == 'Second imported shift' &&
+                item.reminderMinutesBefore == 30,
+          ),
+        ),
+        isTrue,
+      );
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    },
+  );
+
+  testWidgets(
     'roster day off with a new source ID is matched to the saved day',
     (tester) async {
       var csv = '''source_id,date,title,category,code,employer,notes
-roster-first,2026-11-17,CAH - Day off,day_off,X,,New roster
+roster-first,2026-11-17,Example Employer - Day off,day_off,X,,New roster
 ''';
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       addTearDown(database.close);
@@ -2491,8 +5347,7 @@ roster-first,2026-11-17,CAH - Day off,day_off,X,,New roster
       await tester.pumpAndSettle();
 
       Future<void> openAndReviewRoster() async {
-        await tester.tap(find.text('Smart Import'));
-        await tester.pumpAndSettle();
+        await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
         await tester.tap(find.text('Choose a file'));
         await tester.pumpAndSettle();
         await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2500,18 +5355,18 @@ roster-first,2026-11-17,CAH - Day off,day_off,X,,New roster
       }
 
       await openAndReviewRoster();
-      await tester.ensureVisible(find.text('Add 1 selected'));
-      await tester.tap(find.text('Add 1 selected'));
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
       final original = (await ScheduleRepository(database).getItems()).single;
       expect(original.employerName, isNull);
 
       csv = '''source_id,date,title,category,code,employer,notes
-roster-revised,2026-11-17,CAH - Day off,day_off,X,CAH,New roster
+roster-revised,2026-11-17,Example Employer - Day off,day_off,X,Example Employer,New roster
 ''';
       await openAndReviewRoster();
 
-      expect(find.text('Proposed events · 0 selected'), findsOneWidget);
+      expect(find.textContaining('none selected'), findsOneWidget);
       expect(
         find.textContaining('Changed since saved: employer'),
         findsOneWidget,
@@ -2530,8 +5385,8 @@ roster-revised,2026-11-17,CAH - Day off,day_off,X,CAH,New roster
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView), const Offset(0, 1000));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Add 1 selected'));
-      await tester.tap(find.text('Add 1 selected'));
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Replace matching'));
       await tester.pumpAndSettle();
@@ -2539,7 +5394,7 @@ roster-revised,2026-11-17,CAH - Day off,day_off,X,CAH,New roster
       final replaced = await ScheduleRepository(database).getItems();
       expect(replaced, hasLength(1));
       expect(replaced.single.id, original.id);
-      expect(replaced.single.employerName, 'CAH');
+      expect(replaced.single.employerName, 'Example Employer');
     },
   );
 
@@ -2586,8 +5441,7 @@ roster-revised,2026-11-17,CAH - Day off,day_off,X,CAH,New roster
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2643,7 +5497,7 @@ roster-revised,2026-11-17,CAH - Day off,day_off,X,CAH,New roster
 
     await tester.drag(find.byType(ListView), const Offset(0, -700));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final saved = (await ScheduleRepository(database).getItems()).single;
@@ -2668,10 +5522,11 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
 ''';
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       addTearDown(database.close);
-      final original = (await const CsvScheduleImportParser().parse(
+      final parsedOriginal = (await const CsvScheduleImportParser().parse(
         oldCsv,
         sourceName: 'roster.csv',
       )).proposals.single.item;
+      final original = parsedOriginal.copyWith(reminderMinutesBefore: 15);
       await ScheduleRepository(database).save(original);
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -2701,8 +5556,7 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView), const Offset(0, -1000));
@@ -2720,7 +5574,7 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
 
       await tester.tap(find.byType(CheckboxListTile).last);
       await tester.pumpAndSettle();
-      expect(find.text('Proposed events · 1 selected'), findsOneWidget);
+      expect(find.text('1 update'), findsOneWidget);
       await tester.ensureVisible(find.byType(SwitchListTile));
       await tester.pumpAndSettle();
       await tester.tap(
@@ -2730,10 +5584,10 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Proposed events · 1 selected'), findsOneWidget);
+      expect(find.text('1 update'), findsOneWidget);
       await tester.drag(find.byType(ListView), const Offset(0, -700));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Add 1 selected'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
       expect(find.text('Replace saved events?'), findsOneWidget);
       expect(
@@ -2749,8 +5603,88 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
       expect(replaced.single.title, 'Sample work shift revised');
       expect(replaced.single.startDate, CivilDate(2026, 11, 11));
       expect(replaced.single.intervals.single.startMinute, 10 * 60);
+      expect(replaced.single.reminderMinutesBefore, 15);
     },
   );
+
+  testWidgets('failed replacement keeps completed work and import review', (
+    tester,
+  ) async {
+    const originalCsv = '''source_id,date,title,category,start,end,time_zone
+WORK-SAVED,2026-11-10,Saved shift,shift,09:00,17:00,America/Barbados
+''';
+    const changedCsv = '''source_id,date,title,category,start,end,time_zone
+WORK-SAVED,2026-11-10,Changed roster shift,shift,10:00,18:00,America/Barbados
+''';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final saved = (await const CsvScheduleImportParser().parse(
+      originalCsv,
+      sourceName: 'roster.csv',
+    )).proposals.single.item.copyWith(
+      isCompleted: true,
+      actualIntervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+      ],
+    );
+    await ScheduleRepository(database).save(saved);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'roster.csv',
+            'bytes': Uint8List.fromList(utf8.encode(changedCsv)),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -1000));
+    await tester.pumpAndSettle();
+    expect(find.text('Changed roster shift'), findsOneWidget);
+    expect(find.text('No changes selected'), findsOneWidget);
+    expect(find.text('No new changes found'), findsNothing);
+    await tester.tap(find.byType(CheckboxListTile).last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Replace matching'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('completed or tracked work'), findsOneWidget);
+    expect(find.text('Changed roster shift'), findsOneWidget);
+    final after = (await ScheduleRepository(database).getItems()).single;
+    expect(after.id, saved.id);
+    expect(after.title, 'Saved shift');
+    expect(after.isCompleted, isTrue);
+    expect(after.actualIntervals, saved.actualIntervals);
+  });
 
   testWidgets('CSV split intervals stay together during review and save', (
     tester,
@@ -2788,8 +5722,7 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -2802,7 +5735,7 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
     expect(await ScheduleRepository(database).getItems(), isEmpty);
     await tester.drag(find.byType(ListView), const Offset(0, -700));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
     final imported = await ScheduleRepository(database).getItems();
@@ -2849,8 +5782,7 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).first, const Offset(0, -500));
@@ -2883,14 +5815,22 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
     await choose('supervisor_phone', 'Supervisor phone');
     await choose('contact_name', 'Contact');
     await choose('contact_phone', 'Contact phone');
-    await tester.ensureVisible(find.text('Match columns and preview'));
-    await tester.tap(find.text('Match columns and preview'));
+    final mapContinue = find.byKey(
+      const ValueKey('smart-import-map-columns-continue'),
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('smart-import-column-mapping-list')),
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(mapContinue);
+    await tester.tap(mapContinue);
     await tester.pumpAndSettle();
 
     expect(find.text('Synthetic ramp shift'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
-    await tester.ensureVisible(find.text('Add 1 selected'));
-    await tester.tap(find.text('Add 1 selected'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     final saved = (await ScheduleRepository(database).getItems()).single;
     expect(saved.code, 'AC');
@@ -2900,6 +5840,759 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
     expect(saved.contactPhone, '+12465550101');
     expect(saved.importProvenance!.sourceName, 'synthetic-roster.csv');
   });
+
+  testWidgets('employee roster asks for one staff row before reviewing', (
+    tester,
+  ) async {
+    const csv = '''date,title,category,start,end,time_zone,employee
+2026-11-24,Owner shift,shift,09:00,17:00,America/Barbados,Synthetic Owner
+2026-11-24,Other staff shift,shift,10:00,18:00,America/Barbados,Synthetic Coworker
+2026-11-25,Owner exam,examination,13:00,15:00,America/Barbados,Synthetic Owner
+''';
+    final parsed = await const CsvScheduleImportParser().parse(
+      csv,
+      sourceName: 'synthetic-employee-roster.csv',
+      selectedEmployeeName: 'Synthetic Owner',
+    );
+    expect(parsed.proposals.map((proposal) => proposal.item.title), [
+      'Owner shift',
+      'Owner exam',
+    ]);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-employee-roster.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Match columns and preview'));
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose your name'), findsOneWidget);
+    expect(
+      find.textContaining('Choose the employee whose shifts belong'),
+      findsOneWidget,
+    );
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(find.text('Match your roster columns'), findsOneWidget);
+    expect(
+      tester
+          .widget<DropdownButtonFormField<String>>(
+            find.byKey(const ValueKey('column-map-date')),
+          )
+          .initialValue,
+      'date',
+    );
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    final resumeMapping = find.byKey(
+      const ValueKey('smart-import-resume-column-mapping'),
+    );
+    expect(resumeMapping, findsOneWidget);
+    await tester.tap(resumeMapping);
+    await tester.pumpAndSettle();
+    expect(find.text('synthetic-employee-roster.csv'), findsOneWidget);
+    expect(
+      tester
+          .widget<DropdownButtonFormField<String>>(
+            find.byKey(const ValueKey('column-map-date')),
+          )
+          .initialValue,
+      'date',
+    );
+    final mapContinue = find.byKey(
+      const ValueKey('smart-import-map-columns-continue'),
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('smart-import-column-mapping-list')),
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(mapContinue);
+    await tester.tap(mapContinue);
+    await tester.pumpAndSettle();
+    expect(find.text('Choose your name'), findsOneWidget);
+
+    final employeeOption = find.byKey(
+      const ValueKey('smart-import-employee-Synthetic Owner'),
+    );
+    await tester.scrollUntilVisible(
+      employeeOption,
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-employee-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('smart-import-employee-list')),
+      const Offset(0, -180),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(employeeOption);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.pumpAndSettle();
+
+    await openImportSection(tester, 'smart-import-group-schedule');
+    final studyGroup = find.byKey(
+      const ValueKey('smart-import-group-study-calendar'),
+    );
+    await tester.scrollUntilVisible(
+      studyGroup,
+      220,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await openImportSection(tester, 'smart-import-group-study-calendar');
+
+    expect(
+      find.text('Owner shift'),
+      findsOneWidget,
+      reason: tester
+          .widgetList<Text>(find.byType(Text))
+          .map((e) => e.data)
+          .join(' | '),
+    );
+    expect(find.text('Owner exam'), findsOneWidget);
+    expect(find.text('Other staff shift'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    final saved = await ScheduleRepository(database).getItems();
+    expect(saved.map((item) => item.title), ['Owner shift', 'Owner exam']);
+  });
+
+  testWidgets('roster row name can be corrected before coworker matching', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    const csv = '''Employee,2026-12-01,2026-12-02,2026-12-03
+Synthetic Agent,A1,A1,OFF
+Synthetik Coworker,A1,A1,A1
+''';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-corrected-name-roster.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await WorkCodeLegendRepository(database).save(
+      const WorkCodeLegend(
+        id: 'synthetic-a1-correction',
+        employer: 'Synthetic employer',
+        code: 'A1',
+        assignmentDetails: 'Synthetic work shift',
+        timeWindows: [WorkCodeTimeWindow(startMinute: 360, endMinute: 540)],
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic Agent');
+    final staffSearch = find.byKey(const ValueKey('roster-staff-search'));
+    await tester.enterText(staffSearch, '');
+    await tester.pumpAndSettle();
+
+    final correctName = find.byKey(
+      const ValueKey('correct-roster-staff-name-1'),
+    );
+    expect(correctName, findsOneWidget);
+    await tester.ensureVisible(correctName);
+    await tester.tap(correctName);
+    await tester.pumpAndSettle();
+    final nameField = find.byKey(
+      const ValueKey('roster-staff-name-correction'),
+    );
+    expect(nameField, findsOneWidget);
+    await tester.enterText(nameField, 'Synthetic Coworker');
+    await tester.tap(
+      find.byKey(const ValueKey('save-roster-staff-name-correction')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Synthetic Coworker'), findsOneWidget);
+    await showBuildRosterReview(tester);
+    await openImportSection(tester, 'smart-import-group-schedule');
+    expect(find.text('Coworkers: Synthetic Coworker'), findsNWidgets(2));
+    expect(find.textContaining('Synthetik Coworker'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('employee picker disambiguates duplicate names by staff ID', (
+    tester,
+  ) async {
+    const csv = '''date,title,category,start,end,time_zone,employee,employee_id
+2026-11-24,Selected employee shift,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-1
+2026-11-24,Same-name coworker shift,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-2
+2026-11-25,Selected employee next shift,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-1
+''';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-duplicate-staff-names.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Match columns and preview'));
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alex Lee · STAFF-1'), findsOneWidget);
+    expect(find.text('Alex Lee · STAFF-2'), findsOneWidget);
+    expect(find.text('Source rows 2, 4'), findsOneWidget);
+    final employeeOption = find.byKey(
+      const ValueKey('smart-import-employee-Alex Lee-STAFF-1'),
+    );
+    await tester.scrollUntilVisible(
+      employeeOption,
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-employee-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    // The fixed Continue button sits beneath the scrollable employee list.
+    // Keep the selected row above that footer so the tap reaches the radio
+    // tile rather than the button when the picker is at a short viewport.
+    await tester.drag(
+      find.byKey(const ValueKey('smart-import-employee-list')),
+      const Offset(0, -160),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(employeeOption);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.pumpAndSettle();
+
+    await openImportSection(tester, 'smart-import-group-schedule');
+    expect(find.text('Selected employee shift'), findsOneWidget);
+    expect(find.text('Selected employee next shift'), findsOneWidget);
+    expect(find.text('Same-name coworker shift'), findsNothing);
+  });
+
+  testWidgets('new employee-row shift saves dated coworker history', (
+    tester,
+  ) async {
+    const csv = '''date,title,category,start,end,time_zone,code,employee
+2026-11-24,Synthetic owner shift,shift,09:00,17:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Synthetic coworker shift,shift,09:00,17:00,America/Barbados,A1,Synthetic Coworker
+2026-11-25,Synthetic other-day shift,shift,09:00,17:00,America/Barbados,A1,Synthetic Other
+''';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          fileChannel,
+          (call) async => {
+            'name': 'synthetic-employee-row.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          },
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Match columns and preview'));
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+    final owner = find.byKey(
+      const ValueKey('smart-import-employee-Synthetic Owner'),
+    );
+    await tester.scrollUntilVisible(
+      owner,
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-employee-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final ownerRect = tester.getRect(owner);
+    await tester.tapAt(Offset(ownerRect.center.dx, ownerRect.top + 10));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    final saved = await ScheduleRepository(database).getItems();
+    expect(saved, hasLength(1));
+    expect(saved.single.coworkers, ['Synthetic Coworker']);
+    final linked = await WorkOccurrenceCoworkerRepository(database)
+        .getForOccurrence(saved.single.id, saved.single.startDate);
+    expect(linked?.coworkers, ['Synthetic Coworker']);
+
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Match columns and preview'));
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-employee-Synthetic Owner')),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    ScaffoldMessenger.of(
+      tester.element(
+        find.byKey(const ValueKey('smart-import-continue-employee')),
+      ),
+    ).removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Step 4 of 4'), findsOneWidget);
+    expect(find.textContaining('none selected'), findsOneWidget);
+    expect(find.text('No new changes found'), findsOneWidget);
+    expect(find.text('Draft · Not saved'), findsNothing);
+    expect(find.textContaining('Changed since saved: coworkers'), findsNothing);
+    expect((await ScheduleRepository(database).getItems()), hasLength(1));
+  });
+
+  testWidgets('employee-row coworkers update the selected saved shift only', (
+    tester,
+  ) async {
+    const csv = '''date,title,category,start,end,time_zone,code,employee
+2026-11-24,Imported owner shift,shift,09:00,17:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Coworker same code,shift,09:00,17:00,America/Barbados,A1,Synthetic Coworker
+2026-11-24,Staff other code,shift,12:00,20:00,America/Barbados,PM,Synthetic Other Code
+2026-11-25,Staff other date,shift,09:00,17:00,America/Barbados,A1,Synthetic Other Date
+''';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final savedShift = ScheduleItem(
+      id: 'synthetic-saved-owner-a1',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Saved owner shift',
+      startDate: const CivilDate(2026, 11, 24),
+      timeZoneId: 'America/Barbados',
+      code: 'A1',
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+      ],
+    );
+    await ScheduleRepository(database).save(savedShift);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-employee-row-roster.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Match columns and preview'));
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+    final employeeOption = find.byKey(
+      const ValueKey('smart-import-employee-Synthetic Owner'),
+    );
+    await tester.scrollUntilVisible(
+      employeeOption,
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-employee-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final employeeRect = tester.getRect(employeeOption);
+    await tester.tapAt(Offset(employeeRect.center.dx, employeeRect.top + 10));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Coworkers'), findsOneWidget);
+    expect(find.text('1 coworker in reviewed roster'), findsOneWidget);
+    expect(find.text('Saved owner shift'), findsOneWidget);
+    expect(find.text('Coworker same code'), findsNothing);
+    expect(find.text('Staff other code'), findsNothing);
+    expect(find.text('Staff other date'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), hasLength(1));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+
+    final saved = await ScheduleRepository(database).getItems();
+    expect(saved, hasLength(1));
+    expect(saved.single.id, savedShift.id);
+    expect(saved.single.title, 'Saved owner shift');
+    expect(saved.single.intervals, savedShift.intervals);
+    expect(saved.single.coworkers, ['Synthetic Coworker']);
+  });
+
+  testWidgets('repeated same-code shifts attach coworkers by exact time', (
+    tester,
+  ) async {
+    const csv = '''date,title,category,start,end,time_zone,code,employee
+2026-11-24,Owner morning,shift,06:00,09:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Owner afternoon,shift,12:00,16:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Coworker afternoon,shift,12:00,16:00,America/Barbados,A1,Synthetic Coworker
+''';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    await repository.save(
+      ScheduleItem(
+        id: 'synthetic-morning-a1',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Saved morning',
+        startDate: const CivilDate(2026, 11, 24),
+        timeZoneId: 'America/Barbados',
+        code: 'A1',
+        intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 540)],
+      ),
+    );
+    await repository.save(
+      ScheduleItem(
+        id: 'synthetic-afternoon-a1',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Saved afternoon',
+        startDate: const CivilDate(2026, 11, 24),
+        timeZoneId: 'America/Barbados',
+        code: 'A1',
+        intervals: [EventInterval.sameDay(startMinute: 720, endMinute: 960)],
+      ),
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          fileChannel,
+          (call) async => {
+            'name': 'synthetic-repeated-shifts.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          },
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Match columns and preview'));
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+    final employeeOption = find.byKey(
+      const ValueKey('smart-import-employee-Synthetic Owner'),
+    );
+    await tester.scrollUntilVisible(
+      employeeOption,
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-employee-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(employeeOption);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('smart-import-continue-employee')),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+
+    final saved = await ScheduleRepository(database).getItems();
+    expect(saved, hasLength(2));
+    expect(
+      saved.singleWhere((item) => item.id == 'synthetic-morning-a1').coworkers,
+      isEmpty,
+    );
+    expect(
+      saved
+          .singleWhere((item) => item.id == 'synthetic-afternoon-a1')
+          .coworkers,
+      ['Synthetic Coworker'],
+    );
+  });
+
+  testWidgets(
+    'ambiguous repeated-code coworker time is warned and not linked',
+    (tester) async {
+      const csv = '''date,title,category,start,end,time_zone,code,employee
+2026-11-24,Owner morning,shift,06:00,09:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Owner afternoon,shift,12:00,16:00,America/Barbados,A1,Synthetic Owner
+2026-11-24,Coworker unknown time,shift,,,America/Barbados,A1,Synthetic Coworker
+''';
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final repository = ScheduleRepository(database);
+      for (final entry in [
+        ('synthetic-ambiguous-morning', 'Saved morning', 360, 540),
+        ('synthetic-ambiguous-afternoon', 'Saved afternoon', 720, 960),
+      ]) {
+        await repository.save(
+          ScheduleItem(
+            id: entry.$1,
+            kind: ScheduleKind.work,
+            workCategory: WorkCategory.shift,
+            title: entry.$2,
+            startDate: const CivilDate(2026, 11, 24),
+            timeZoneId: 'America/Barbados',
+            code: 'A1',
+            intervals: [
+              EventInterval.sameDay(startMinute: entry.$3, endMinute: entry.$4),
+            ],
+          ),
+        );
+      }
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            fileChannel,
+            (call) async => {
+              'name': 'synthetic-ambiguous-repeated-shifts.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            },
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Match columns and preview'));
+      await tester.tap(find.text('Match columns and preview'));
+      await tester.pumpAndSettle();
+      final employeeOption = find.byKey(
+        const ValueKey('smart-import-employee-Synthetic Owner'),
+      );
+      await tester.scrollUntilVisible(
+        employeeOption,
+        120,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('smart-import-employee-list')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(employeeOption);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('smart-import-continue-employee')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('smart-import-continue-employee')),
+      );
+      await tester.pumpAndSettle();
+
+      await openImportSection(tester, 'smart-import-group-issues');
+      expect(
+        find.textContaining('could not be matched to one shift time'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('smart-import-save-changes')),
+        findsNothing,
+      );
+      final saved = await ScheduleRepository(database).getItems();
+      expect(saved, hasLength(2));
+      expect(saved.every((item) => item.coworkers.isEmpty), isTrue);
+    },
+  );
 
   testWidgets('a roster code is not used as the imported shift title', (
     tester,
@@ -2937,17 +6630,104 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
 
     await tester.drag(find.byType(ListView).first, const Offset(0, -650));
     await tester.pumpAndSettle();
-    expect(find.text('Passenger ramp operations'), findsOneWidget);
+    expect(
+      find.text('Synthetic Airport AV - Passenger ramp operations'),
+      findsOneWidget,
+    );
     expect(find.text('AV'), findsNothing);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
+
+  testWidgets(
+    'Smart Import does not report structure complete before delayed checks finish',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      tester.view.physicalSize = const Size(412, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final timeZone = Completer<String>();
+      final supervisorReadStarted = Completer<void>();
+      final allowSupervisorRead = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-supervisor-roster.pdf',
+              'text': '''
+Permanent supervisors:
+Synthetic Permanent Lead
+Acting supervisors:
+Synthetic Acting Lead
+Employee roster
+''',
+              'tokens': jsonEncode(const <Map<String, Object>>[]),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith((ref) => timeZone.future),
+            supervisorRepositoryProvider.overrideWithValue(
+              _DelayedSupervisorRepository(
+                database,
+                onRead: supervisorReadStarted,
+                allowRead: allowSupervisorRead.future,
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump();
+
+      expect(find.text('Identifying tables and columns'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('smart-import-processing-step-3')),
+          matching: find.text('Processing'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Document structure located'), findsNothing);
+
+      timeZone.complete('America/Barbados');
+      await tester.pump();
+      await supervisorReadStarted.future;
+      await tester.pump();
+      expect(find.text('Verifying rows and cells'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('smart-import-processing-step-4')),
+          matching: find.text('Processing'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Supervisor list checked'), findsNothing);
+
+      allowSupervisorRead.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic Permanent Lead'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'Smart Import previews and saves explicitly grouped supervisors',
@@ -2990,15 +6770,14 @@ Synthetic Ramp Agent
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView).first, const Offset(0, -800));
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Supervisor profiles · 2'),
+        find.text('Supervisors'),
         findsOneWidget,
         reason: tester
             .widgetList<Text>(find.byType(Text))
@@ -3010,8 +6789,8 @@ Synthetic Ramp Agent
       expect(find.text('Synthetic Ramp Agent'), findsNothing);
       expect(await SupervisorRepository(database).getItems(), isEmpty);
 
-      await tester.ensureVisible(find.text('Apply 2 selected'));
-      await tester.tap(find.text('Apply 2 selected'));
+      await tester.ensureVisible(find.text('Save changes'));
+      await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
       final profiles = await SupervisorRepository(database).getItems();
       expect(profiles.map((profile) => (profile.name, profile.type)).toList(), [
@@ -3058,64 +6837,486 @@ Synthetic Ramp Agent
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
 
       expect(await SupervisorRepository(database).getItems(), isEmpty);
-      await tester.drag(find.byType(ListView).first, const Offset(0, -800));
-      await tester.pumpAndSettle();
-      final assignSupervisorRoles = find.text(
-        'Assign supervisor roles from this roster',
+      await selectRosterStaffRow(tester, 'Synthetic Agent');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      final manualRoleReview = find.byKey(
+        const ValueKey('roster-supervisor-role-review'),
       );
-      await tester.scrollUntilVisible(
-        assignSupervisorRoles,
-        180,
-        scrollable: find
-            .ancestor(
-              of: assignSupervisorRoles,
-              matching: find.byType(Scrollable),
+      await ensureImportListVisible(tester, manualRoleReview);
+      await tester.tap(manualRoleReview);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Saved supervisors that match this roster are recognized. Select only confirmed new supervisors; leave other staff unselected.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Select only if confirmed'), findsNothing);
+      await tester.drag(
+        find.byKey(const ValueKey('smart-import-list')),
+        const Offset(0, -320),
+      );
+      await tester.pumpAndSettle();
+      final actingCandidate = find.widgetWithText(
+        CheckboxListTile,
+        'Synthetic Acting Lead',
+      );
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.widgetWithText(CheckboxListTile, 'Synthetic Agent'),
             )
-            .first,
+            .value,
+        isFalse,
       );
-      await tester.tap(find.text('Assign supervisor roles from this roster'));
+      await tester.ensureVisible(actingCandidate);
+      await tester.tap(actingCandidate);
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView).first, const Offset(0, -400));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('roster-supervisor-staff')),
+      final actingCandidateKey =
+          tester.widget<CheckboxListTile>(actingCandidate).key!
+              as ValueKey<String>;
+      final candidateIdentity = actingCandidateKey.value.replaceFirst(
+        'roster-supervisor-candidate-',
+        '',
       );
-      await tester.tap(find.byKey(const ValueKey('roster-supervisor-staff')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Synthetic Acting Lead').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('roster-supervisor-role')));
+      final actingRole = find.byKey(
+        ValueKey('roster-supervisor-type-$candidateIdentity'),
+      );
+      await tester.ensureVisible(actingRole);
+      await tester.tap(actingRole);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Acting supervisor').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('add-roster-supervisor')));
-      await tester.pumpAndSettle();
-      expect(find.text('Synthetic Acting Lead'), findsOneWidget);
       expect(await SupervisorRepository(database).getItems(), isEmpty);
+      await excludeAllUnresolvedRosterCells(tester);
 
-      await tester.ensureVisible(find.text('Apply 1 selected'));
-      await tester.tap(find.text('Apply 1 selected'));
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
       await tester.pumpAndSettle();
       final profiles = await SupervisorRepository(database).getItems();
       expect(profiles, hasLength(1));
       expect(profiles.single.name, 'Synthetic Acting Lead');
       expect(profiles.single.type, SupervisorType.acting);
-      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(await ScheduleRepository(database).getItems(), isNotEmpty);
     },
   );
+
+  testWidgets(
+    'a uniquely saved supervisor is matched by profile id and not offered as new',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const savedSupervisor = SupervisorProfile(
+        id: 'saved-supervisor-alex-lee',
+        name: 'Sample Lead \$',
+        type: SupervisorType.permanent,
+        phone: '+1 555 0100',
+      );
+      await SupervisorRepository(database).save(savedSupervisor);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Agent,A1,A1,OFF
+Sample Lead !,OFF,VA,VA
+Sample Lead !,VA,OFF,VA
+''';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            return {
+              'name': 'synthetic-known-supervisor.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic Agent');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      final roleReview = find.byKey(
+        const ValueKey('roster-supervisor-role-review'),
+      );
+      await ensureImportListVisible(tester, roleReview);
+      await tester.tap(roleReview);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('roster-supervisor-candidate-0-1')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('roster-supervisor-candidate-0-2')),
+        findsNothing,
+      );
+      expect(find.textContaining('1 saved supervisor matched'), findsWidgets);
+      expect(
+        find.textContaining('saved supervisor is matched to this roster'),
+        findsOneWidget,
+      );
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      final saved = await SupervisorRepository(database).getItems();
+      expect(saved, [savedSupervisor]);
+    },
+  );
+
+  testWidgets(
+    'same-name roster rows remain independent supervisor candidates',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Agent,A1,A1,OFF
+Alex Lee,OFF,VA,VA
+Alex Lee,VA,OFF,VA
+''';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            expect(call.method, 'openImport');
+            return {
+              'name': 'synthetic-duplicate-supervisor-rows.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      await selectRosterStaffRow(tester, 'Synthetic Agent');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      final roleReview = find.byKey(
+        const ValueKey('roster-supervisor-role-review'),
+      );
+      await ensureImportListVisible(tester, roleReview);
+      await tester.tap(roleReview);
+      await tester.pumpAndSettle();
+
+      final firstAlex = find.byKey(
+        const ValueKey('roster-supervisor-candidate-0-1'),
+      );
+      final secondAlex = find.byKey(
+        const ValueKey('roster-supervisor-candidate-0-2'),
+      );
+      expect(firstAlex, findsOneWidget);
+      expect(secondAlex, findsOneWidget);
+      expect(tester.widget<CheckboxListTile>(firstAlex).title, isA<Text>());
+      expect(tester.widget<CheckboxListTile>(secondAlex).title, isA<Text>());
+
+      await ensureImportListVisible(tester, firstAlex);
+      await tester.pumpAndSettle();
+      await tester.tap(firstAlex);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(firstAlex).value, isTrue);
+      expect(tester.widget<CheckboxListTile>(secondAlex).value, isFalse);
+      await ensureImportListVisible(tester, secondAlex);
+      await tester.pumpAndSettle();
+      await tester.tap(secondAlex);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(firstAlex).value, isTrue);
+      expect(tester.widget<CheckboxListTile>(secondAlex).value, isTrue);
+
+      final firstRole = find.byKey(
+        const ValueKey('roster-supervisor-type-0-1'),
+      );
+      final secondRole = find.byKey(
+        const ValueKey('roster-supervisor-type-0-2'),
+      );
+      expect(firstRole, findsOneWidget);
+      expect(secondRole, findsOneWidget);
+      for (final entry in [
+        (firstRole, 'Permanent supervisor'),
+        (secondRole, 'Acting supervisor'),
+      ]) {
+        await ensureImportListVisible(tester, entry.$1);
+        await tester.tap(entry.$1);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(entry.$2).last);
+        await tester.pumpAndSettle();
+      }
+      expect(
+        tester
+            .widget<DropdownButtonFormField<SupervisorType>>(firstRole)
+            .initialValue,
+        SupervisorType.permanent,
+      );
+      expect(
+        tester
+            .widget<DropdownButtonFormField<SupervisorType>>(secondRole)
+            .initialValue,
+        SupervisorType.acting,
+      );
+      expect(find.textContaining('2 new supervisors selected'), findsWidgets);
+      expect(await SupervisorRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'ambiguous same-name rows can match one saved supervisor by profile id',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      const permanent = SupervisorProfile(
+        id: 'saved-supervisor-alex-lee-0011',
+        name: 'Alex Lee',
+        type: SupervisorType.permanent,
+        phone: '+1 555 0101',
+      );
+      const acting = SupervisorProfile(
+        id: 'saved-supervisor-alex-lee-0022',
+        name: 'Alex Lee',
+        type: SupervisorType.acting,
+        phone: '+1 555 0102',
+      );
+      await SupervisorRepository(database).save(permanent);
+      await SupervisorRepository(database).save(acting);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Agent,A1,A1,OFF
+Alex Lee,OFF,VA,VA
+''';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, (call) async {
+            return {
+              'name': 'synthetic-same-name-supervisor.csv',
+              'bytes': Uint8List.fromList(utf8.encode(csv)),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(fileChannel, null),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic Agent');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      final roleReview = find.byKey(
+        const ValueKey('roster-supervisor-role-review'),
+      );
+      await ensureImportListVisible(tester, roleReview);
+      await tester.tap(roleReview);
+      await tester.pumpAndSettle();
+
+      final candidate = find.byKey(
+        const ValueKey('roster-supervisor-candidate-0-1'),
+      );
+      expect(candidate, findsOneWidget);
+      await tester.scrollUntilVisible(
+        candidate,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(
+        find.descendant(of: candidate, matching: find.byType(Checkbox)),
+      );
+      await tester.pumpAndSettle();
+      final profilePicker = find.byKey(
+        const ValueKey('roster-supervisor-profile-0-1'),
+      );
+      await tester.scrollUntilVisible(
+        profilePicker,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(profilePicker);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Saved · Acting · ID …0022 · +1 555 0102').last,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('1 saved supervisor matched'), findsOneWidget);
+      expect(find.textContaining('1 new supervisor selected'), findsNothing);
+
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      final saved = await SupervisorRepository(database).getItems();
+      expect(saved, containsAll([permanent, acting]));
+      expect(saved, hasLength(2));
+    },
+  );
+
+  testWidgets('supervisor search filters names and retains selected roles', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Agent Alpha,A1,A1,OFF
+Synthetic Acting Candidate,OFF,VA,VA
+Synthetic Agent Bravo,VA,A1,A1
+Synthetic Agent Charlie,A1,VA,A1
+Synthetic Agent Delta,VA,A1,VA
+Synthetic Agent Echo,A1,VA,VA
+Synthetic Agent Foxtrot,VA,VA,A1
+Synthetic Agent Golf,A1,A1,VA
+''';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-supervisor-search.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic Agent Alpha');
+    await showBuildRosterReview(tester);
+    await openImportSection(tester, 'smart-import-group-supervisors');
+
+    final manualRoleReview = find.byKey(
+      const ValueKey('roster-supervisor-role-review'),
+    );
+    await ensureImportListVisible(tester, manualRoleReview);
+    await tester.tap(manualRoleReview);
+    await tester.pumpAndSettle();
+
+    final search = find.byKey(const ValueKey('roster-supervisor-search'));
+    expect(search, findsOneWidget);
+    await ensureImportListVisible(tester, search);
+    await tester.enterText(search, 'acting candidate');
+    await tester.pumpAndSettle();
+    final actingCandidate = find.widgetWithText(
+      CheckboxListTile,
+      'Synthetic Acting Candidate',
+    );
+    expect(actingCandidate, findsOneWidget);
+    expect(
+      find.widgetWithText(CheckboxListTile, 'Synthetic Agent Bravo'),
+      findsNothing,
+    );
+
+    await ensureImportListVisible(tester, actingCandidate);
+    await tester.tap(actingCandidate);
+    await tester.pumpAndSettle();
+    final actingCandidateKey =
+        tester.widget<CheckboxListTile>(actingCandidate).key!
+            as ValueKey<String>;
+    final candidateIdentity = actingCandidateKey.value.replaceFirst(
+      'roster-supervisor-candidate-',
+      '',
+    );
+    final role = find.byKey(
+      ValueKey('roster-supervisor-type-$candidateIdentity'),
+    );
+    await ensureImportListVisible(tester, role);
+    await tester.tap(role);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Acting supervisor').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 new supervisor selected'), findsWidgets);
+
+    await ensureImportListVisible(tester, search);
+    await tester.enterText(search, 'agent');
+    await tester.pumpAndSettle();
+    expect(actingCandidate, findsNothing);
+    await tester.enterText(search, '');
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(actingCandidate).value, isTrue);
+    expect(find.text('Acting supervisor'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'CSV roster reimport matches a saved shift by date code and time',
     (tester) async {
       const csv = '''date,title,category,start,end,time_zone,employer,code
-2026-11-24,AV roster entry,shift,12:30,20:30,America/Barbados,CAH,AV
+2026-11-24,AV roster entry,shift,12:30,20:30,America/Barbados,Example Employer,AV
 ''';
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       addTearDown(database.close);
@@ -3123,11 +7324,11 @@ Synthetic Ramp Agent
         id: 'saved-shift-av-2026-11-24',
         kind: ScheduleKind.work,
         workCategory: WorkCategory.shift,
-        title: 'CAH Ramp shift',
+        title: 'Example Employer Ramp shift',
         startDate: const CivilDate(2026, 11, 24),
         intervals: [EventInterval.sameDay(startMinute: 750, endMinute: 1230)],
         timeZoneId: 'America/Barbados',
-        employerName: 'CAH',
+        employerName: 'Example Employer',
         code: 'AV',
       );
       await ScheduleRepository(database).save(existing);
@@ -3158,14 +7359,13 @@ Synthetic Ramp Agent
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Smart Import'));
-      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView), const Offset(0, -800));
       await tester.pumpAndSettle();
 
-      expect(find.text('Proposed events · 0 selected'), findsOneWidget);
+      expect(find.textContaining('none selected'), findsOneWidget);
       expect(find.textContaining('Changed since saved: title'), findsOneWidget);
       expect(await ScheduleRepository(database).getItems(), hasLength(1));
     },
@@ -3173,7 +7373,7 @@ Synthetic Ramp Agent
 
   testWidgets('ambiguous CSV shift matches stay unselected', (tester) async {
     const csv = '''date,title,category,start,end,time_zone,employer,code
-2026-11-24,AV roster entry,shift,12:30,20:30,America/Barbados,CAH,AV
+2026-11-24,AV roster entry,shift,12:30,20:30,America/Barbados,Example Employer,AV
 ''';
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
@@ -3183,11 +7383,11 @@ Synthetic Ramp Agent
           id: id,
           kind: ScheduleKind.work,
           workCategory: WorkCategory.shift,
-          title: 'CAH Ramp shift',
+          title: 'Example Employer Ramp shift',
           startDate: const CivilDate(2026, 11, 24),
           intervals: [EventInterval.sameDay(startMinute: 750, endMinute: 1230)],
           timeZoneId: 'America/Barbados',
-          employerName: 'CAH',
+          employerName: 'Example Employer',
           code: 'AV',
         ),
       );
@@ -3219,8 +7419,7 @@ Synthetic Ramp Agent
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Smart Import'));
-    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -800));
@@ -3230,7 +7429,89 @@ Synthetic Ramp Agent
       find.textContaining('Ambiguous match: multiple saved events'),
       findsOneWidget,
     );
-    expect(find.text('Proposed events · 0 selected'), findsOneWidget);
+    expect(find.textContaining('none selected'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), hasLength(2));
+  });
+
+  testWidgets('document processing shows compact truthful stage progress', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final ocrStarted = Completer<void>();
+    final finishOcr = Completer<Map<String, Object?>>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          if (call.method == 'openImport') {
+            return {'name': 'synthetic-roster.pdf', 'requiresOcr': true};
+          }
+          if (call.method == 'discardSelectedOcr') return null;
+          expect(call.method, 'extractSelectedOcr');
+          if (!ocrStarted.isCompleted) ocrStarted.complete();
+          return finishOcr.future;
+        });
+    addTearDown(() {
+      if (!finishOcr.isCompleted) {
+        finishOcr.complete({'name': 'synthetic-roster.pdf', 'text': ''});
+      }
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // Waiting for the privacy decision must not inflate document-read time.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    await ocrStarted.future;
+    await tester.pump();
+
+    expect(find.text('Reading your document'), findsOneWidget);
+    expect(find.text('Reading image regions'), findsOneWidget);
+    expect(find.text('Opening file'), findsOneWidget);
+    expect(find.text('Complete'), findsOneWidget);
+    expect(find.text('Not needed'), findsOneWidget);
+    expect(
+      find.text('Checking scanned regions and page positions'),
+      findsNothing,
+    );
+    expect(find.text('00:00 elapsed'), findsOneWidget);
+    expect(find.text('Cancel processing'), findsOneWidget);
+    final heading = tester.widget<Text>(
+      find.byKey(const ValueKey('smart-import-processing-title')),
+    );
+    expect(heading.style?.fontSize, lessThanOrEqualTo(20));
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Cancel processing'));
+    await tester.pump();
+    expect(
+      find.text('Stopping after the current document read.'),
+      findsOneWidget,
+    );
+    finishOcr.complete({'name': 'synthetic-roster.pdf', 'text': 'Roster'});
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 4 · Check document'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 }

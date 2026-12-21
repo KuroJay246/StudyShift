@@ -12,9 +12,12 @@ import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/open_meteo_weather_service.dart';
 import 'package:shift_study/data/weather_repository.dart';
 import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/data/work_session_repository.dart';
+import 'package:shift_study/data/work_overtime_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/platform/device_time_zone.dart';
 import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/design/studyshift_spacing.dart';
 import 'package:shift_study/presentation/screens/schedule_pages.dart';
 import 'package:shift_study/presentation/widgets/schedule_event_tile.dart';
 import 'package:shift_study/presentation/widgets/today_hero.dart';
@@ -76,7 +79,7 @@ void main() {
     expect(greetingForLocalHour(23), 'Goodnight');
     expect(TodayHero.isNightForHour(5), isTrue);
     expect(TodayHero.isNightForHour(6), isFalse);
-    expect(TodayHero.isNightForHour(20), isFalse);
+    expect(TodayHero.isNightForHour(20), isTrue);
     expect(TodayHero.isNightForHour(21), isTrue);
   });
 
@@ -84,6 +87,58 @@ void main() {
     expect(greetingForWeather(localHour: 19, isDay: false), 'Goodnight');
     expect(greetingForWeather(localHour: 19, isDay: true), 'Good Evening');
     expect(greetingForWeather(localHour: 10, isDay: false), 'Goodnight');
+  });
+
+  testWidgets('Today labels cached weather in the visible summary', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final now = DateTime(2026, 11, 17, 10);
+    final reading = WeatherReading(
+      place: const WeatherPlace(
+        name: 'Bridgetown',
+        label: 'Bridgetown, Barbados',
+        latitude: 13.1,
+        longitude: -59.6,
+      ),
+      snapshot: _weatherReading(now).snapshot,
+      fetchedAt: now.subtract(const Duration(hours: 3)),
+      isCached: true,
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        appPreferencesProvider.overrideWith(
+          (ref) async => const AppPreferences(
+            weatherEnabled: true,
+            weatherShowLocationAndCondition: false,
+          ),
+        ),
+        weatherReadingProvider.overrideWith((ref) async => reading),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: CivilDate.fromDateTime(now),
+            clock: () => now,
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved weather · may be out of date'), findsOneWidget);
   });
 
   test(
@@ -151,8 +206,8 @@ void main() {
     );
   });
 
-  test('horizon waves are reserved for the daylight hero', () {
-    expect(TodayHero.showsHorizonForTheme(isDark: false), isTrue);
+  test('horizon waves stay out of the greeting and date area', () {
+    expect(TodayHero.showsHorizonForTheme(isDark: false), isFalse);
     expect(TodayHero.showsHorizonForTheme(isDark: true), isFalse);
   });
 
@@ -412,6 +467,105 @@ void main() {
     expect(find.text('Course code: QA-COMP'), findsOneWidget);
   });
 
+  testWidgets('all-day personal event renders without a deadline type', (
+    tester,
+  ) async {
+    final item = ScheduleItem(
+      id: 'synthetic-all-day-personal',
+      kind: ScheduleKind.personal,
+      title: 'Synthetic personal event',
+      startDate: CivilDate.fromDateTime(DateTime.now()),
+      intervals: const [],
+      allDay: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ScheduleEventTile(item: item, use24Hour: false, onTap: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Synthetic personal event'), findsOneWidget);
+    expect(find.text('Personal · all day'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'mixed all-day personal, work day-off, and assignment labels coexist',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final today = CivilDate.fromDateTime(DateTime.now());
+      final repository = ScheduleRepository(database);
+      await repository.save(
+        ScheduleItem(
+          id: 'synthetic-mixed-personal',
+          kind: ScheduleKind.personal,
+          title: 'Synthetic personal event',
+          startDate: today,
+          intervals: const [],
+          allDay: true,
+        ),
+      );
+      await repository.save(
+        ScheduleItem(
+          id: 'synthetic-mixed-day-off',
+          kind: ScheduleKind.work,
+          title: 'Synthetic work day off',
+          startDate: today,
+          intervals: const [],
+          workCategory: WorkCategory.dayOff,
+        ),
+      );
+      await repository.save(
+        ScheduleItem(
+          id: 'synthetic-mixed-assignment',
+          kind: ScheduleKind.deadline,
+          title: 'Synthetic assignment',
+          startDate: today,
+          intervals: const [],
+          deadlineType: DeadlineType.assignment,
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: TodayPage(
+              selectedDay: today,
+              clock: () => DateTime(today.year, today.month, today.day, 9),
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Synthetic personal event'), findsOneWidget);
+      expect(find.text('Personal · all day'), findsOneWidget);
+      expect(find.text('Synthetic work day off'), findsOneWidget);
+      expect(find.text('Day off · all day'), findsOneWidget);
+      expect(find.text('Synthetic assignment'), findsOneWidget);
+      expect(find.text('Assignment · due this day'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('work schedule cards lead with essential roster details', (
     tester,
   ) async {
@@ -505,6 +659,52 @@ void main() {
     expect(semanticsLabel, contains('Synthetic ramp'));
   });
 
+  testWidgets('long countdown text wraps within a narrow event card', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(720, 1800);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final item = ScheduleItem(
+      id: 'synthetic-narrow-countdown',
+      kind: ScheduleKind.work,
+      title: 'Synthetic shift',
+      startDate: CivilDate.fromDateTime(DateTime.now()),
+      workCategory: WorkCategory.shift,
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.8)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: ScheduleEventTile(
+            item: item,
+            use24Hour: false,
+            countdownLabel:
+                'Ends in 10 hours and 45 minutes before the next shift',
+            onTap: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Ends in 10 hours and 45 minutes before the next shift'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('compact Today hero uses a side-by-side layout in landscape', (
     tester,
   ) async {
@@ -558,7 +758,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('shows the scheduled date for a next-day event', (tester) async {
+  testWidgets('Today does not duplicate a future event outside its agenda', (
+    tester,
+  ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final today = CivilDate.fromDateTime(DateTime.now());
     final tomorrow = today.addDays(1);
@@ -595,7 +797,7 @@ void main() {
           theme: AppTheme.light(),
           home: TodayPage(
             selectedDay: today,
-            clock: () => DateTime(today.year, today.month, today.day),
+            clock: () => DateTime(today.year, today.month, today.day, 9),
             onSelectedDateChanged: (_) {},
           ),
         ),
@@ -603,22 +805,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final dateLabel = MaterialLocalizations.of(
-      tester.element(find.byType(TodayPage)),
-    ).formatMediumDate(DateTime(tomorrow.year, tomorrow.month, tomorrow.day));
-    expect(find.text('Next up · $dateLabel'), findsOneWidget);
-    expect(find.text('in 33h'), findsOneWidget);
-    expect(find.text('9:00 AM – 5:00 PM'), findsOneWidget);
-    expect(find.text('QA next-day shift'), findsOneWidget);
-    expect(
-      tester.widget<Text>(find.text('QA next-day shift')).style?.color,
-      Colors.white,
-    );
+    expect(find.text('QA next-day shift'), findsNothing);
+    expect(find.text('Next up'), findsNothing);
+    expect(find.text('Nothing planned today'), findsOneWidget);
   });
 
-  testWidgets('shows the featured Next up card on an empty day', (
-    tester,
-  ) async {
+  testWidgets('shows one clear empty state on an empty day', (tester) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final today = CivilDate.fromDateTime(DateTime.now());
     final container = ProviderContainer(
@@ -647,32 +839,129 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Next up'), findsOneWidget);
+    expect(find.text('Next up'), findsNothing);
     expect(find.text('Good Morning'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(TodayHero),
-        matching: find.text('Nothing scheduled yet'),
-      ),
-      findsOneWidget,
-      reason: 'The featured card shares the painted Today hero surface.',
-    );
-    expect(find.text('Nothing scheduled yet'), findsOneWidget);
-    expect(
-      find.byIcon(Icons.event_note_outlined),
-      findsOneWidget,
-      reason: 'The empty Next up card should not duplicate the weather sun.',
-    );
-    expect(
-      tester.widget<Text>(find.text('Nothing scheduled yet')).style?.color,
-      Colors.white,
-    );
-    expect(
-      find.text('Your next shift, class or plan will show here.'),
-      findsOneWidget,
-    );
-    expect(find.text('A little room in your day'), findsOneWidget);
+    expect(find.text('Nothing planned today'), findsOneWidget);
     expect(find.text('Your schedule is saved on this device.'), findsNothing);
+    final todayList = tester.widget<CustomScrollView>(
+      find.byKey(const ValueKey('today-schedule-list')),
+    );
+    expect(todayList.physics, isA<AlwaysScrollableScrollPhysics>());
+    expect(
+      tester
+          .widgetList<SliverPadding>(find.byType(SliverPadding))
+          .last
+          .padding
+          .resolve(TextDirection.ltr)
+          .bottom,
+      lessThanOrEqualTo(32),
+    );
+  });
+
+  testWidgets('keeps the Today empty state close to the schedule heading', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 2.8125;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: TodayPage(
+              selectedDay: today,
+              clock: () => DateTime(today.year, today.month, today.day, 9),
+              onSelectedDateChanged: (_) {},
+            ),
+            bottomNavigationBar: const SizedBox(height: 80),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final headerBottom = tester.getBottomLeft(find.text('Today’s schedule')).dy;
+    final emptyStateCenter = tester
+        .getCenter(find.text('Nothing planned today'))
+        .dy;
+
+    expect(
+      emptyStateCenter,
+      lessThan(headerBottom + 128),
+      reason: 'The empty state should sit below the heading instead of being pushed into the unused screen area.',
+    );
+  });
+
+  testWidgets('long upcoming agenda titles wrap to two readable lines', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 2.8125;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    const title = 'Entrepreneurship Final Examination';
+    await ScheduleRepository(database).save(
+      ScheduleItem(
+        id: 'synthetic-long-next-title',
+        kind: ScheduleKind.deadline,
+        deadlineType: DeadlineType.examination,
+        title: title,
+        startDate: today,
+        intervals: [
+          EventInterval.sameDay(startMinute: 9 * 60, endMinute: 11 * 60),
+        ],
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: TodayPage(
+            selectedDay: today,
+            clock: () => DateTime(today.year, today.month, today.day, 8),
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final titleWidget = tester.widget<Text>(find.text(title));
+    expect(titleWidget.maxLines, 2);
+    expect(titleWidget.overflow, TextOverflow.ellipsis);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('available periods do not create a fixed study block draft', (
@@ -718,7 +1007,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Available periods'), findsOneWidget);
+    expect(find.textContaining('Available'), findsOneWidget);
     expect(find.text('Plan 60-minute study block'), findsNothing);
     expect(
       await container.read(scheduleRepositoryProvider).getItems(),
@@ -727,7 +1016,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('past events show the all-done message in the Next up card', (
+  testWidgets('past events remain in the agenda without a duplicate panel', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -785,13 +1074,143 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Nothing else scheduled today'), findsOneWidget);
+    expect(find.text('Next up'), findsNothing);
     expect(find.text('Nothing scheduled yet'), findsNothing);
     expect(find.text('Synthetic finished-first'), findsOneWidget);
     expect(find.text('Synthetic finished-second'), findsOneWidget);
   });
 
-  testWidgets('shows the next shift after an all-day day off', (tester) async {
+  testWidgets('compact Work shows each split interval below the date', (
+    tester,
+  ) async {
+    final item = ScheduleItem(
+      id: 'split',
+      kind: ScheduleKind.work,
+      title: 'Split shift',
+      startDate: const CivilDate(2026, 12, 16),
+      intervals: [
+        EventInterval.sameDay(startMinute: 480, endMinute: 720),
+        EventInterval.sameDay(startMinute: 900, endMinute: 1140),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: ScheduleEventTile(
+              item: item,
+              dateLabel: 'Wed, Dec 16',
+              use24Hour: false,
+              onTap: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final times = find.text('8:00 AM – 12:00 PM\n3:00 PM – 7:00 PM');
+    expect(times, findsOneWidget);
+    expect(
+      tester.getTopLeft(times).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(find.text('Wed, Dec 16')).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final running in [false, true]) {
+    testWidgets('overnight spillover on day off, running=$running', (
+      tester,
+    ) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final today = CivilDate.fromDateTime(DateTime.now());
+      final yesterday = today.addDays(-1);
+      final repository = ScheduleRepository(database);
+      final shift = ScheduleItem(
+        id: 'overnight',
+        kind: ScheduleKind.work,
+        title: 'Night work',
+        startDate: yesterday,
+        intervals: const [
+          EventInterval(
+            startDayOffset: 0,
+            startMinute: 1320,
+            endDayOffset: 1,
+            endMinute: 360,
+          ),
+        ],
+      );
+      await repository.save(shift);
+      await repository.save(
+        ScheduleItem(
+          id: 'rest',
+          kind: ScheduleKind.work,
+          title: 'Synthetic day off',
+          startDate: today,
+          workCategory: WorkCategory.dayOff,
+          intervals: const [],
+        ),
+      );
+      if (running) {
+        await WorkSessionRepository(database).startScheduled(
+          shift,
+          yesterday,
+          startedAt: DateTime.utc(
+            yesterday.year,
+            yesterday.month,
+            yesterday.day,
+            22,
+          ),
+        );
+      }
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: TodayPage(
+              selectedDay: today,
+              clock: () => DateTime(today.year, today.month, today.day, 20),
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Synthetic day off'), findsOneWidget);
+      expect(find.text('Night work'), findsOneWidget);
+      expect(
+        find.text('Earlier today'),
+        running ? findsNothing : findsOneWidget,
+      );
+      expect(find.text(running ? '2 events' : '1 event'), findsOneWidget);
+      if (running) {
+        expect(find.text('Working'), findsOneWidget);
+      } else {
+        expect(
+          tester.getTopLeft(find.text('Earlier today')).dy,
+          greaterThan(tester.getTopLeft(find.text('Synthetic day off')).dy),
+        );
+      }
+    });
+  }
+
+  testWidgets('does not duplicate tomorrow after an all-day day off', (
+    tester,
+  ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final today = CivilDate.fromDateTime(DateTime.now());
     final tomorrow = today.addDays(1);
@@ -843,13 +1262,83 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final dateLabel = MaterialLocalizations.of(
-      tester.element(find.byType(TodayPage)),
-    ).formatMediumDate(DateTime(tomorrow.year, tomorrow.month, tomorrow.day));
-    expect(find.text('Next up · $dateLabel'), findsOneWidget);
-    expect(find.text('Synthetic next morning shift'), findsOneWidget);
-    expect(find.text('9:00 AM – 5:00 PM'), findsOneWidget);
-    expect(find.text('Nothing else scheduled today'), findsNothing);
+    expect(find.text('Synthetic day off'), findsOneWidget);
+    expect(find.text('Synthetic next morning shift'), findsNothing);
+    expect(find.text('Next up'), findsNothing);
+  });
+
+  testWidgets('Today keeps a day off and study unit in separate cards', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    await ScheduleRepository(database).save(
+      ScheduleItem(
+        id: 'synthetic-day-off-with-class',
+        kind: ScheduleKind.work,
+        title: 'Synthetic day off',
+        startDate: today,
+        workCategory: WorkCategory.dayOff,
+        intervals: const [],
+      ),
+    );
+    await ScheduleRepository(database).save(
+      ScheduleItem(
+        id: 'synthetic-unit-with-day-off',
+        kind: ScheduleKind.classSession,
+        title: 'Synthetic Computer Systems unit',
+        startDate: today,
+        intervals: [
+          EventInterval.sameDay(startMinute: 9 * 60, endMinute: 11 * 60),
+        ],
+      ),
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: today,
+            clock: () => DateTime(today.year, today.month, today.day, 8),
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final dayOffCard = tester.getRect(
+      find.byKey(ValueKey('synthetic-day-off-with-class|$today')),
+    );
+    final unitCard = tester.getRect(
+      find.byKey(ValueKey('synthetic-unit-with-day-off|$today')),
+    );
+    expect(
+      unitCard.top - dayOffCard.bottom,
+      greaterThanOrEqualTo(StudyShiftSpacing.x2),
+      reason: 'The Day Off and study event surfaces need a visible 8 dp gap.',
+    );
+    expect(find.text('Synthetic day off'), findsWidgets);
+    expect(find.text('Synthetic Computer Systems unit'), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Today groups overlapping events in an expandable summary', (
@@ -905,15 +1394,24 @@ void main() {
 
     expect(find.text('2 schedule conflicts'), findsOneWidget);
     expect(
-      find.text('Some events overlap. Review conflicts →'),
+      find.text('View overlapping events'),
       findsOneWidget,
     );
     expect(find.textContaining('overlaps with'), findsNothing);
     await tester.tap(find.text('2 schedule conflicts'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('overlaps with'), findsNWidgets(2));
-    expect(find.text('Synthetic early shift'), findsWidgets);
-    expect(find.text('Open Synthetic overlapping class'), findsWidgets);
+    expect(
+      find.text(
+        'Synthetic early shift overlaps with Synthetic overlapping class.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Synthetic overlapping class overlaps with Synthetic later appointment.',
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -958,6 +1456,58 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
       pendingWeather.complete(null);
+    },
+  );
+
+  testWidgets(
+    'shows the saved weather area when its forecast is unavailable offline',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final now = DateTime.now();
+      const place = WeatherPlace(
+        name: 'Bridgetown',
+        label: 'Bridgetown, Barbados',
+        latitude: 13.1,
+        longitude: -59.6,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+          appPreferencesProvider.overrideWith(
+            (ref) async => AppPreferences(
+              weatherEnabled: true,
+              weatherLocationJson: jsonEncode(encodeWeatherPlace(place)),
+            ),
+          ),
+          weatherReadingProvider.overrideWith((ref) async {
+            throw StateError('offline');
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: TodayPage(
+              selectedDay: CivilDate.fromDateTime(now),
+              clock: () => now,
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Weather unavailable · Bridgetown'), findsOneWidget);
+      expect(find.text('Set up weather'), findsNothing);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -1059,8 +1609,8 @@ void main() {
       );
       expect(
         tester.getRect(find.text('Bridgetown · Partly cloudy')).bottom,
-        lessThan(tester.getRect(find.text('Next up')).top),
-        reason: 'The weather caption must finish before the Next up card.',
+        lessThan(tester.getRect(find.text('Today’s schedule')).top),
+        reason: 'The weather caption must finish before the daily agenda.',
       );
       expect(find.byKey(const ValueKey('today-weather-sun')), findsOneWidget);
       expect(find.byKey(const ValueKey('today-weather-cloud')), findsOneWidget);
@@ -1216,7 +1766,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(weatherLoads, 1);
 
-    await tester.drag(find.byType(ListView).first, const Offset(0, 450));
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 450),
+    );
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
@@ -1397,9 +1950,63 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Happening now'), findsOneWidget);
-    expect(find.text('Synthetic active shift'), findsNWidgets(2));
+    expect(find.text('Synthetic active shift'), findsOneWidget);
     expect(find.text('ends in 5h'), findsOneWidget);
     expect(find.text('Nothing scheduled yet'), findsNothing);
+  });
+
+  testWidgets('an early-started shift shows Working after a fresh load', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final shift = ScheduleItem(
+      id: 'early-started-shift',
+      kind: ScheduleKind.work,
+      title: 'Synthetic early shift',
+      startDate: today,
+      workCategory: WorkCategory.shift,
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+      ],
+    );
+    await ScheduleRepository(database).save(shift);
+    await WorkSessionRepository(database).startScheduled(
+      shift,
+      today,
+      startedAt: DateTime.utc(today.year, today.month, today.day, 7, 30),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: today,
+            clock: () => DateTime(today.year, today.month, today.day, 8),
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Synthetic early shift'), findsOneWidget);
+    expect(find.text('Next up'), findsNothing);
+    expect(find.text('starts in 1h'), findsNothing);
+    expect(find.textContaining('Available'), findsNothing);
   });
 
   testWidgets('Today refreshes an upcoming shift when it starts', (
@@ -1446,7 +2053,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Synthetic shift crosses start time'), findsNWidgets(2));
+    expect(find.text('Synthetic shift crosses start time'), findsOneWidget);
     expect(find.text('Happening now'), findsNothing);
 
     now = DateTime(today.year, today.month, today.day, 10, 1);
@@ -1454,9 +2061,179 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Happening now'), findsOneWidget);
-    expect(find.text('Synthetic shift crosses start time'), findsNWidgets(2));
+    expect(find.text('Synthetic shift crosses start time'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('a completed active shift leaves the Happening now panel', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    await ScheduleRepository(database).save(
+      ScheduleItem(
+        id: 'completed-active-shift-today',
+        kind: ScheduleKind.work,
+        title: 'Synthetic completed shift',
+        startDate: today,
+        isCompleted: true,
+        workCategory: WorkCategory.shift,
+        intervals: [
+          EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+        ],
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: today,
+            clock: () => DateTime(today.year, today.month, today.day, 12),
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Happening now'), findsNothing);
+    expect(find.text('Synthetic completed shift'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an early-finished shift is not featured as Next up', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final shift = ScheduleItem(
+      id: 'synthetic-finished-before-rostered-start',
+      kind: ScheduleKind.work,
+      title: 'Early-finished synthetic shift',
+      workCategory: WorkCategory.shift,
+      startDate: today,
+      intervals: [
+        EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+      ],
+    );
+    await ScheduleRepository(database).save(shift);
+    await WorkOvertimeRepository(database).completeOccurrence(shift, today);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: today,
+            clock: () => DateTime(today.year, today.month, today.day, 2, 34),
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Next up'), findsNothing);
+    expect(find.text('Early-finished synthetic shift'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a completed active occurrence does not hide another active shift',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final today = CivilDate.fromDateTime(DateTime.now());
+      await ScheduleRepository(database).save(
+        ScheduleItem(
+          id: 'synthetic-still-active-shift',
+          kind: ScheduleKind.work,
+          title: 'Synthetic still active shift',
+          startDate: today,
+          workCategory: WorkCategory.shift,
+          intervals: [
+            EventInterval.sameDay(startMinute: 9 * 60, endMinute: 16 * 60),
+          ],
+        ),
+      );
+      await ScheduleRepository(database).save(
+        ScheduleItem(
+          id: 'synthetic-completed-overlap-shift',
+          kind: ScheduleKind.work,
+          title: 'Synthetic completed overlap shift',
+          startDate: today,
+          isCompleted: true,
+          workCategory: WorkCategory.shift,
+          intervals: [
+            EventInterval.sameDay(startMinute: 10 * 60, endMinute: 17 * 60),
+          ],
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: TodayPage(
+              selectedDay: today,
+              clock: () => DateTime(today.year, today.month, today.day, 12),
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Happening now'), findsOneWidget);
+      expect(
+        find.text('Synthetic still active shift'),
+        findsOneWidget,
+        reason: 'The active occurrence appears once in the Today agenda.',
+      );
+      final activeOccurrenceTile = tester
+          .widgetList<ScheduleEventTile>(find.byType(ScheduleEventTile))
+          .firstWhere((tile) => tile.item.id == 'synthetic-still-active-shift');
+      expect(
+        activeOccurrenceTile.key,
+        ValueKey('synthetic-still-active-shift|$today'),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('uses Goodnight and the night sky for a local night time', (
     tester,
@@ -1489,7 +2266,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1300));
 
     expect(find.text('Goodnight'), findsOneWidget);
-    expect(find.text('A quiet night ahead'), findsOneWidget);
+    expect(find.text('Nothing planned tonight'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (widget) =>
@@ -1499,9 +2276,10 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('A little room in your day'), findsNothing);
+    expect(find.text('Nothing planned today'), findsNothing);
     expect(TodayHero.isNightForHour(21), isTrue);
-    expect(TodayHero.isNightForHour(20), isFalse);
+    expect(TodayHero.isNightForHour(20), isTrue);
+    expect(TodayHero.isNightForHour(19), isTrue);
     expect(TodayHero.isNightForHour(17), isFalse);
   });
 
@@ -1563,7 +2341,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Goodnight'), findsOneWidget);
-      expect(find.text('A quiet night ahead'), findsOneWidget);
+      expect(find.text('Nothing planned tonight'), findsOneWidget);
       expect(find.text('26°'), findsOneWidget);
       expect(find.byKey(const ValueKey('today-weather-moon')), findsOneWidget);
       expect(find.byKey(const ValueKey('today-weather-cloud')), findsOneWidget);
@@ -1718,5 +2496,70 @@ void main() {
     await tester.tap(find.text(dateLabel));
     await tester.pumpAndSettle();
     expect(find.byType(DatePickerDialog), findsOneWidget);
+  });
+
+  testWidgets('completed deadline leaves today agenda but remains saved', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final repository = ScheduleRepository(database);
+    await repository.save(
+      ScheduleItem(
+        id: 'completed-study-deadline',
+        kind: ScheduleKind.deadline,
+        title: 'Completed synthetic assignment',
+        startDate: today,
+        intervals: const [],
+        deadlineType: DeadlineType.assignment,
+        isCompleted: true,
+      ),
+    );
+    await repository.save(
+      ScheduleItem(
+        id: 'still-planned-work',
+        kind: ScheduleKind.work,
+        title: 'Still planned synthetic shift',
+        startDate: today,
+        intervals: [
+          EventInterval.sameDay(startMinute: 9 * 60, endMinute: 17 * 60),
+        ],
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: today,
+            clock: () => DateTime(today.year, today.month, today.day, 12),
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Completed synthetic assignment'), findsNothing);
+    expect(find.text('Still planned synthetic shift'), findsOneWidget);
+    expect(find.text('1 event'), findsOneWidget);
+    expect(
+      (await repository.getItems()).any(
+        (item) => item.id == 'completed-study-deadline' && item.isCompleted,
+      ),
+      isTrue,
+    );
   });
 }

@@ -1,0 +1,519 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shift_study/application/dependencies.dart';
+import 'package:shift_study/data/android_update_service.dart';
+import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/domain/android_release_manifest.dart';
+import 'package:shift_study/platform/android_update_bridge.dart';
+import 'package:shift_study/platform/studyshift_website_bridge.dart';
+import 'package:shift_study/presentation/screens/app_update_page.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('app.shiftstudy/app_updates');
+  const websiteChannel = MethodChannel('app.shiftstudy/website');
+  late ScheduleDatabase database;
+  late Directory updates;
+  final websiteCalls = <MethodCall>[];
+
+  setUp(() async {
+    websiteCalls.clear();
+    database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    updates = await Directory.systemTemp.createTemp('studyshift-update-ui-');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(websiteChannel, (call) async {
+          websiteCalls.add(call);
+          return true;
+        });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'deviceProfile') {
+            return {
+              'packageName': 'app.shiftstudy.mobile',
+              'versionName': '0.4.1',
+              'versionCode': 62003,
+              'signingCertificateSha256': 'A' * 64,
+              'sdk': 36,
+              'supportedAbis': ['arm64-v8a'],
+            };
+          }
+          return null;
+        });
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(websiteChannel, null);
+    await database.close();
+    await updates.delete(recursive: true);
+  });
+
+  testWidgets(
+    'offers official-site fallback for a legacy feed without claiming up to date',
+    (tester) async {
+      final service = AndroidUpdateService(
+        client: MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'available': true,
+              'version': '0.3.1',
+              'apk': 'https://drive.google.com/file/d/private/view',
+            }),
+            200,
+            headers: const {'content-type': 'application/json'},
+            request: request,
+          ),
+        ),
+        updateDirectory: updates,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+          child: MaterialApp(
+            home: AppUpdatePage(
+              updateService: service,
+              updateBridge: AndroidUpdateBridge(channel: channel),
+              websiteBridge: StudyShiftWebsiteBridge(channel: websiteChannel),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('App updates'), findsOneWidget);
+      expect(find.text('0.4.1'), findsOneWidget);
+      expect(
+        find.textContaining('release list could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.text('Check for updates'), findsOneWidget);
+      expect(find.text('You have the latest accepted version.'), findsNothing);
+      expect(find.text('Download update'), findsNothing);
+      expect(find.text('Open official download website'), findsOneWidget);
+
+      await tester.tap(find.text('Open official download website'));
+      await tester.pumpAndSettle();
+
+      expect(websiteCalls, hasLength(1));
+      expect(websiteCalls.single.method, 'openStudyShiftUrl');
+      expect(
+        (websiteCalls.single.arguments as Map<Object?, Object?>)['url'],
+        StudyShiftWebsiteBridge.websiteUri.toString(),
+      );
+      expect(find.text('You have the latest accepted version.'), findsNothing);
+    },
+  );
+
+  testWidgets('excludes the production updater from review package identity', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'deviceProfile') {
+            return {
+              'packageName': 'app.shiftstudy.mobile.review',
+              'versionName': '0.4.1-review',
+              'versionCode': 62003,
+              'signingCertificateSha256': 'B' * 64,
+              'sdk': 36,
+              'supportedAbis': ['x86_64'],
+            };
+          }
+          return null;
+        });
+    final service = AndroidUpdateService(
+      client: MockClient(
+        (_) async => throw StateError('review build must not fetch'),
+      ),
+      updateDirectory: updates,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: MaterialApp(
+          home: AppUpdatePage(
+            updateService: service,
+            updateBridge: AndroidUpdateBridge(channel: channel),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Review builds cannot install production updates.'),
+      findsOneWidget,
+    );
+    expect(find.text('Download update'), findsNothing);
+  });
+
+  testWidgets('0.4.0 Stable UI discovers 0.4.1 candidate version code 62033', (
+    tester,
+  ) async {
+    const certificate =
+        '31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e';
+    await database.setPreference(
+      'app_update_pending_apk',
+      jsonEncode({'versionCode': 62032, 'path': 'older.apk'}),
+    );
+    final bytes = utf8.encode('synthetic 0.4.1 update package');
+    final manifest = _manifestJson(bytes)
+      ..['version'] = '0.4.1'
+      ..['versionCode'] = 62033
+      ..['compatibilityNotice'] =
+          'Android 8.0 or newer. ARM64, ARMv7 and x86_64 Android devices.'
+      ..['signingCertificateSha256'] = certificate;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'deviceProfile') {
+            return {
+              'packageName': 'app.shiftstudy.mobile',
+              'versionName': '0.4.0',
+              'versionCode': 62032,
+              'signingCertificateSha256': certificate,
+              'sdk': 36,
+              'supportedAbis': ['arm64-v8a'],
+            };
+          }
+          return null;
+        });
+    final service = AndroidUpdateService(
+      client: MockClient(
+        (request) async => http.Response(
+          jsonEncode(manifest),
+          200,
+          headers: const {'content-type': 'application/json'},
+          request: request,
+        ),
+      ),
+      updateDirectory: updates,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: MaterialApp(
+          home: AppUpdatePage(
+            updateService: service,
+            updateBridge: AndroidUpdateBridge(channel: channel),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('0.4.0'), findsOneWidget);
+    expect(find.text('StudyShift 0.4.1'), findsOneWidget);
+    expect(find.text('Android 8.0 or newer'), findsOneWidget);
+    expect(find.textContaining('ARM64'), findsNothing);
+    expect(find.textContaining('ARMv7'), findsNothing);
+    expect(find.textContaining('x86_64'), findsNothing);
+    expect(find.textContaining('Android 8.0 or newer'), findsOneWidget);
+    expect(find.textContaining('previous download'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    expect(find.text('Check for updates'), findsNothing);
+    expect(find.text('Synthetic test update.'), findsNothing);
+    await tester.tap(find.text('What changed'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic test update.'), findsOneWidget);
+    expect(find.text('Full release notes'), findsOneWidget);
+    expect(find.text('Download update'), findsOneWidget);
+    expect(find.text('You have the latest accepted version.'), findsNothing);
+  });
+
+  testWidgets(
+    'manual check redisplays a skipped version and Not now dismisses',
+    (tester) async {
+      final bytes = utf8.encode('synthetic apk');
+      final release = _testRelease(bytes);
+      await database.setPreference(
+        'app_update_skipped_version',
+        release.versionCode.toString(),
+      );
+      var checks = 0;
+      final service = AndroidUpdateService(
+        client: MockClient((request) async {
+          checks++;
+          return http.Response(
+            jsonEncode(_manifestJson(bytes)),
+            200,
+            headers: const {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+        updateDirectory: updates,
+      );
+      final device = _testDevice();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AppUpdatePage(
+                        updateService: service,
+                        initialDevice: device,
+                        initialSkippedAnnouncement: true,
+                        initialResult: AndroidUpdateCheckResult(
+                          AndroidUpdateStatus.updateAvailable,
+                          release: release,
+                        ),
+                      ),
+                    ),
+                  ),
+                  child: const Text('Open updates'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open updates'));
+      await tester.pumpAndSettle();
+      expect(find.text('Download update'), findsNothing);
+
+      await tester.tap(find.text('Check for updates'));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(find.text('Download update'), findsOneWidget);
+
+      await tester.tap(find.text('Skip this version'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Skip version'));
+      await tester.pumpAndSettle();
+      expect(find.text('Download update'), findsNothing);
+      expect(
+        (await database.getPreferences())['app_update_skipped_version'],
+        release.versionCode.toString(),
+      );
+
+      await tester.tap(find.text('Check for updates'));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pumpAndSettle();
+      expect(checks, 2);
+      expect(find.text('Download update'), findsOneWidget);
+
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open updates'), findsOneWidget);
+      expect(
+        (await database.getPreferences())['app_update_skipped_version'],
+        release.versionCode.toString(),
+      );
+    },
+  );
+
+  testWidgets(
+    'refreshes installer status after return for cancel and completed update',
+    (tester) async {
+      final bytes = utf8.encode('synthetic signed package bytes');
+      final release = _testRelease(bytes);
+      var installedVersion = 62003;
+      var installRequests = 0;
+      final pendingApk = File(
+        '${updates.path}/studyshift-update-${release.versionCode}.apk',
+      );
+      await database.setPreference(
+        'app_update_pending_apk',
+        jsonEncode({
+          'path': pendingApk.absolute.path,
+          'versionCode': release.versionCode,
+          'sha256': release.apkSha256,
+          'sizeBytes': release.apkSizeBytes,
+        }),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'deviceProfile':
+                return {
+                  'packageName': 'app.shiftstudy.mobile',
+                  'versionName': installedVersion >= release.versionCode
+                      ? release.version
+                      : '0.4.1',
+                  'versionCode': installedVersion,
+                  'signingCertificateSha256': 'A' * 64,
+                  'sdk': 36,
+                  'supportedAbis': ['arm64-v8a'],
+                };
+              case 'updateDirectory':
+                return updates.path;
+              case 'canInstallPackages':
+                return true;
+              case 'installVerifiedApk':
+                installRequests++;
+                return true;
+              default:
+                return null;
+            }
+          });
+      final service = _UpdateServiceWithoutFileIo(updates);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+          child: MaterialApp(
+            home: AppUpdatePage(
+              updateService: service,
+              updateBridge: AndroidUpdateBridge(channel: channel),
+              initialDevice: _testDevice(),
+              initialDownloadedFile: pendingApk,
+              initialResult: AndroidUpdateCheckResult(
+                AndroidUpdateStatus.updateAvailable,
+                release: release,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Download complete · Install'));
+      await tester.tap(find.text('Download complete · Install'));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pumpAndSettle();
+      expect(installRequests, 1);
+      expect(
+        find.text('Android is waiting for your confirmation'),
+        findsOneWidget,
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Android is waiting for your confirmation'),
+        findsNothing,
+      );
+      expect(find.text('Download complete · Install'), findsOneWidget);
+      expect(
+        find.text(
+          'The update was not installed. Your current app and saved schedule are unchanged. You can try again later.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+      expect(
+        (await database.getPreferences())['app_update_pending_apk'],
+        isNotNull,
+      );
+
+      await tester.tap(find.text('Download complete · Install'));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pumpAndSettle();
+      expect(installRequests, 2);
+      installedVersion = release.versionCode;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(release.version), findsOneWidget);
+      expect(
+        find.text('You have the latest accepted version.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Android is waiting for your confirmation'),
+        findsNothing,
+      );
+      expect(find.text('Download complete · Install'), findsNothing);
+      expect(
+        (await database.getPreferences())['app_update_pending_apk'],
+        isNull,
+      );
+    },
+  );
+}
+
+AndroidUpdateDeviceProfile _testDevice() => AndroidUpdateDeviceProfile(
+  packageName: 'app.shiftstudy.mobile',
+  versionName: '0.4.1',
+  versionCode: 62003,
+  signingCertificateSha256: 'A' * 64,
+  sdk: 36,
+  supportedAbis: ['arm64-v8a'],
+);
+
+class _UpdateServiceWithoutFileIo extends AndroidUpdateService {
+  _UpdateServiceWithoutFileIo(Directory directory)
+    : super(updateDirectory: directory);
+
+  @override
+  Future<void> verifyDownloadedApk(
+    File file,
+    AndroidReleaseManifest release,
+  ) async {}
+}
+
+AndroidReleaseManifest _testRelease(List<int> bytes) =>
+    AndroidReleaseManifest.parse(_manifestJson(bytes));
+
+Map<String, Object?> _manifestJson(List<int> bytes) => {
+  'schemaVersion': 2,
+  'available': true,
+  'applicationId': 'app.shiftstudy.mobile',
+  'version': '0.4.2',
+  'versionCode': 62004,
+  'signingCertificateSha256': 'A' * 64,
+  'minimumSdk': 26,
+  'architectures': ['arm64-v8a'],
+  'apkUrl': 'https://drive.google.com/uc?export=download&id=test-file',
+  'apkSha256': sha256.convert(bytes).toString().toUpperCase(),
+  'apkSizeBytes': bytes.length,
+  'releaseNotes': ['Synthetic test update.'],
+  'compatibilityNotice': null,
+};

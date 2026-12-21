@@ -1,4 +1,6 @@
+import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -7,18 +9,37 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/platform/local_reminders.dart';
+import 'package:shift_study/platform/notification_settings_bridge.dart';
 import 'package:shift_study/platform/startup_appearance_bridge.dart';
+import 'package:shift_study/platform/widget_pin_requester.dart';
 import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/screens/appearance_settings_page.dart';
+import 'package:shift_study/presentation/screens/app_settings_page.dart';
+import 'package:shift_study/presentation/screens/notifications_settings_page.dart';
 import 'package:shift_study/presentation/screens/settings_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // These tests each use a new, isolated in-memory executor. Drift's global
+  // instance counter warns after the first ScheduleDatabase even though the
+  // databases do not share an executor, so silence that known-safe test setup.
+  final previousMultipleDatabaseWarningSetting =
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases;
+  setUpAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+  tearDownAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases =
+        previousMultipleDatabaseWarningSetting;
+  });
   const channel = MethodChannel('app.shiftstudy/widget');
-  const appVersionChannel = MethodChannel('app.shiftstudy/app_version');
   const startupAppearanceChannel = MethodChannel(
     'app.shiftstudy/launcher_icon',
   );
   const notificationSettingsChannel = MethodChannel('app.shiftstudy/settings');
+  const locationChannel = MethodChannel('app.shiftstudy/location');
+  const versionChannel = MethodChannel('app.shiftstudy/app_version');
+  const deviceProfileChannel = MethodChannel('app.shiftstudy/app_updates');
   var requestCount = 0;
   var settingsOpenCount = 0;
   var notificationWasRequested = false;
@@ -28,15 +49,55 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(appVersionChannel, null);
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(startupAppearanceChannel, null);
     StartupAppearanceBridge.resetForTesting();
     settingsOpenCount = 0;
     notificationWasRequested = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(notificationSettingsChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(locationChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      ..setMockMethodCallHandler(versionChannel, null)
+      ..setMockMethodCallHandler(deviceProfileChannel, null);
   });
+
+  Future<void> openMoreSection(WidgetTester tester, String title) async {
+    title = switch (title) {
+      'Plan' || 'Your planner' => 'Plan & organize',
+      'StudyShift' || 'Your data' || 'About' => 'App',
+      _ => title,
+    };
+    for (
+      var attempt = 0;
+      attempt < 3 && find.byType(SettingsPage).evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+    final section = find.text(title);
+    final listView = find.byType(ListView).first;
+    for (
+      var attempt = 0;
+      attempt < 20 && section.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.drag(listView, const Offset(0, -240));
+      await tester.pumpAndSettle();
+    }
+    expect(section, findsWidgets);
+    await tester.ensureVisible(section.last);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openAppSettings(WidgetTester tester) async {
+    await openMoreSection(tester, 'App');
+    await tester.tap(find.widgetWithText(ListTile, 'Settings').last);
+    await tester.pumpAndSettle();
+    expect(find.text('General'), findsOneWidget);
+    expect(find.text('Appearance'), findsOneWidget);
+  }
 
   testWidgets('More uses concise helper text for its planning tools', (
     tester,
@@ -65,13 +126,39 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Search your schedule'), findsOneWidget);
-    expect(find.text('Add or configure a widget'), findsOneWidget);
-    expect(find.text('Manage reminders'), findsOneWidget);
+    await openMoreSection(tester, 'Plan & organize');
+    expect(find.text('Search your schedule'), findsNothing);
+    expect(find.textContaining('touch and hold'), findsNothing);
+    expect(find.text('Data & storage'), findsOneWidget);
+    await openMoreSection(tester, 'Calendar');
     expect(find.text('Smart Import'), findsOneWidget);
-    expect(find.text('Export as an iCalendar file'), findsOneWidget);
-    expect(find.text('Location and Today’s forecast'), findsOneWidget);
-    expect(find.text('Daily standard hours by employer'), findsOneWidget);
+    expect(find.text('Export calendar'), findsOneWidget);
+    await openMoreSection(tester, 'App');
+    expect(
+      find.text('Appearance, notifications, privacy and updates'),
+      findsNothing,
+    );
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1400));
+    await tester.pumpAndSettle();
+    await openMoreSection(tester, 'Your planner');
+    await tester.ensureVisible(find.text('Planner setup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Planner setup'), findsOneWidget);
+    expect(find.text('Work and study settings'), findsNothing);
+    expect(find.text('Work overtime rules'), findsNothing);
+    await tester.tap(find.text('Planner setup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Work & study profile'), findsOneWidget);
+    expect(find.text('Work directory'), findsOneWidget);
+    expect(find.text('Work overtime rules'), findsOneWidget);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -1800));
+    await tester.pumpAndSettle();
+    expect(find.text('Stored on this device'), findsNothing);
+    expect(
+      find.text('Works offline. No account or cloud service.'),
+      findsNothing,
+    );
+    expect(find.text('StudyShift · private alpha'), findsNothing);
   });
 
   testWidgets('More opens employer-specific overtime rules', (tester) async {
@@ -98,13 +185,101 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -900));
+    await tester.pumpAndSettle();
+    await openMoreSection(tester, 'Your planner');
+    await tester.ensureVisible(find.text('Planner setup'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Planner setup'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Work overtime rules'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Work overtime rules'));
     await tester.pumpAndSettle();
 
-    expect(find.text('No employer rules saved'), findsOneWidget);
+    expect(find.text('No employer rule is saved'), findsOneWidget);
     expect(find.text('Add employer rule'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('More opens the configurable Work Directory', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(
+            body: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -900));
+    await tester.pumpAndSettle();
+    await openMoreSection(tester, 'Your planner');
+    await tester.ensureVisible(find.text('Planner setup'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Planner setup'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Work directory'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Work directory'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose the work details you use.'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('More opens optional work and study profile', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(
+            body: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -520));
+    await tester.pumpAndSettle();
+    await openMoreSection(tester, 'Your planner');
+    await tester.tap(find.text('Planner setup'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Work & study profile'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Personalize your planner'), findsOneWidget);
+    expect(find.byKey(const ValueKey('work-industry')), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('study-institution')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -134,6 +309,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openMoreSection(tester, 'Calendar');
     await tester.tap(find.text('Smart Import'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Import history'));
@@ -150,6 +326,14 @@ void main() {
   testWidgets(
     'Notifications shows permission state before requesting or opening settings',
     (tester) async {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(locationChannel, (call) async {
+            expect(call.method, 'hasApproximateLocationPermission');
+            return false;
+          });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(notificationSettingsChannel, (call) async {
             switch (call.method) {
@@ -175,7 +359,10 @@ void main() {
           }),
           localReminderServiceProvider.overrideWith(
             (ref) => _PermissionPrompt(
-              onRequest: () => requestCount++,
+              onRequest: () {
+                requestCount++;
+                notificationWasRequested = true;
+              },
               permissions: const ReminderPermissionResult(
                 notificationsAllowed: false,
                 exactTimingAllowed: false,
@@ -199,13 +386,34 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Notifications'));
+      await openAppSettings(tester);
+      await tester.tap(find.text('Notifications & reminders'));
       await tester.pumpAndSettle();
-      expect(find.text('Notifications'), findsWidgets);
+      expect(find.text('Permissions'), findsWidgets);
+      expect(
+        find.text(
+          'Access is requested only when you use a feature that needs it.',
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Not enabled yet'), findsOneWidget);
       expect(find.text('Exact timing is off'), findsOneWidget);
+      expect(
+        find.text('Choose which event reminders can appear.'),
+        findsNothing,
+      );
+      expect(
+        find.text('Set reminders on events. Battery Saver may delay them.'),
+        findsNothing,
+      );
+      expect(find.text('Android may delay reminders.'), findsOneWidget);
       expect(find.text('Allow notifications'), findsOneWidget);
       expect(find.text('Open notification settings'), findsNothing);
+
+      await tester.drag(find.byType(ListView).last, const Offset(0, -420));
+      await tester.pumpAndSettle();
+      expect(find.text('Approximate location'), findsOneWidget);
+      expect(find.text('Weather & location settings'), findsOneWidget);
       expect(find.text('Open exact alarm settings'), findsOneWidget);
       expect(requestCount, 0);
       expect(settingsOpenCount, 0);
@@ -222,6 +430,185 @@ void main() {
       await tester.tap(find.text('Open notification settings'));
       await tester.pumpAndSettle();
       expect(settingsOpenCount, 2);
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    },
+  );
+
+  testWidgets('Notifications exposes a blocked schedule reminder channel', (
+    tester,
+  ) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      ..setMockMethodCallHandler(locationChannel, (call) async => false)
+      ..setMockMethodCallHandler(notificationSettingsChannel, (call) async {
+        return switch (call.method) {
+          'notificationDiagnostics' => {
+            'notificationsEnabled': true,
+            'reminderChannelExists': true,
+            'reminderChannelEnabled': false,
+            'exactAlarmsAllowed': true,
+          },
+          'wasNotificationPermissionRequested' => true,
+          'openNotificationSettings' => ++settingsOpenCount > 0,
+          _ => null,
+        };
+      });
+    final container = ProviderContainer(
+      overrides: [
+        localReminderServiceProvider.overrideWithValue(
+          _PermissionPrompt(
+            onRequest: () {},
+            permissions: const ReminderPermissionResult(
+              notificationsAllowed: true,
+              exactTimingAllowed: true,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light().copyWith(platform: TargetPlatform.android),
+          home: NotificationsSettingsPage(
+            settings: const NotificationSettingsBridge(
+              isWeb: false,
+              platform: TargetPlatform.android,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Schedule reminder channel'), findsOneWidget);
+    expect(find.text('Blocked in Android settings'), findsOneWidget);
+    expect(find.text('Manage reminder notifications'), findsOneWidget);
+
+    await tester.tap(find.text('Manage reminder notifications'));
+    await tester.pumpAndSettle();
+    expect(settingsOpenCount, 1);
+    debugDefaultTargetPlatformOverride = previousPlatform;
+  });
+
+  testWidgets(
+    'non-Android Permissions page explains unavailable OS controls without channel calls',
+    (tester) async {
+      final notificationCalls = <String>[];
+      var permissionReadCount = 0;
+      var notificationRequestCount = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(notificationSettingsChannel, (call) async {
+            notificationCalls.add(call.method);
+            return false;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(locationChannel, (call) async {
+            expect(call.method, 'hasApproximateLocationPermission');
+            return false;
+          });
+      final reminderService = _PermissionPrompt(
+        onRequest: () => notificationRequestCount++,
+        onRead: () => permissionReadCount++,
+        permissions: const ReminderPermissionResult(
+          notificationsAllowed: false,
+          exactTimingAllowed: false,
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          localReminderServiceProvider.overrideWithValue(reminderService),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: NotificationsSettingsPage(
+              settings: const NotificationSettingsBridge(
+                isWeb: false,
+                platform: TargetPlatform.iOS,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Android notification controls unavailable'),
+        findsOneWidget,
+      );
+      expect(find.text('Notification permission'), findsNothing);
+      expect(find.text('Exact reminder timing'), findsNothing);
+      expect(find.text('Allow notifications'), findsNothing);
+      expect(find.text('Open notification settings'), findsNothing);
+      expect(find.text('Open exact alarm settings'), findsNothing);
+      expect(find.text('Approximate location'), findsOneWidget);
+      expect(find.text('Weather & location settings'), findsOneWidget);
+      expect(permissionReadCount, 0);
+      expect(notificationRequestCount, 0);
+      expect(notificationCalls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'missing Android settings channel shows a safe unavailable message',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            notificationSettingsChannel,
+            (call) async => throw MissingPluginException(call.method),
+          );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(locationChannel, (call) async => false);
+      final container = ProviderContainer(
+        overrides: [
+          localReminderServiceProvider.overrideWithValue(
+            _PermissionPrompt(
+              onRequest: () {},
+              permissions: const ReminderPermissionResult(
+                notificationsAllowed: false,
+                exactTimingAllowed: false,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: NotificationsSettingsPage(
+              settings: const NotificationSettingsBridge(
+                isWeb: false,
+                platform: TargetPlatform.android,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not enabled yet'), findsOneWidget);
+      expect(find.text('Open exact alarm settings'), findsOneWidget);
+      await tester.tap(find.text('Open exact alarm settings'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Android settings could not be opened.'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -249,13 +636,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openAppSettings(tester);
     await tester.tap(find.text('Weather & location'));
     await tester.pumpAndSettle();
 
     expect(find.text('Local weather'), findsOneWidget);
     expect(find.text('Show weather on Today'), findsOneWidget);
     expect(find.text('Use my location'), findsOneWidget);
-    expect(find.text('Choose a place manually'), findsOneWidget);
+    expect(find.text('Search for a place'), findsOneWidget);
+    expect(find.text('Search by town or city'), findsOneWidget);
   });
 
   testWidgets('More groups schedule, calendar, and daily tools separately', (
@@ -292,47 +681,111 @@ void main() {
 
     expect(find.text('Plan & organize'), findsOneWidget);
     expect(find.text('Calendar'), findsOneWidget);
-    expect(find.text('Notifications & weather'), findsOneWidget);
+    expect(find.text('Settings'), findsWidgets);
+    expect(find.text('Find an event'), findsOneWidget);
+    expect(find.byType(ExpansionTile), findsNothing);
+    expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
 
-    final planCard = find
-        .ancestor(of: find.text('Find an event'), matching: find.byType(Card))
-        .first;
-    expect(tester.getSize(planCard).height, lessThan(220));
-    expect(
-      find.descendant(of: planCard, matching: find.text('Home-screen widget')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: planCard, matching: find.text('Smart Import')),
-      findsNothing,
-    );
+    await openMoreSection(tester, 'Plan & organize');
+    expect(find.byType(Card), findsNothing);
+    expect(find.text('Home-screen widgets'), findsOneWidget);
+    expect(find.text('Planner setup'), findsOneWidget);
+    expect(find.byType(ExpansionTile), findsNothing);
 
-    final calendarCard = find
-        .ancestor(of: find.text('Smart Import'), matching: find.byType(Card))
-        .first;
-    expect(tester.getSize(calendarCard).height, lessThan(220));
-    expect(
-      find.descendant(of: calendarCard, matching: find.text('Export calendar')),
-      findsOneWidget,
+    await openMoreSection(tester, 'Calendar');
+    expect(find.text('Export calendar'), findsOneWidget);
+    expect(find.text('Weather & location'), findsNothing);
+    expect(find.byType(Card), findsNothing);
+    expect(find.byType(ExpansionTile), findsNothing);
+
+    await openAppSettings(tester);
+    expect(find.text('Weather & location'), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(find.text('Notifications & reminders'), findsOneWidget);
+    expect(find.byType(ExpansionTile), findsNothing);
+  });
+
+  testWidgets('Settings is a child route and Back returns to More', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      ..setMockMethodCallHandler(versionChannel, (call) async {
+        return {'name': '0.4.1-review', 'code': 62004};
+      })
+      ..setMockMethodCallHandler(deviceProfileChannel, (call) async {
+        return {
+          'packageName': 'app.shiftstudy.mobile.review',
+          'versionName': '0.4.1-review',
+          'versionCode': 62004,
+          'sdk': 36,
+          'supportedAbis': ['arm64-v8a'],
+        };
+      })
+      ..setMockMethodCallHandler(notificationSettingsChannel, (call) async {
+        expect(call.method, 'notificationDiagnostics');
+        return {
+          'notificationsEnabled': true,
+          'reminderChannelExists': true,
+          'reminderChannelEnabled': true,
+          'exactAlarmsAllowed': true,
+        };
+      });
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
     );
-    expect(
-      find.descendant(
-        of: calendarCard,
-        matching: find.text('Weather & location'),
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light().copyWith(platform: TargetPlatform.android),
+          home: const Scaffold(
+            body: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
       ),
-      findsNothing,
     );
+    await tester.pumpAndSettle();
+    await openAppSettings(tester);
 
-    final dailyToolsCard = find
-        .ancestor(of: find.text('Notifications'), matching: find.byType(Card))
-        .first;
-    expect(
-      find.descendant(
-        of: dailyToolsCard,
-        matching: find.text('Weather & location'),
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Time format'), findsNothing);
+    final advanced = find.text('Advanced');
+    for (
+      var attempt = 0;
+      attempt < 10 && advanced.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.drag(find.byType(ListView).last, const Offset(0, -220));
+      await tester.pumpAndSettle();
+    }
+    expect(advanced, findsOneWidget);
+    await tester.ensureVisible(advanced);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Advanced'));
+    await tester.pumpAndSettle();
+    expect(find.text('Debug information'), findsOneWidget);
+    await tester.tap(find.text('Debug information'));
+    await tester.pumpAndSettle();
+    expect(find.text('App information'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byType(AppSettingsPage), findsNothing);
   });
 
   testWidgets('color theme selection persists its selected palette', (
@@ -365,8 +818,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Color theme'));
-    await tester.tap(find.byType(DropdownButton<AccentTheme?>));
+    await openAppSettings(tester);
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Color theme'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Stylish Teal').last);
     await tester.pumpAndSettle();
@@ -375,7 +830,60 @@ void main() {
       (await PreferencesRepository(database).load()).accentTheme,
       AccentTheme.teal,
     );
-    expect(find.text('Stylish Teal'), findsNWidgets(2));
+    expect(find.text('Stylish Teal'), findsOneWidget);
+  });
+
+  testWidgets('appearance selection sheet scrolls on compact landscape', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(startupAppearanceChannel, (_) async => true);
+
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(1.3)),
+              child: const AppearanceSettingsPage(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('App theme'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SingleChildScrollView), findsOneWidget);
+    await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -96));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dark').last);
+    await tester.pumpAndSettle();
+
+    expect(
+      (await PreferencesRepository(database).load()).theme,
+      ThemePreference.dark,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -412,9 +920,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byType(DropdownButton<ThemePreference?>));
+      await openAppSettings(tester);
+      await tester.tap(find.text('Appearance'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(DropdownButton<ThemePreference?>));
+      await tester.tap(find.text('App theme'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Light').last);
       await tester.pumpAndSettle();
@@ -429,11 +938,16 @@ void main() {
     },
   );
 
-  testWidgets('More lets the owner choose which widget to pin', (tester) async {
+  testWidgets('More offers only the two schedule widget families', (
+    tester,
+  ) async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'activeInstances') return <Object?>[];
           expect(call.method, 'requestPin');
-          expect(call.arguments, {'family': 'week'});
+          expect(call.arguments, {
+            'family': requestCount == 0 ? 'today' : 'nextEvent',
+          });
           requestCount++;
           return true;
         });
@@ -462,13 +976,32 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Home-screen widget'));
+    await openMoreSection(tester, 'Plan & organize');
+    expect(find.textContaining('touch and hold'), findsNothing);
+    await tester.tap(find.text('Home-screen widgets'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No StudyShift widgets are on your Home screen yet.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Add a widget'));
     await tester.pumpAndSettle();
     expect(find.text('Add a StudyShift widget'), findsOneWidget);
+    expect(find.textContaining('touch and hold'), findsNothing);
     expect(find.text('Next event'), findsOneWidget);
-    expect(find.text('Today'), findsOneWidget);
-    expect(find.text('This week'), findsOneWidget);
-    await tester.tap(find.text('This week').last);
+    expect(find.text('Today’s schedule'), findsOneWidget);
+    expect(find.byType(RadioListTile<WidgetFamily>), findsNWidgets(2));
+    for (final legacyLabel in [
+      'Today’s schedule · expanded',
+      'This week',
+      'Month calendar',
+      'Work summary',
+      'Next class',
+      'Upcoming deadline',
+    ]) {
+      expect(find.text(legacyLabel), findsNothing);
+    }
+    await tester.tap(find.text('Today’s schedule'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
@@ -478,6 +1011,15 @@ void main() {
       find.text('Finish adding the widget in your launcher.'),
       findsOneWidget,
     );
+
+    await tester.tap(find.text('Add a widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Next event'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    expect(requestCount, 2);
   });
 
   testWidgets('Home-screen widget action is hidden off Android', (
@@ -507,66 +1049,26 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Home-screen widget'), findsNothing);
-  });
-
-  testWidgets('More opens About with the installed app version', (
-    tester,
-  ) async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(appVersionChannel, (call) async {
-          expect(call.method, 'getAppVersion');
-          return {'name': '0.1.0', 'code': 47};
-        });
-
-    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-    await PreferencesRepository(database).setAccentTheme(AccentTheme.violet);
-    final container = ProviderContainer(
-      overrides: [
-        scheduleDatabaseProvider.overrideWith((ref) {
-          ref.onDispose(database.close);
-          return database;
-        }),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          home: Scaffold(body: SettingsPage(mode: ScheduleMode.workAndSchool)),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.dragUntilVisible(
-      find.text('About StudyShift'),
-      find.byType(ListView),
-      const Offset(0, -240),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('About StudyShift'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Version 0.1.0 (47)'), findsOneWidget);
-    expect(find.text('Created by Jaylan Maynard'), findsOneWidget);
-    expect(find.text('Private by design'), findsNothing);
-    expect(
-      (tester.widget<Image>(find.byType(Image).first).image as AssetImage)
-          .assetName,
-      'assets/branding/studyshift-symbol-violet.png',
-    );
+    await openMoreSection(tester, 'Plan & organize');
+    expect(find.text('Home-screen widgets'), findsNothing);
   });
 }
 
 class _PermissionPrompt extends LocalReminderService {
-  _PermissionPrompt({required this.onRequest, required this.permissions});
+  _PermissionPrompt({
+    required this.onRequest,
+    required this.permissions,
+    this.onRead,
+  });
   final void Function() onRequest;
   final ReminderPermissionResult permissions;
+  final void Function()? onRead;
 
   @override
-  Future<ReminderPermissionResult> currentPermissions() async => permissions;
+  Future<ReminderPermissionResult> currentPermissions() async {
+    onRead?.call();
+    return permissions;
+  }
 
   @override
   Future<bool> requestNotificationPermission() async {

@@ -11,6 +11,7 @@ import 'screens/settings_page.dart';
 import 'screens/event_editor_page.dart';
 import 'widgets/schedule_details_sheet.dart';
 import 'widgets/navigation_page_track.dart';
+import 'widgets/study_shift_navigation_bar.dart';
 import 'widgets/shift_icon.dart';
 import 'widgets/shift_brand_mark.dart';
 
@@ -24,11 +25,38 @@ enum _ScheduleAddSelection {
   personal,
 }
 
-class ModeSetupPage extends ConsumerWidget {
+class ModeSetupPage extends ConsumerStatefulWidget {
   const ModeSetupPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ModeSetupPage> createState() => _ModeSetupPageState();
+}
+
+class _ModeSetupPageState extends ConsumerState<ModeSetupPage> {
+  ScheduleMode? _savingMode;
+
+  Future<void> _saveMode(ScheduleMode mode) async {
+    if (_savingMode != null) return;
+    setState(() => _savingMode = mode);
+    try {
+      await ref.read(preferencesRepositoryProvider).setScheduleMode(mode);
+      if (!mounted) return;
+      ref.read(scheduleModeTransitionProvider.notifier).begin(mode);
+      ref.invalidate(appPreferencesProvider);
+      if (mounted) setState(() => _savingMode = null);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _savingMode = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Your choice could not be saved. Try again.'),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final modes = [
       (
         ScheduleMode.workOnly,
@@ -94,14 +122,14 @@ class ModeSetupPage extends ConsumerWidget {
                     title: title,
                     detail: detail,
                     icon: icon,
-                    onTap: () async {
-                      await ref
-                          .read(preferencesRepositoryProvider)
-                          .setScheduleMode(mode);
-                      ref.invalidate(appPreferencesProvider);
-                    },
+                    isSaving: _savingMode == mode,
+                    onTap: _savingMode == null ? () => _saveMode(mode) : null,
                   ),
                   const SizedBox(height: 12),
+                ],
+                if (_savingMode != null) ...[
+                  const SizedBox(height: 4),
+                  const Center(child: Text('Saving your choice…')),
                 ],
                 const SizedBox(height: 16),
                 Row(
@@ -134,12 +162,14 @@ class _ModeChoice extends StatelessWidget {
     required this.title,
     required this.detail,
     required this.icon,
+    required this.isSaving,
     required this.onTap,
   });
   final String title;
   final String detail;
   final IconData icon;
-  final VoidCallback onTap;
+  final bool isSaving;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -167,7 +197,12 @@ class _ModeChoice extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            const Icon(Icons.arrow_forward_rounded),
+            isSaving
+                ? const SizedBox.square(
+                    dimension: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.arrow_forward_rounded),
           ],
         ),
       ),
@@ -251,9 +286,31 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   }
 
   @override
+  void didUpdateWidget(covariant ScheduleShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mode == widget.mode) return;
+
+    final items = _items;
+    if (!items.any((item) => item.destination == _selected)) {
+      _selected = _Destination.today;
+    }
+    final index = items.indexWhere((item) => item.destination == _selected);
+    _pageSettleController
+      ..stop()
+      ..value = 1;
+    _destinationSwipeDistance = 0;
+    _settleStart = index.toDouble();
+    _settleEnd = index.toDouble();
+    _gestureStartIndex = index;
+    _pagePosition.value = index.toDouble();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.invalidate(deviceTimeZoneIdProvider);
+      // Time can advance without any database stream emitting a change.
+      ref.invalidate(widgetSnapshotSyncProvider);
     }
     final today = CivilDate.fromDateTime(_now());
     final wasFollowingToday = _selectedDay == _lastKnownToday;
@@ -335,7 +392,9 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       onFocusDateChanged: (date) => setState(() => _selectedDay = date),
     ),
     _Destination.work => const WorkPage(),
-    _Destination.school => const StudyPage(),
+    // The shell owns the add action for Study. Keeping a second, context-aware
+    // button inside the empty-state panel creates duplicate add controls.
+    _Destination.school => const StudyPage(showEmptyStateAction: false),
     _Destination.plans => const PlansPage(),
     _Destination.more => SettingsPage(mode: widget.mode),
   };
@@ -366,7 +425,11 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     _settleToIndex(index, items);
   }
 
-  void _settleToIndex(int index, List<_NavItem> items) {
+  void _settleToIndex(
+    int index,
+    List<_NavItem> items, {
+    double? visualTargetIndex,
+  }) {
     if (index < 0 || index >= items.length) return;
     final destination = items[index].destination;
     if (_selected == destination &&
@@ -376,7 +439,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     final duration = AppMotion.duration(context, AppMotion.change);
     _pageSettleController.stop();
     _settleStart = _pagePosition.value;
-    _settleEnd = index.toDouble();
+    _settleEnd = visualTargetIndex ?? index.toDouble();
     setState(() => _selected = destination);
     if (duration <= Duration.zero) {
       _pagePosition.value = _settleEnd;
@@ -391,6 +454,10 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   void _handlePageSettleTick() {
     final progress = Curves.easeOutCubic.transform(_pageSettleController.value);
     _pagePosition.value = _settleStart + (_settleEnd - _settleStart) * progress;
+    if (_pageSettleController.value >= 1) {
+      final index = _items.indexWhere((item) => item.destination == _selected);
+      if (index >= 0) _pagePosition.value = index.toDouble();
+    }
   }
 
   void _startDestinationDrag() {
@@ -414,23 +481,26 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     _destinationSwipeDistance = distance;
     final items = _items;
     _pagePosition.value = (_gestureStartIndex - distance / width)
-        .clamp(0, items.length - 1)
+        .clamp(-1, items.length)
         .toDouble();
   }
 
   void _finishDestinationDrag(DragEndDetails details, List<_NavItem> items) {
     final velocity = details.primaryVelocity ?? 0;
     var targetIndex = _gestureStartIndex;
+    var visualTargetIndex = _gestureStartIndex.toDouble();
     if (_destinationSwipeDistance.abs() >= 80 || velocity.abs() >= 120) {
       final directionSource = _destinationSwipeDistance.abs() >= 80
           ? _destinationSwipeDistance
           : velocity;
-      targetIndex = (_gestureStartIndex + (directionSource < 0 ? 1 : -1)).clamp(
-        0,
-        items.length - 1,
-      );
+      visualTargetIndex = (_gestureStartIndex + (directionSource < 0 ? 1 : -1))
+          .clamp(-1, items.length)
+          .toDouble();
+      targetIndex =
+          ((visualTargetIndex.round() % items.length) + items.length) %
+          items.length;
     }
-    _settleToIndex(targetIndex, items);
+    _settleToIndex(targetIndex, items, visualTargetIndex: visualTargetIndex);
   }
 
   void _openReminderDestination(ReminderDestination destination) {
@@ -448,63 +518,37 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     if (_lastOpenedReminder == identity) return;
     _lastOpenedReminder = identity;
     _pendingReminderDestination = null;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      showScheduleDetails(
-        context,
-        ref,
-        occurrence.item,
-        occurrenceDate: occurrence.date,
-      );
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        if (_lastOpenedReminder == identity) _lastOpenedReminder = null;
+        return;
+      }
+      try {
+        await showScheduleDetails(
+          context,
+          ref,
+          occurrence.item,
+          occurrenceDate: occurrence.date,
+        );
+      } finally {
+        // Suppress duplicate taps while this detail page is open, but let a
+        // later tap reopen it after the user closes the page.
+        if (_lastOpenedReminder == identity) _lastOpenedReminder = null;
+      }
     });
   }
 
   bool get _canAdd => _selected != _Destination.more;
 
-  Future<void> _requestNotificationPermission() async {
-    final enable = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        icon: const Icon(Icons.notifications_active_outlined),
-        title: const Text('Shift and class reminders'),
-        content: const Text(
-          'StudyShift can notify you before events when you add a reminder. '
-          'Your schedule and reminders stay on this device.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Not now'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Enable reminders'),
-          ),
-        ],
-      ),
-    );
-    if (enable != true || !mounted) return;
-    var allowed = false;
-    try {
-      allowed = await ref
-          .read(localReminderServiceProvider)
-          .requestNotificationPermission();
-    } catch (_) {
-      if (!mounted) return;
-    }
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          allowed ? 'Reminder notifications are enabled.' : 'Notifications are off. You can allow them in Android settings.',
-        ),
-      ),
-    );
-  }
-
   Future<void> _add({CivilDate? initialDate}) async {
     if (_selected == _Destination.school) {
       await _addFromSchool(initialDate);
+      return;
+    }
+    if (_selected == _Destination.work ||
+        (_selected == _Destination.today &&
+            widget.mode == ScheduleMode.workOnly)) {
+      await _addFromWork(initialDate);
       return;
     }
     final directKind = switch (_selected) {
@@ -548,6 +592,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     ScheduleKind kind, {
     CivilDate? initialDate,
     DeadlineType? deadlineType,
+    WorkCategory? initialWorkCategory,
   }) async {
     if (!mounted) return;
     await Navigator.of(context).push<void>(
@@ -556,8 +601,86 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
           kind: kind,
           initialDate: initialDate,
           initialDeadlineType: deadlineType,
+          initialWorkCategory: initialWorkCategory,
         ),
       ),
+    );
+  }
+
+  Future<void> _addFromWork(CivilDate? initialDate) async {
+    const options = <({WorkCategory category, String label, IconData icon})>[
+      (
+        category: WorkCategory.shift,
+        label: 'Shift',
+        icon: Icons.work_outline_rounded,
+      ),
+      (
+        category: WorkCategory.callOut,
+        label: 'Call-out',
+        icon: Icons.event_available_outlined,
+      ),
+      (
+        category: WorkCategory.overtime,
+        label: 'Overtime',
+        icon: Icons.more_time_rounded,
+      ),
+      (
+        category: WorkCategory.training,
+        label: 'Training',
+        icon: Icons.school_outlined,
+      ),
+      (
+        category: WorkCategory.dayOff,
+        label: 'Day off',
+        icon: Icons.event_busy_rounded,
+      ),
+      (
+        category: WorkCategory.restDay,
+        label: 'Rest day',
+        icon: Icons.bedtime_outlined,
+      ),
+      (
+        category: WorkCategory.leave,
+        label: 'Leave',
+        icon: Icons.beach_access_outlined,
+      ),
+    ];
+    final category = await showModalBottomSheet<WorkCategory>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Add work entry',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                for (final option in options)
+                  ListTile(
+                    leading: Icon(option.icon),
+                    title: Text(option.label),
+                    onTap: () => Navigator.pop(context, option.category),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (category == null || !mounted) return;
+    await _openEventEditor(
+      ScheduleKind.work,
+      initialDate: initialDate,
+      initialWorkCategory: category,
     );
   }
 
@@ -699,9 +822,6 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       }
     });
     final items = _items;
-    if (!items.any((item) => item.destination == _selected)) {
-      _selected = _Destination.today;
-    }
     final selectedIndex = items.indexWhere(
       (item) => item.destination == _selected,
     );
@@ -713,16 +833,11 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
         .watch(scheduleItemsProvider)
         .maybeWhen(data: _hasVisibleScheduleEntries, orElse: () => false);
     final addTooltip = switch (_selected) {
-      _Destination.work => 'Add shift',
+      _Destination.work => 'Add work entry',
       _Destination.school => 'Add a class, assignment, or exam',
       _Destination.plans => 'Add plan',
       _Destination.week => 'Add event',
-      _Destination.today => switch (widget.mode) {
-        ScheduleMode.workOnly => 'Add shift',
-        ScheduleMode.schoolOnly => 'Add class',
-        ScheduleMode.personalPlanner => 'Add plan',
-        ScheduleMode.workAndSchool => 'Add event',
-      },
+      _Destination.today => 'Add event',
       _Destination.more => 'Add event',
     };
     return Scaffold(
@@ -755,24 +870,16 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
           ),
         ),
         actions: [
-          if (_selected == _Destination.today)
-            IconButton(
-              tooltip: 'Set up reminders',
-              onPressed: _requestNotificationPermission,
-              icon: const Icon(Icons.notifications_none_rounded),
-            ),
           if (_canAdd &&
-              (_selected == _Destination.today ||
-                  _selected == _Destination.week ||
+              _selected != _Destination.today &&
+              (_selected == _Destination.week ||
                   _selected == _Destination.work ||
                   compactHeight ||
                   hasVisibleEntries))
             IconButton(
               tooltip: addTooltip,
               onPressed: () => _add(
-                initialDate:
-                    _selected == _Destination.week ||
-                        _selected == _Destination.today
+                initialDate: _selected == _Destination.week
                     ? _selectedDay
                     : null,
               ),
@@ -816,6 +923,10 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
                         ),
                     ],
                   );
+                  // The week calendar has its own horizontal range/day
+                  // gestures. Keep its body gestures local; its app-bar title
+                  // remains the unambiguous route-swipe handle. Work and the
+                  // other destinations support swiping through the main tabs.
                   if (_selected == _Destination.week) {
                     return KeyedSubtree(
                       key: const Key('schedule-main-pages'),
@@ -840,7 +951,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       ),
       bottomNavigationBar: useNavigationRail
           ? null
-          : NavigationBar(
+          : StudyShiftNavigationBar(
               selectedIndex: selectedIndex,
               onDestinationSelected: (index) => _navigateToIndex(index, items),
               destinations: [

@@ -41,6 +41,16 @@ void main() {
     expect(theme.navigationBarTheme.indicatorColor, Colors.transparent);
   });
 
+  test('system bar icons keep contrast in light and dark appearance', () {
+    final light = AppTheme.light().appBarTheme.systemOverlayStyle!;
+    final dark = AppTheme.dark().appBarTheme.systemOverlayStyle!;
+
+    expect(light.statusBarIconBrightness, Brightness.dark);
+    expect(light.systemNavigationBarIconBrightness, Brightness.dark);
+    expect(dark.statusBarIconBrightness, Brightness.light);
+    expect(dark.systemNavigationBarIconBrightness, Brightness.light);
+  });
+
   test('dark appearance uses black surfaces with clear categories', () {
     final theme = AppTheme.dark();
     final palette = theme.extension<SchedulePalette>()!;

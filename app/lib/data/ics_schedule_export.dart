@@ -7,6 +7,7 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../domain/schedule.dart';
+import '../domain/work_details_text.dart';
 import '../domain/schedule_engine.dart';
 
 class IcsScheduleExport {
@@ -153,7 +154,7 @@ class IcsScheduleExport {
     final notes = [
       if (item.code?.trim().isNotEmpty ?? false) 'Code: ${item.code!.trim()}',
       if (item.codeMeaning?.trim().isNotEmpty ?? false)
-        'Code assignment / flights: ${item.codeMeaning!.trim()}',
+        'Work details: ${generalizeWorkDetails(item.codeMeaning!.trim())}',
       if (item.reportingInstruction?.trim().isNotEmpty ?? false)
         'Reporting instructions: ${item.reportingInstruction!.trim()}',
       if (item.notes?.trim().isNotEmpty ?? false) item.notes!.trim(),

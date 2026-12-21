@@ -4,11 +4,351 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/data/work_session_repository.dart';
 import 'package:shift_study/data/schedule_import_history_repository.dart';
+import 'package:shift_study/data/supervisor_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_occurrence_coworkers.dart';
 
 void main() {
+  test('roster replacement cannot erase completed actual work', () async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    final date = CivilDate(2026, 12, 16);
+    await repository.save(
+      ScheduleItem(
+        id: 'worked-shift',
+        kind: ScheduleKind.work,
+        title: 'Saved work',
+        startDate: date,
+        code: 'DA',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+        isCompleted: true,
+        actualIntervals: [
+          EventInterval.sameDay(startMinute: 540, endMinute: 660),
+        ],
+      ),
+    );
+    final incoming = ScheduleItem(
+      id: 'worked-shift',
+      kind: ScheduleKind.work,
+      title: 'New roster work',
+      startDate: date,
+      code: 'DA',
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 660)],
+      importProvenance: ScheduleImportProvenance(
+        format: 'csv-roster-table',
+        uid: 'roster-cell-worked-shift',
+        sourceName: 'synthetic.csv',
+        sourceText: 'Roster cell DA',
+        importedAt: DateTime.utc(2026, 12, 16),
+      ),
+    );
+    final newShift = ScheduleItem(
+      id: 'new-shift-before-conflict',
+      kind: ScheduleKind.work,
+      title: 'New roster shift',
+      startDate: CivilDate(2026, 12, 17),
+      code: 'DA',
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+      importProvenance: ScheduleImportProvenance(
+        format: 'csv-roster-table',
+        uid: 'roster-cell-new-shift',
+        sourceName: 'synthetic.csv',
+        sourceText: 'Roster cell DA',
+        importedAt: DateTime.utc(2026, 12, 16),
+      ),
+    );
+    await expectLater(
+      repository.applyRosterImport(
+        eventItems: [newShift, incoming],
+        coworkerUpdates: const [],
+        replaceExisting: true,
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    final saved = (await repository.getItems()).single;
+    expect(saved.isCompleted, isTrue);
+    expect(
+      saved.intervals.single,
+      EventInterval.sameDay(startMinute: 540, endMinute: 600),
+    );
+    expect(
+      saved.actualIntervals?.single,
+      EventInterval.sameDay(startMinute: 540, endMinute: 660),
+    );
+  });
+
+  test('identical roster reimport retains completed work', () async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    final date = CivilDate(2026, 12, 16);
+    await repository.save(
+      ScheduleItem(
+        id: 'completed-shift',
+        kind: ScheduleKind.work,
+        title: 'Completed saved shift',
+        startDate: date,
+        code: 'DA',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+        isCompleted: true,
+        actualIntervals: [
+          EventInterval.sameDay(startMinute: 540, endMinute: 660),
+        ],
+      ),
+    );
+    final incoming = ScheduleItem(
+      id: 'completed-shift',
+      kind: ScheduleKind.work,
+      title: 'Roster title',
+      startDate: date,
+      code: 'DA',
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+      importProvenance: ScheduleImportProvenance(
+        format: 'csv-roster-table',
+        uid: 'roster-cell-completed-shift',
+        sourceName: 'synthetic.csv',
+        sourceText: 'Roster cell DA',
+        importedAt: DateTime.utc(2026, 12, 16),
+      ),
+    );
+    final result = await repository.applyRosterImport(
+      eventItems: [incoming],
+      coworkerUpdates: const [],
+      replaceExisting: true,
+    );
+    expect(result.skipped, 1);
+    expect(result.replaced, 0);
+    final retained = (await repository.getItems()).single;
+    expect(retained.title, 'Completed saved shift');
+    expect(retained.isCompleted, isTrue);
+    expect(
+      retained.actualIntervals?.single,
+      EventInterval.sameDay(startMinute: 540, endMinute: 660),
+    );
+  });
+
+  test('roster replacement cannot move a running shift', () async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    final sessions = WorkSessionRepository(database);
+    final date = CivilDate(2026, 12, 16);
+    final saved = ScheduleItem(
+      id: 'running-shift',
+      kind: ScheduleKind.work,
+      title: 'Running shift',
+      startDate: date,
+      code: 'DA',
+      timeZoneId: 'America/Barbados',
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+    );
+    await repository.save(saved);
+    final active = await sessions.startScheduled(
+      saved,
+      date,
+      startedAt: DateTime.utc(2026, 12, 16, 13),
+    );
+    final incoming = ScheduleItem(
+      id: saved.id,
+      kind: ScheduleKind.work,
+      title: 'Moved roster shift',
+      startDate: date,
+      code: 'DA',
+      timeZoneId: 'America/Barbados',
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 660)],
+      importProvenance: ScheduleImportProvenance(
+        format: 'csv-roster-table',
+        uid: 'roster-cell-running-shift',
+        sourceName: 'synthetic.csv',
+        sourceText: 'Roster cell DA',
+        importedAt: DateTime.utc(2026, 12, 16),
+      ),
+    );
+    await expectLater(
+      repository.applyRosterImport(
+        eventItems: [incoming],
+        coworkerUpdates: const [],
+        replaceExisting: true,
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect((await sessions.getForOccurrence(saved.id, date))?.id, active.id);
+    expect(
+      (await repository.getItems()).single.intervals.single,
+      EventInterval.sameDay(startMinute: 540, endMinute: 600),
+    );
+  });
+
+  test(
+    'accepted sourced CSV shift materializes one dated coworker link',
+    () async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final repository = ScheduleRepository(database);
+      final shift = ScheduleItem(
+        id: 'synthetic-csv-owner',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic shift',
+        startDate: CivilDate(2026, 12, 16),
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 1020)],
+        timeZoneId: 'America/Barbados',
+        code: 'A1',
+        coworkers: const ['Synthetic Coworker'],
+        importProvenance: ScheduleImportProvenance(
+          format: 'Shift & Study CSV v1',
+          uid: 'synthetic-owner-row',
+          sourceName: 'synthetic.csv',
+          sourceText: 'synthetic source row',
+          importedAt: DateTime.utc(2026, 12, 15),
+        ),
+      );
+      for (var pass = 0; pass < 2; pass++) {
+        await repository.applyRosterImport(
+          eventItems: [shift],
+          coworkerUpdates: const [],
+          replaceExisting: false,
+        );
+      }
+      expect((await repository.getItems()).single.coworkers, [
+        'Synthetic Coworker',
+      ]);
+      final links = await database
+          .select(database.workOccurrenceCoworkerRows)
+          .get();
+      expect(links, hasLength(1));
+      expect(links.single.shiftItemId, shift.id);
+      expect(links.single.occurrenceDate, '2026-12-16');
+      expect(links.single.rosterCode, 'A1');
+      expect(links.single.coworkersJson, '["Synthetic Coworker"]');
+      final gridShift = ScheduleItem(
+        id: 'roster-ocr-synthetic-cell',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic grid shift',
+        startDate: CivilDate(2026, 12, 17),
+        intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 1080)],
+        timeZoneId: 'America/Barbados',
+        code: 'PM',
+        coworkers: const ['Synthetic Grid Coworker'],
+        importProvenance: ScheduleImportProvenance(
+          format: 'pdf-ocr',
+          uid: 'roster-cell-synthetic-cell',
+          sourceName: 'synthetic-grid.pdf',
+          sourceText: 'Roster cell PM',
+          importedAt: DateTime.utc(2026, 12, 15),
+        ),
+      );
+      final genericOcr = ScheduleItem(
+        id: 'synthetic-free-text',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic free text',
+        startDate: CivilDate(2026, 12, 18),
+        intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 1080)],
+        timeZoneId: 'America/Barbados',
+        code: 'PM',
+        coworkers: const ['Unverified Name'],
+        importProvenance: ScheduleImportProvenance(
+          format: 'pdf-ocr',
+          uid: 'free-text',
+          sourceName: 'synthetic.pdf',
+          sourceText: 'Unstructured text',
+          importedAt: DateTime.utc(2026, 12, 15),
+        ),
+      );
+      final correctedCell = ScheduleItem(
+        id: 'roster-correction-synthetic-cell',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Corrected roster shift',
+        startDate: CivilDate(2026, 12, 19),
+        intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 840)],
+        timeZoneId: 'America/Barbados',
+        code: 'Z9',
+        coworkers: const ['Confirmed Cell Coworker'],
+        importProvenance: ScheduleImportProvenance(
+          format: 'csv-roster-table',
+          uid: 'roster-correction-synthetic-cell',
+          sourceName: 'synthetic-correction.csv',
+          sourceText: 'Roster cell Z9 corrected to Z9',
+          importedAt: DateTime.utc(2026, 12, 15),
+        ),
+      );
+      await repository.applyRosterImport(
+        eventItems: [gridShift, genericOcr, correctedCell],
+        coworkerUpdates: const [],
+        replaceExisting: false,
+      );
+      final afterGrid = await database
+          .select(database.workOccurrenceCoworkerRows)
+          .get();
+      expect(afterGrid, hasLength(3));
+      expect(
+        afterGrid
+            .singleWhere((row) => row.shiftItemId == gridShift.id)
+            .coworkersJson,
+        '["Synthetic Grid Coworker"]',
+      );
+      expect(
+        afterGrid
+            .singleWhere((row) => row.shiftItemId == correctedCell.id)
+            .coworkersJson,
+        '["Confirmed Cell Coworker"]',
+      );
+      expect(afterGrid.any((row) => row.shiftItemId == genericOcr.id), isFalse);
+    },
+  );
+  test(
+    'roster import preserves distinct supervisors with the same name',
+    () async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final repository = ScheduleRepository(database);
+      final supervisors = [
+        const SupervisorProfile(
+          id: 'synthetic-roster-supervisor-row-1',
+          name: 'Alex Lee',
+          type: SupervisorType.permanent,
+        ),
+        const SupervisorProfile(
+          id: 'synthetic-roster-supervisor-row-2',
+          name: 'Alex Lee',
+          type: SupervisorType.acting,
+        ),
+      ];
+
+      await repository.applyRosterImport(
+        eventItems: const [],
+        coworkerUpdates: const [],
+        supervisorProfiles: supervisors,
+        replaceExisting: false,
+      );
+      await repository.applyRosterImport(
+        eventItems: const [],
+        coworkerUpdates: const [],
+        supervisorProfiles: supervisors,
+        replaceExisting: false,
+      );
+
+      final saved = await SupervisorRepository(database).getItems();
+      expect(saved, hasLength(2));
+      expect(saved.map((profile) => profile.name), everyElement('Alex Lee'));
+      expect(
+        saved.map((profile) => profile.type),
+        containsAll([SupervisorType.permanent, SupervisorType.acting]),
+      );
+      expect(saved.map((profile) => profile.id).toSet(), {
+        'synthetic-roster-supervisor-row-1',
+        'synthetic-roster-supervisor-row-2',
+      });
+    },
+  );
+
   test(
     'roster import saves coworkers to one recurring occurrence only',
     () async {
@@ -58,6 +398,57 @@ void main() {
       expect(rows.single.coworkersJson, '["Synthetic Coworker"]');
     },
   );
+
+  test('roster reimport backfills a legacy shift coworker link without duplicating it', () async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    final legacyShift = ScheduleItem(
+      id: 'synthetic-legacy-roster-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Synthetic saved PM shift',
+      startDate: CivilDate(2026, 12, 2),
+      intervals: [EventInterval.overnight(startMinute: 960, endMinute: 60)],
+      timeZoneId: 'America/Barbados',
+      code: 'PM',
+      employerName: 'Synthetic employer',
+    );
+    await repository.save(legacyShift);
+
+    final rosterCell = WorkOccurrenceCoworkers(
+      shiftItemId: legacyShift.id,
+      occurrenceDate: legacyShift.startDate,
+      rosterCode: 'PM',
+      employerName: 'Synthetic employer',
+      coworkers: const ['Jordan Sample', 'Riley Taylor', 'jordan sample'],
+    );
+
+    for (var import = 0; import < 2; import++) {
+      await repository.applyRosterImport(
+        eventItems: const [],
+        coworkerUpdates: const [],
+        occurrenceCoworkerUpdates: [rosterCell],
+        replaceExisting: false,
+      );
+    }
+
+    final savedItems = await repository.getItems();
+    expect(savedItems, hasLength(1));
+    expect(savedItems.single.id, legacyShift.id);
+    expect(savedItems.single.title, legacyShift.title);
+    expect(savedItems.single.intervals, legacyShift.intervals);
+    expect(savedItems.single.coworkers, isEmpty);
+
+    final savedLinks = await database
+        .select(database.workOccurrenceCoworkerRows)
+        .get();
+    expect(savedLinks, hasLength(1));
+    expect(savedLinks.single.shiftItemId, legacyShift.id);
+    expect(savedLinks.single.occurrenceDate, '2026-12-02');
+    expect(savedLinks.single.rosterCode, 'PM');
+    expect(savedLinks.single.coworkersJson, '["Jordan Sample","Riley Taylor"]');
+  });
 
   test(
     'import provenance persists and matching event replacement is explicit',
@@ -451,6 +842,41 @@ void main() {
       expect(restored[leave.id]!.workCategory, WorkCategory.leave);
       expect(restored[leave.id]!.hasNoTime, isTrue);
       expect(restored[leave.id]!.intervals, isEmpty);
+    },
+  );
+
+  test(
+    'call-out is a timed work category appended after legacy values',
+    () async {
+      expect(WorkCategory.shift.index, 0);
+      expect(WorkCategory.training.index, 1);
+      expect(WorkCategory.restDay.index, 2);
+      expect(WorkCategory.leave.index, 3);
+      expect(WorkCategory.dayOff.index, 4);
+      expect(WorkCategory.overtime.index, 5);
+
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final item = ScheduleItem(
+        id: 'synthetic-call-out',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.callOut,
+        title: 'Call-out shift',
+        startDate: CivilDate(2026, 12, 5),
+        timeZoneId: 'America/Barbados',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 780)],
+        employerName: 'Synthetic workplace',
+      );
+
+      await ScheduleRepository(database).save(item);
+
+      final restored = (await ScheduleRepository(database).getItems()).single;
+      expect(WorkCategory.callOut.index, 6);
+      expect(WorkCategory.callOut.isAllDay, isFalse);
+      expect(restored.workCategory, WorkCategory.callOut);
+      expect(restored.intervals, item.intervals);
+      expect(restored.employerName, item.employerName);
+      expect(restored.supportsCompletionTracking, isTrue);
     },
   );
 

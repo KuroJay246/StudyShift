@@ -54,8 +54,17 @@ class _CoworkerRosterImportPageState
               'Choose a .csv or .xlsx coworker roster file.',
             );
       final saved = await ref.read(scheduleRepositoryProvider).getItems();
+      final occurrenceAssignments = await ref
+          .read(workOccurrenceCoworkerRepositoryProvider)
+          .getAll();
       final matches = parsed.assignments
-          .map((assignment) => _matcher.match(assignment, saved))
+          .map(
+            (assignment) => _matcher.match(
+              assignment,
+              saved,
+              occurrenceAssignments: occurrenceAssignments,
+            ),
+          )
           .toList(growable: false);
       if (!mounted) return;
       setState(() {

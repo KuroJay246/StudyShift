@@ -1,0 +1,845 @@
+import 'dart:convert';
+
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/application/dependencies.dart';
+import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/presentation/screens/schedule_import_page.dart';
+
+const _ics = '''BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//StudyShift//Synthetic test//EN
+BEGIN:VEVENT
+DTSTAMP:20261130T120000Z
+UID:synthetic-chemistry-lecture
+DTSTART;TZID=America/Barbados:20261201T090000
+DTEND;TZID=America/Barbados:20261201T100000
+SUMMARY:Chemistry lecture
+END:VEVENT
+END:VCALENDAR''';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const fileChannel = MethodChannel('app.shiftstudy/import');
+  const draftChannel = MethodChannel('app.shiftstudy/import_draft');
+  final platformDraft = <String?>[null];
+  final selectedFile = <String, Object?>{};
+
+  setUp(() {
+    platformDraft[0] = null;
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-classes.ics',
+        'bytes': Uint8List.fromList(utf8.encode(_ics)),
+        'sourceUri': null,
+      });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      ..setMockMethodCallHandler(fileChannel, (call) async {
+        if (call.method == 'openImport') {
+          return Map<String, Object?>.from(selectedFile);
+        }
+        if (call.method == 'readDraftSource') {
+          return {'name': selectedFile['name'], 'bytes': selectedFile['bytes']};
+        }
+        return null;
+      })
+      ..setMockMethodCallHandler(draftChannel, (call) async {
+        switch (call.method) {
+          case 'load':
+            return platformDraft[0];
+          case 'save':
+            platformDraft[0] = call.arguments as String;
+            return true;
+          case 'clear':
+            platformDraft[0] = null;
+            return true;
+          default:
+            throw MissingPluginException();
+        }
+      });
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      ..setMockMethodCallHandler(fileChannel, null)
+      ..setMockMethodCallHandler(draftChannel, null);
+  });
+
+  testWidgets('resumes a staged review without applying it to the schedule', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chemistry lecture'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+
+    expect(platformDraft[0], isNotNull);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    final saved = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+    expect(saved['version'], 1);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('Resume Smart Import?'), findsOneWidget);
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Chemistry lecture'), findsOneWidget);
+    expect(find.text('Review before applying changes'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets(
+    'a draft that cannot be decoded stays saved until explicit discard',
+    (tester) async {
+      platformDraft[0] = jsonEncode({
+        'version': 1,
+        'state': {'step': 'review'},
+      });
+      final originalDraft = platformDraft[0];
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith(
+              (ref) async => 'America/Barbados',
+            ),
+          ],
+          child: const MaterialApp(home: ScheduleImportPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+
+      expect(platformDraft[0], originalDraft);
+      expect(
+        find.textContaining('saved import could not be opened'),
+        findsOneWidget,
+      );
+      expect(find.text('Discard saved draft'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.tap(find.byKey(const ValueKey('smart-import-choose-file')));
+      await tester.pumpAndSettle();
+      expect(find.text('Start a new import?'), findsOneWidget);
+      expect(platformDraft[0], originalDraft);
+      await tester.tap(find.text('Keep saved draft'));
+      await tester.pumpAndSettle();
+      expect(platformDraft[0], originalDraft);
+
+      await tester.tap(find.text('Discard saved draft'));
+      await tester.pumpAndSettle();
+      expect(platformDraft[0], isNull);
+    },
+  );
+
+  testWidgets('a malformed draft requires deliberate discard before reuse', (
+    tester,
+  ) async {
+    platformDraft[0] = '{broken';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(platformDraft[0], '{broken');
+    expect(find.text('Discard saved draft'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('smart-import-choose-file')));
+    await tester.pumpAndSettle();
+    expect(find.text('Start a new import?'), findsOneWidget);
+    expect(platformDraft[0], '{broken');
+
+    await tester.tap(find.text('Discard and continue'));
+    await tester.pumpAndSettle();
+    expect(platformDraft[0], isNull);
+  });
+
+  testWidgets('restores roster table and date review without source bytes', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-roster.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+            'Synthetic Owner,AV,,\n',
+          ),
+        ),
+      });
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft[0], isNotNull);
+    final savedState =
+        (jsonDecode(platformDraft[0]!) as Map<String, Object?>)['state']
+            as Map<String, Object?>;
+    expect(savedState['step'], 'confirmDates');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('roster-date-coverage-summary')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('open-roster-date-review')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('roster-date-coverage')), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    final stored = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+    final state = stored['state'] as Map<String, Object?>;
+    expect(state.containsKey('recognizedText'), isTrue);
+    expect(state.containsKey('pendingTableBytes'), isFalse);
+  });
+
+  testWidgets(
+    'retains recognition evidence and alternatives when roster draft resumes',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final tokens = [
+        for (final entry in [
+          ('2026-12-01', .16),
+          ('2026-12-02', .41),
+          ('2026-12-03', .66),
+        ])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': .10,
+            'right': entry.$2 + .08,
+            'bottom': .12,
+            'page': 0,
+            'source': 'pdfText',
+            'observationId': 'pdf/0/${entry.$1}',
+            'recognitionPassId': 'pdfium-text',
+            'geometryOrigin': 'pdfCharacterBounds',
+            'confidence': null,
+          },
+        {
+          'text': 'Synthetic Worker',
+          'left': .02,
+          'top': .20,
+          'right': .13,
+          'bottom': .22,
+          'page': 0,
+          'source': 'pdfText',
+          'observationId': 'pdf/0/staff-name',
+          'recognitionPassId': 'pdfium-text',
+          'geometryOrigin': 'pdfCharacterBounds',
+          'confidence': null,
+        },
+        {
+          'text': 'Synthetik Worker',
+          'left': .021,
+          'top': .20,
+          'right': .129,
+          'bottom': .22,
+          'page': 0,
+          'source': 'pdfText',
+          'observationId': 'pdf/0/staff-name-alt',
+          'recognitionPassId': 'pdfium-text',
+          'geometryOrigin': 'pdfCharacterBounds',
+          'confidence': null,
+        },
+        for (final entry in [('A1', 'pdfText'), ('AI', 'fullPageOcr')])
+          {
+            'text': entry.$1,
+            'left': .18,
+            'top': .20,
+            'right': .23,
+            'bottom': .22,
+            'page': 0,
+            'source': entry.$2,
+            'observationId': '${entry.$2}/0/shift-code',
+            'recognitionPassId': entry.$2,
+            'geometryOrigin': entry.$2 == 'pdfText'
+                ? 'pdfCharacterBounds'
+                : 'ocrElementBounds',
+            'confidence': entry.$2 == 'fullPageOcr' ? .74 : null,
+          },
+        for (final entry in [('VS', .43), ('OFF', .68)])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': .20,
+            'right': entry.$2 + .04,
+            'bottom': .22,
+            'page': 0,
+            'source': 'fullPageOcr',
+            'observationId': 'ocr/0/${entry.$1}',
+            'recognitionPassId': 'mlkit-page-0',
+            'geometryOrigin': 'ocrElementBounds',
+            'confidence': .91,
+          },
+      ];
+      selectedFile
+        ..clear()
+        ..addAll({
+          'name': 'synthetic-roster.pdf',
+          'text': 'Synthetic roster table',
+          'tokens': jsonEncode(tokens),
+        });
+
+      Widget app() => ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      );
+
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      Map<String, Object?> savedState() =>
+          (jsonDecode(platformDraft[0]!) as Map<String, Object?>)['state']
+              as Map<String, Object?>;
+      Map<String, Object?> firstCell(Map<String, Object?> state) {
+        final detection = state['rosterDetection'] as Map<String, Object?>;
+        final candidates = detection['candidates'] as List<Object?>;
+        final candidate = candidates.single as Map<String, Object?>;
+        final rows = candidate['rows'] as List<Object?>;
+        final row = rows.single as Map<String, Object?>;
+        final cells = row['cells'] as List<Object?>;
+        return cells.first as Map<String, Object?>;
+      }
+
+      Map<String, Object?> firstColumn(Map<String, Object?> state) {
+        final detection = state['rosterDetection'] as Map<String, Object?>;
+        final candidates = detection['candidates'] as List<Object?>;
+        final candidate = candidates.single as Map<String, Object?>;
+        final columns = candidate['columns'] as List<Object?>;
+        return columns.first as Map<String, Object?>;
+      }
+
+      expect(platformDraft[0], isNotNull);
+      final beforeResume = firstCell(savedState());
+      final beforeResumeColumn = firstColumn(savedState());
+      expect(beforeResumeColumn['observations'], isNotEmpty);
+      expect(
+        ((beforeResumeColumn['observations'] as List).first
+            as Map)['observationId'],
+        'pdf/0/2026-12-01',
+      );
+      expect(beforeResume['alternatives'], isNotEmpty);
+      final observations = beforeResume['observations'] as List<Object?>;
+      expect(observations, hasLength(2));
+      expect(
+        observations.map((value) => (value as Map)['observationId']),
+        containsAll(['pdfText/0/shift-code', 'fullPageOcr/0/shift-code']),
+      );
+      expect(
+        observations.map((value) => (value as Map)['geometryOrigin']),
+        containsAll(['pdfCharacterBounds', 'ocrElementBounds']),
+      );
+      expect(
+        observations.map((value) => (value as Map)['confidence']),
+        containsAll([null, .74]),
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+
+      final afterResume = firstCell(savedState());
+      final afterResumeColumn = firstColumn(savedState());
+      expect(
+        afterResumeColumn['observations'],
+        beforeResumeColumn['observations'],
+      );
+      expect(afterResume['observations'], observations);
+      expect(afterResume['alternatives'], beforeResume['alternatives']);
+      expect(afterResume['confirmedReading'], isNull);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      final beforeResumeDetection =
+          savedState()['rosterDetection'] as Map<String, Object?>;
+      final beforeResumeCandidate =
+          (beforeResumeDetection['candidates'] as List).single
+              as Map<String, Object?>;
+      final beforeResumeRow =
+          (beforeResumeCandidate['rows'] as List).single
+              as Map<String, Object?>;
+      expect(beforeResumeRow['rowId'], isNotEmpty);
+      expect(beforeResumeRow['nameConflicts'], hasLength(1));
+      final originalNameObservations =
+          beforeResumeRow['nameObservations'] as List<Object?>;
+      expect(originalNameObservations, hasLength(2));
+      final originalRowId = beforeResumeRow['rowId'];
+
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('roster-staff-option-0')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('correct-roster-staff-name-0')),
+      );
+      await tester.pumpAndSettle();
+      final nameField = find.byKey(
+        const ValueKey('roster-staff-name-correction'),
+      );
+      final detectedAlternative = find.byKey(
+        const ValueKey('roster-name-alternative-1'),
+      );
+      expect(detectedAlternative, findsOneWidget);
+      await tester.tap(detectedAlternative);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextFormField>(nameField).controller!.text,
+        'Synthetik Worker',
+      );
+      await tester.enterText(nameField, 'Synthetic Worker');
+      await tester.tap(
+        find.byKey(const ValueKey('save-roster-staff-name-correction')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      Map<String, Object?> correctedDraftRow() {
+        final detection =
+            savedState()['rosterDetection'] as Map<String, Object?>;
+        final candidate =
+            (detection['candidates'] as List).single as Map<String, Object?>;
+        return (candidate['rows'] as List).single as Map<String, Object?>;
+      }
+
+      final correctedBeforeResume = correctedDraftRow();
+      expect(correctedBeforeResume['rowId'], originalRowId);
+      expect(correctedBeforeResume['label'], 'Synthetic Worker');
+      final originalDetectedLabel = correctedBeforeResume['detectedLabel'];
+      expect(correctedBeforeResume['confirmedName'], 'Synthetic Worker');
+      expect(
+        correctedBeforeResume['confirmedNameEvidenceRevision'],
+        correctedBeforeResume['nameEvidenceRevision'],
+      );
+      expect(correctedBeforeResume['nameConflicts'], hasLength(1));
+      expect(
+        correctedBeforeResume['nameObservations'],
+        originalNameObservations,
+      );
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+
+      final correctedAfterResume = correctedDraftRow();
+      expect(correctedAfterResume['rowId'], originalRowId);
+      expect(correctedAfterResume['label'], 'Synthetic Worker');
+      expect(correctedAfterResume['confirmedName'], 'Synthetic Worker');
+      expect(correctedAfterResume['nameConflicts'], hasLength(1));
+      expect(
+        correctedAfterResume['nameObservations'],
+        originalNameObservations,
+      );
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      final changedEvidenceDraft =
+          jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+      final changedState =
+          changedEvidenceDraft['state'] as Map<String, Object?>;
+      final changedDetection =
+          changedState['rosterDetection'] as Map<String, Object?>;
+      final changedCandidates = changedDetection['candidates'] as List;
+      final changedCandidate = changedCandidates.single as Map<String, Object?>;
+      final changedRows = changedCandidate['rows'] as List;
+      final changedRow = changedRows.single as Map<String, Object?>;
+      final changedObservations = changedRow['nameObservations'] as List;
+      final changedFirstObservation =
+          changedObservations.first as Map<String, Object?>;
+      changedFirstObservation['text'] = 'Synthetic Worker Revised';
+      platformDraft[0] = jsonEncode(changedEvidenceDraft);
+
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      final invalidated = correctedDraftRow();
+      expect(invalidated['label'], originalDetectedLabel);
+      expect(invalidated['confirmedName'], isNull);
+      expect(invalidated['labelNeedsReview'], isTrue);
+      expect(invalidated['rowId'], originalRowId);
+      expect(invalidated['nameConflicts'], isEmpty);
+      expect(invalidated['nameObservations'], hasLength(2));
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets('restores the staff search text with the filtered row list', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-roster.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+            'Synthetic Owner,AV,AV,AV\n',
+          ),
+        ),
+      });
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('roster-staff-search'));
+    await tester.ensureVisible(search);
+    await tester.enterText(search, 'Synthetic Owner');
+    await tester.pumpAndSettle();
+    // Focusing the search field may scroll the progress label above the
+    // viewport, so assert the stage-specific controls instead.
+    expect(search, findsOneWidget);
+    final ownerOption = find.byWidgetPredicate(
+      (widget) =>
+          widget is RadioListTile<int> &&
+          widget.title is Text &&
+          (widget.title! as Text).data == 'Synthetic Owner',
+    );
+    expect(ownerOption, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft[0], isNotNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Step 3 of 4 · Find your row'), findsOneWidget);
+    final restoredSearch = find.byKey(const ValueKey('roster-staff-search'));
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: restoredSearch, matching: find.byType(EditableText)),
+    );
+    expect(editable.controller.text, 'Synthetic Owner');
+    expect(ownerOption, findsOneWidget);
+    expect(find.text('No rows match that search.'), findsNothing);
+  });
+
+  testWidgets(
+    'resumes a review draft containing only unresolved roster cells',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      selectedFile
+        ..clear()
+        ..addAll({
+          'name': 'synthetic-unknown-roster.csv',
+          'bytes': Uint8List.fromList(
+            utf8.encode(
+              'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+              'Synthetic Owner,UNMAPPED,UNMAPPED,UNMAPPED\n',
+            ),
+          ),
+        });
+
+      Widget app() => ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      );
+
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      final employee = find.byWidgetPredicate(
+        (widget) =>
+            widget is RadioListTile<int> &&
+            widget.title is Text &&
+            (widget.title! as Text).data == 'Synthetic Owner',
+      );
+      await tester.tap(employee);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue').last);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
+      expect(platformDraft[0], isNotNull);
+      final stored = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+      final state = stored['state'] as Map<String, Object?>;
+      expect(state['rows'], isEmpty);
+      expect(state['unresolvedRosterCells'], isNotEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
+      expect(find.textContaining('shift cells need review'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets('saves spreadsheet column mapping as a resumable local draft', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-shifts.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Day,Shift,Type,Person\n'
+            '2026-12-01,AV,work,Synthetic Owner\n',
+          ),
+        ),
+        'sourceUri': 'content://example.test/document/42',
+      });
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Match your roster columns'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+
+    expect(platformDraft[0], isNotNull);
+    final saved = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+    final state = saved['state'] as Map<String, Object?>;
+    expect(state['step'], 'mapColumns');
+    expect(
+      state['pendingTableSourceUri'],
+      'content://example.test/document/42',
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Match your roster columns'), findsOneWidget);
+    expect(find.text('synthetic-shifts.csv'), findsOneWidget);
+    expect(
+      find.textContaining('Spreadsheet matching can’t be resumed'),
+      findsNothing,
+    );
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('discarding an old draft does not block the next checkpoint', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft[0], isNotNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-biology.ics',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            _ics
+                .replaceAll('synthetic-chemistry-lecture', 'synthetic-biology')
+                .replaceAll('Chemistry lecture', 'Biology lecture'),
+          ),
+        ),
+        'sourceUri': null,
+      });
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('Resume Smart Import?'), findsOneWidget);
+    await tester.tap(find.text('Discard draft'));
+    await tester.pumpAndSettle();
+    expect(platformDraft[0], isNull);
+
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Biology lecture'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+
+    expect(platformDraft[0], isNotNull);
+    final saved = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+    final state = saved['state'] as Map<String, Object?>;
+    expect(state['sourceName'], 'synthetic-biology.ics');
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('leave prompt recognizes URI-backed spreadsheet recovery', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-shifts.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Day,Shift,Type,Person\n'
+            '2026-12-01,AV,work,Synthetic Owner\n',
+          ),
+        ),
+        'sourceUri': 'content://example.test/document/43',
+      });
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft[0], isNotNull);
+
+    await tester.tap(find.byTooltip('Back to previous step'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back to previous step'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Leave Smart Import?'), findsOneWidget);
+    expect(
+      find.textContaining('saved privately on this device'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('choose the file again to continue'),
+      findsNothing,
+    );
+  });
+}

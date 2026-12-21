@@ -18,7 +18,9 @@ class ScheduleImportHistoryPage extends ConsumerWidget {
         error: (error, stackTrace) => Center(
           child: Padding(
             padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
-            child: Text('Import history is unavailable: $error'),
+            child: const Text(
+              'Import history is unavailable. Try again later.',
+            ),
           ),
         ),
         data: (entries) => ListView(
@@ -37,7 +39,7 @@ class ScheduleImportHistoryPage extends ConsumerWidget {
                     const SizedBox(width: StudyShiftSpacing.x3),
                     Expanded(
                       child: Text(
-                        'This history stores only source type, date, parser version and counts. It does not store the selected file name, path or contents. Only the ${ScheduleImportHistoryRepository.retainedEntryLimit} most recent summaries are kept.',
+                        'History excludes file names, paths and contents. Only the ${ScheduleImportHistoryRepository.retainedEntryLimit} most recent summaries are kept.',
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                     ),
@@ -104,58 +106,26 @@ class _ImportHistoryCard extends StatelessWidget {
     final time = MaterialLocalizations.of(context)
         .formatTimeOfDay(TimeOfDay.fromDateTime(local));
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.file_present_outlined, color: colors.primary),
-                const SizedBox(width: StudyShiftSpacing.x2),
-                Expanded(
-                  child: Text(
-                    '${entry.sourceType.label} import',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                Text(
-                  'Parser ${entry.parserVersion}',
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
-              ],
-            ),
-            const SizedBox(height: StudyShiftSpacing.x1),
-            Text(
-              '$date · $time',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: StudyShiftSpacing.x3),
-            Wrap(
-              spacing: StudyShiftSpacing.x2,
-              runSpacing: StudyShiftSpacing.x2,
-              children: [
-                _ImportCount(label: 'Proposed', count: entry.proposedCount),
-                _ImportCount(label: 'Accepted', count: entry.acceptedCount),
-                _ImportCount(label: 'Rejected', count: entry.rejectedCount),
-                _ImportCount(label: 'Skipped', count: entry.skippedCount),
-                _ImportCount(label: 'Warnings', count: entry.warningsCount),
-              ],
-            ),
-          ],
-        ),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: PageStorageKey(entry.id),
+        leading: Icon(Icons.file_present_outlined, color: colors.primary),
+        title: Text(entry.sourceType.label),
+        subtitle: Text('$date · $time · ${entry.acceptedCount} accepted'),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        children: [
+          Text(
+            '${entry.proposedCount} proposed · ${entry.rejectedCount} rejected · '
+            '${entry.skippedCount} skipped · ${entry.warningsCount} warnings',
+          ),
+          const SizedBox(height: StudyShiftSpacing.x1),
+          Text(
+            'Parser ${entry.parserVersion}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
       ),
     );
   }
-}
-
-class _ImportCount extends StatelessWidget {
-  const _ImportCount({required this.label, required this.count});
-
-  final String label;
-  final int count;
-
-  @override
-  Widget build(BuildContext context) =>
-      Chip(label: Text('$label $count'), visualDensity: VisualDensity.compact);
 }

@@ -5,7 +5,30 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import org.json.JSONObject
+import java.util.concurrent.Executors
+
+internal fun shouldRefreshAllWidgets(action: String?): Boolean = action in setOf(
+    ScheduleWidgetRefreshScheduler.ACTION_BOUNDARY,
+    Intent.ACTION_BOOT_COMPLETED,
+    Intent.ACTION_MY_PACKAGE_REPLACED,
+    Intent.ACTION_DATE_CHANGED,
+    Intent.ACTION_TIME_CHANGED,
+    Intent.ACTION_TIMEZONE_CHANGED,
+    Intent.ACTION_CONFIGURATION_CHANGED,
+)
+
+internal fun hasCountdownWidget(widgetTypes: Collection<Int>): Boolean =
+    widgetTypes.any { it == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT }
+
+private object WidgetRefreshExecutor {
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "studyshift-widget-refresh").apply { isDaemon = true }
+    }
+
+    fun execute(task: () -> Unit) = executor.execute(task)
+}
 
 internal object ScheduleWidgetRefreshScheduler {
     const val ACTION_BOUNDARY = "app.shiftstudy.action.WIDGET_BOUNDARY"
@@ -29,13 +52,14 @@ internal object ScheduleWidgetRefreshScheduler {
             Context.MODE_PRIVATE,
         )
         val nextEventProvider = android.content.ComponentName(context, ScheduleWidgetProvider::class.java)
-        val hasCountdownWidget = widgetManager.getAppWidgetIds(nextEventProvider).any { widgetId ->
+        val countdownWidgetTypes = widgetManager.getAppWidgetIds(nextEventProvider).map { widgetId ->
             val type = widgetPreferences.getInt(
                 ScheduleWidgetConfigureActivity.typeKey(widgetId),
                 ScheduleWidgetProvider.defaultType(nextEventProvider.className),
             )
-            type == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT
+            type
         }
+        val hasCountdownWidget = hasCountdownWidget(countdownWidgetTypes)
         val boundary = snapshot
             ?.let(::projectedWidgetIntervals)
             ?.let {
@@ -106,15 +130,18 @@ internal object ScheduleWidgetRefreshScheduler {
 
 class ScheduleWidgetRefreshReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            ScheduleWidgetRefreshScheduler.ACTION_BOUNDARY,
-            Intent.ACTION_BOOT_COMPLETED,
-            Intent.ACTION_MY_PACKAGE_REPLACED,
-            Intent.ACTION_DATE_CHANGED,
-            Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED,
-            Intent.ACTION_CONFIGURATION_CHANGED,
-            -> ScheduleWidgetRefreshScheduler.refreshAndReschedule(context)
+        if (!shouldRefreshAllWidgets(intent.action)) return
+
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        WidgetRefreshExecutor.execute {
+            try {
+                ScheduleWidgetRefreshScheduler.refreshAndReschedule(appContext)
+            } catch (error: Exception) {
+                Log.e("StudyShiftWidget", "Could not refresh schedule widgets", error)
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 }

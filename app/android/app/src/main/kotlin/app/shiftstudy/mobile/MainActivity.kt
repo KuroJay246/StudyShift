@@ -1,12 +1,16 @@
 package app.shiftstudy.mobile
 
 import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.location.Address
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -19,19 +23,29 @@ import android.os.Message
 import android.os.Messenger
 import android.provider.CalendarContract
 import android.provider.AlarmClock
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.WindowManager
+import org.json.JSONObject
 import android.os.Build
 import java.io.IOException
+import java.io.InputStream
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.dexterous.flutterlocalnotifications.FlutterLocalNotificationsPlugin
+import dev.dint.cryptography_flutter.CryptographyFlutterPlugin
+import io.flutter.plugins.pathprovider.PathProviderPlugin
 import java.time.ZoneId
 import java.time.Instant
 
 class MainActivity : FlutterActivity() {
     private var backupResult: MethodChannel.Result? = null
     private var backupBytes: ByteArray? = null
+    private val pendingBackupSaveStore by lazy { PendingBackupSaveStore(noBackupFilesDir) }
     private var pendingImportOcrUri: Uri? = null
     private var pendingImportOcrName: String? = null
     private var applyLauncherIconAfterLeaving = false
@@ -42,6 +56,11 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         applySplashScreenTheme()
         super.onCreate(savedInstanceState)
+        if (getSharedPreferences(SECURITY_PREFERENCES, MODE_PRIVATE)
+                .getBoolean(SECURE_SCREEN_ENABLED, false)
+        ) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         publishWidgetPickerPreview()
     }
 
@@ -78,11 +97,104 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Release builds can encounter a stale, ignored GeneratedPluginRegistrant
+        // left by an older Flutter/plugin resolution. Register required Android
+        // plugins as a guarded fallback so storage and encryption still work;
+        // the presence check avoids duplicate registration when Flutter already
+        // registered them.
+        if (!flutterEngine.plugins.has(PathProviderPlugin::class.java)) {
+            flutterEngine.plugins.add(PathProviderPlugin())
+        }
+        if (!flutterEngine.plugins.has(CryptographyFlutterPlugin::class.java)) {
+            flutterEngine.plugins.add(CryptographyFlutterPlugin())
+        }
+        if (!flutterEngine.plugins.has(FlutterLocalNotificationsPlugin::class.java)) {
+            flutterEngine.plugins.add(FlutterLocalNotificationsPlugin())
+        }
+        // Synthetic-only end-to-end seam for the isolated visualReview debug
+        // flavor. It uses ScheduleOcrReader's production PDF/OCR path and is
+        // never registered by Personal, Review, or any release build.
+        if (BuildConfig.DEBUG && BuildConfig.FLAVOR == "visualReview") {
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "app.shiftstudy/debug_ocr",
+            ).setMethodCallHandler { call, result ->
+                if (call.method != "extractSyntheticRosterPdf") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val pdfBytes = call.argument<ByteArray>("pdfBytes")
+                if (pdfBytes == null || pdfBytes.size !in 8..(512 * 1024) ||
+                    !pdfBytes.decodeToString(endIndex = 5).startsWith("%PDF-")
+                ) {
+                    result.error(
+                        "invalid_synthetic_pdf",
+                        "Provide a generated PDF smaller than 512 KB.",
+                        null,
+                    )
+                    return@setMethodCallHandler
+                }
+                val fixture = try {
+                    java.io.File.createTempFile(
+                        "studyshift-synthetic-ocr-",
+                        ".pdf",
+                        cacheDir,
+                    ).also { it.writeBytes(pdfBytes) }
+                } catch (_: Exception) {
+                    result.error(
+                        "synthetic_pdf_unavailable",
+                        "The generated test PDF could not be staged locally.",
+                        null,
+                    )
+                    return@setMethodCallHandler
+                }
+                Thread({
+                    try {
+                        val document = ScheduleOcrReader.extract(
+                            contentResolver,
+                            Uri.fromFile(fixture),
+                            "synthetic-color-roster.pdf",
+                            rosterTable = true,
+                            forceVisualVerification =
+                                call.argument<Boolean>("forceVisualVerification") == true,
+                        )
+                        runOnUiThread {
+                            result.success(
+                                mapOf(
+                                    "name" to "synthetic-color-roster.pdf",
+                                    "text" to document.text,
+                                    "tokens" to document.tokens.toJsonWithinLimit(),
+                                    "extractionId" to document.extractionRunId,
+                                    "visualVerificationIncomplete" to
+                                        document.visualVerificationIncomplete,
+                                ),
+                            )
+                        }
+                    } catch (_: Exception) {
+                        runOnUiThread {
+                            result.error(
+                                "synthetic_ocr_failed",
+                                "The generated roster could not be read by the on-device reader.",
+                                null,
+                            )
+                        }
+                    } finally {
+                        fixture.delete()
+                    }
+                }, "studyshift-synthetic-ocr").start()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/app_version")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getAppVersion" -> {
-                        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+                        val packageFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            PackageManager.GET_SIGNING_CERTIFICATES
+                        } else {
+                            @Suppress("DEPRECATION")
+                            PackageManager.GET_SIGNATURES
+                        }
+                        val packageInfo = packageManager.getPackageInfo(packageName, packageFlags)
                         result.success(
                             mapOf(
                                 "name" to packageInfo.versionName.orEmpty(),
@@ -92,8 +204,118 @@ class MainActivity : FlutterActivity() {
                                     @Suppress("DEPRECATION")
                                     packageInfo.versionCode.toLong()
                                 },
+                                "packageName" to packageName,
+                                "buildType" to BuildConfig.BUILD_TYPE,
+                                "signingCertificateSha256" to
+                                    StudyShiftUpdateInstaller.signingCertificateSha256(packageInfo),
                             ),
                         )
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/app_updates")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "deviceProfile" -> {
+                        val packageFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            PackageManager.GET_SIGNING_CERTIFICATES
+                        } else {
+                            @Suppress("DEPRECATION")
+                            PackageManager.GET_SIGNATURES
+                        }
+                        val packageInfo = packageManager.getPackageInfo(packageName, packageFlags)
+                        result.success(
+                            mapOf(
+                                "packageName" to packageName,
+                                "versionName" to packageInfo.versionName.orEmpty(),
+                                "versionCode" to StudyShiftUpdateInstaller.versionCode(packageInfo),
+                                "signingCertificateSha256" to
+                                    StudyShiftUpdateInstaller.signingCertificateSha256(packageInfo),
+                                "sdk" to Build.VERSION.SDK_INT,
+                                "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+                            ),
+                        )
+                    }
+                    "canInstallPackages" -> result.success(packageManager.canRequestPackageInstalls())
+                    "updateDirectory" -> {
+                        try {
+                            result.success(
+                                StudyShiftUpdateInstaller.updateDirectory(this).absolutePath,
+                            )
+                        } catch (error: Exception) {
+                            result.error("UPDATE_STORAGE", error.message, null)
+                        }
+                    }
+                    "requestInstallPermission" -> {
+                        try {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                                    data = Uri.parse("package:$packageName")
+                                },
+                            )
+                            result.success(true)
+                        } catch (_: ActivityNotFoundException) {
+                            result.success(false)
+                        }
+                    }
+                    "installVerifiedApk" -> {
+                        val apkPath = call.argument<String>("path")
+                        val targetPackage = call.argument<String>("applicationId")
+                        val version = call.argument<String>("version")
+                        val versionCode = call.argument<Number>("versionCode")?.toLong()
+                        val minimumSdk = call.argument<Int>("minimumSdk")
+                        val architectures = call.argument<List<String>>("architectures")
+                        val certificate = call.argument<String>("signingCertificateSha256")
+                        val checksum = call.argument<String>("apkSha256")
+                        if (apkPath == null || targetPackage == null || version == null || versionCode == null ||
+                            minimumSdk == null || architectures.isNullOrEmpty() ||
+                            certificate == null || checksum == null
+                        ) {
+                            result.error("INVALID_UPDATE", "The verified update details are incomplete.", null)
+                        } else {
+                            try {
+                                StudyShiftUpdateInstaller.validateAndOpen(
+                                    this,
+                                    apkPath,
+                                    targetPackage,
+                                    version,
+                                    versionCode,
+                                    minimumSdk,
+                                    architectures,
+                                    certificate,
+                                    checksum,
+                                )
+                                result.success(true)
+                            } catch (error: SecurityException) {
+                                result.error("UPDATE_SECURITY_CHECK", error.message, null)
+                            } catch (error: IllegalArgumentException) {
+                                result.error("UPDATE_VALIDATION", error.message, null)
+                            } catch (error: ActivityNotFoundException) {
+                                result.error("INSTALLER_UNAVAILABLE", "Android could not open its package installer.", null)
+                            } catch (error: Exception) {
+                                result.error("UPDATE_FAILED", error.message, null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/website")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "openStudyShiftUrl" -> {
+                        val value = call.argument<String>("url")
+                        if (!StudyShiftWebsitePolicy.isAllowed(value)) {
+                            result.success(false)
+                        } else {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(value)))
+                                result.success(true)
+                            } catch (_: ActivityNotFoundException) {
+                                result.success(false)
+                            }
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -126,6 +348,38 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/settings")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "notificationDiagnostics" -> {
+                        val notificationManager =
+                            getSystemService(NotificationManager::class.java)
+                        if (notificationManager == null) {
+                            result.error(
+                                "notification_status_unavailable",
+                                "Android notification status is unavailable.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        val reminderChannel = notificationManager
+                            .getNotificationChannel("schedule_reminders")
+                        val exactAlarmsAllowed =
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                true
+                            } else {
+                                getSystemService(AlarmManager::class.java)
+                                    ?.canScheduleExactAlarms() == true
+                            }
+                        result.success(
+                            mapOf(
+                                "notificationsEnabled" to
+                                    notificationManager.areNotificationsEnabled(),
+                                "reminderChannelExists" to (reminderChannel != null),
+                                "reminderChannelEnabled" to reminderChannel?.let {
+                                    it.importance != NotificationManager.IMPORTANCE_NONE
+                                },
+                                "exactAlarmsAllowed" to exactAlarmsAllowed,
+                            ),
+                        )
+                    }
                     "openNotificationSettings" -> {
                         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                             putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
@@ -164,10 +418,106 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/security")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setSecureScreen" -> {
+                        val enabled = call.arguments as? Boolean
+                        if (enabled == null) {
+                            result.error("invalid_argument", "Expected a boolean value.", null)
+                        } else {
+                            val saved = getSharedPreferences(
+                                SECURITY_PREFERENCES,
+                                MODE_PRIVATE,
+                            ).edit().putBoolean(SECURE_SCREEN_ENABLED, enabled).commit()
+                            if (!saved) {
+                                result.error("save_failed", "Could not save screen privacy setting.", null)
+                            } else {
+                                if (enabled) {
+                                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                                } else {
+                                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                                }
+                                result.success(true)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/app_state_reset")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "clearAppOwnedState" -> {
+                        val importPreferences = getSharedPreferences(
+                            "studyshift_import_draft",
+                            MODE_PRIVATE,
+                        )
+                        val importDraftUris = listOfNotNull(
+                            draftSourceUri(importPreferences.getString("draft_v1", null)),
+                            importPreferences.getString("pending_source_uri", null)
+                                ?.let(Uri::parse),
+                        ).distinct()
+                        val resetResult = AppOwnedPreferenceReset.clearPreferenceFiles(
+                            snapshot = { name ->
+                                getSharedPreferences(name, MODE_PRIVATE).all.mapValues { (_, value) ->
+                                    if (value is Set<*>) value.toSet() else value
+                                }
+                            },
+                            clear = { name ->
+                                getSharedPreferences(name, MODE_PRIVATE).edit().clear().commit()
+                            },
+                            restore = { name, values ->
+                                val editor = getSharedPreferences(name, MODE_PRIVATE).edit().clear()
+                                for ((key, value) in values) {
+                                    when (value) {
+                                        is String -> editor.putString(key, value)
+                                        is Boolean -> editor.putBoolean(key, value)
+                                        is Int -> editor.putInt(key, value)
+                                        is Long -> editor.putLong(key, value)
+                                        is Float -> editor.putFloat(key, value)
+                                        is Set<*> -> editor.putStringSet(
+                                            key,
+                                            value.filterIsInstance<String>().toMutableSet(),
+                                        )
+                                        else -> throw IllegalStateException(
+                                            "Unsupported value in StudyShift preference file: $key",
+                                        )
+                                    }
+                                }
+                                editor.commit()
+                            },
+                        )
+                        if (resetResult == AppOwnedPreferenceResetResult.CLEARED) {
+                            importDraftUris.forEach(::releasePersistedImportUri)
+                            // Keep launcher placements, but clear their saved
+                            // StudyShift style/filter configuration and render
+                            // the empty state immediately.
+                            ScheduleWidgetRefreshScheduler.cancel(this)
+                            ScheduleWidgetProvider.updateAll(this)
+                            ScheduleWidgetRefreshScheduler.reschedule(this)
+                        }
+                        when (resetResult) {
+                            AppOwnedPreferenceResetResult.CLEARED -> result.success(true)
+                            AppOwnedPreferenceResetResult.FAILED_AND_RESTORED -> result.success(false)
+                            AppOwnedPreferenceResetResult.RESTORE_FAILED -> result.error(
+                                "reset_rollback_failed",
+                                "StudyShift could not restore its settings after reset failed.",
+                                null,
+                            )
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/location")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getApproximateLocation" -> requestApproximateLocation(result)
+                    "hasApproximateLocationPermission" -> result.success(
+                        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                            PackageManager.PERMISSION_GRANTED
+                    )
                     else -> result.notImplemented()
                 }
             }
@@ -194,6 +544,34 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/widget_profiles")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "exportProfiles" -> result.success(
+                        WidgetConfigurationProfileStore.exported(this).map { it.toMap() },
+                    )
+                    "savedProfiles" -> result.success(
+                        WidgetConfigurationProfileStore.load(this).map { it.toMap() },
+                    )
+                    "restoreProfiles" -> {
+                        val profiles = WidgetConfigurationProfileStore.decodeArgument(
+                            call.argument<Any>("profiles"),
+                        )
+                        if (profiles == null) {
+                            result.error("invalid_widget_profiles", "Widget setups in this backup are invalid.", null)
+                        } else {
+                            result.success(
+                                WidgetConfigurationProfileStore.store(
+                                    this,
+                                    profiles,
+                                    call.argument<Boolean>("replace") == true,
+                                ),
+                            )
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/widget")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -203,18 +581,81 @@ class MainActivity : FlutterActivity() {
                             manager.getAppWidgetIds(ComponentName(this, provider)).size
                         })
                     }
+                    "activeInstances" -> {
+                        val manager = AppWidgetManager.getInstance(this)
+                        val preferences = getSharedPreferences(
+                            ScheduleWidgetConfigureActivity.PREFERENCES,
+                            MODE_PRIVATE,
+                        )
+                        val instances = ScheduleWidgetProvider.widgetProviders.flatMap { provider ->
+                            val providerKey = WidgetConfigurationProfileStore.providerKey(provider.name)
+                                ?: return@flatMap emptyList<Map<String, Any>>()
+                            manager.getAppWidgetIds(ComponentName(this, provider)).map { widgetId ->
+                                mapOf(
+                                    "id" to widgetId,
+                                    "provider" to providerKey,
+                                    "type" to preferences.getInt(
+                                        ScheduleWidgetConfigureActivity.typeKey(widgetId),
+                                        ScheduleWidgetProvider.defaultType(provider.name),
+                                    ),
+                                    "content" to widgetContentForProvider(
+                                        provider.name,
+                                        preferences.getInt(
+                                            ScheduleWidgetConfigureActivity.contentKey(widgetId),
+                                            ScheduleWidgetConfigureActivity.CONTENT_ALL,
+                                        ),
+                                    ),
+                                    "appearance" to preferences.getInt(
+                                        ScheduleWidgetConfigureActivity.appearanceKey(widgetId),
+                                        ScheduleWidgetConfigureActivity.APPEARANCE_SYSTEM,
+                                    ),
+                                    "background" to preferences.getInt(
+                                        ScheduleWidgetConfigureActivity.backgroundKey(widgetId),
+                                        WidgetBackgroundPreset.THEME,
+                                    ),
+                                    "opacity" to preferences.getInt(
+                                        ScheduleWidgetConfigureActivity.backgroundOpacityKey(widgetId),
+                                        ScheduleWidgetConfigureActivity.DEFAULT_WIDGET_BACKGROUND_OPACITY,
+                                    ),
+                                )
+                            }
+                        }
+                        result.success(instances)
+                    }
+                    "configureInstance" -> {
+                        val widgetId = call.argument<Int>("id")
+                        val manager = AppWidgetManager.getInstance(this)
+                        val provider = widgetId?.let(manager::getAppWidgetInfo)?.provider
+                        val providerKey = provider?.let {
+                            WidgetConfigurationProfileStore.providerKey(it.className)
+                        }
+                        if (widgetId == null || provider == null ||
+                            provider.packageName != packageName || providerKey == null ||
+                            widgetId !in manager.getAppWidgetIds(provider)
+                        ) {
+                            result.error("widget_not_found", "That StudyShift widget is no longer on the Home screen.", null)
+                        } else {
+                            startActivity(
+                                Intent(this, ScheduleWidgetConfigureActivity::class.java).apply {
+                                    action = AppWidgetManager.ACTION_APPWIDGET_CONFIGURE
+                                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                                },
+                            )
+                            result.success(true)
+                        }
+                    }
                     "requestPin" -> {
-                        val providerName = try {
-                            WidgetPinProvider.className(call.argument<String>("family").orEmpty())
+                        val target = try {
+                            WidgetPinProvider.target(packageName, call.argument<String>("family").orEmpty())
                         } catch (_: IllegalArgumentException) {
                             result.error("invalid_widget_family", "Choose a supported StudyShift widget layout.", null)
                             return@setMethodCallHandler
                         }
-                        val provider = Class.forName(providerName)
+                        val provider = Class.forName(target.className)
                             .asSubclass(ScheduleWidgetProvider::class.java)
                         val manager = AppWidgetManager.getInstance(this)
                         val requested = manager.isRequestPinAppWidgetSupported &&
-                            manager.requestPinAppWidget(ComponentName(this, provider), null, null)
+                            manager.requestPinAppWidget(ComponentName(target.packageName, provider.name), null, null)
                         result.success(requested)
                     }
                     "initialDestination" -> {
@@ -228,17 +669,31 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "saveBackup" -> {
                         val bytes = call.argument<ByteArray>("bytes")
+                        val fileName = call.argument<String>("fileName") ?: "shift-study.ssbackup"
                         if (bytes == null || bytes.isEmpty() || bytes.size > MAX_BACKUP_BYTES) {
                             result.error("invalid_backup", "Backup file is empty or too large.", null)
                         } else {
-                            openBackupPicker(
-                                result = result,
-                                requestCode = SAVE_BACKUP_REQUEST,
-                                bytes = bytes,
-                                fileName = call.argument<String>("fileName") ?: "shift-study.ssbackup",
-                            )
+                            try {
+                                pendingBackupSaveStore.begin(bytes, fileName)
+                                openBackupPicker(
+                                    result = result,
+                                    requestCode = SAVE_BACKUP_REQUEST,
+                                    bytes = bytes,
+                                    fileName = fileName,
+                                )
+                            } catch (_: Exception) {
+                                runCatching { pendingBackupSaveStore.clear() }
+                                result.error(
+                                    "backup_save_prepare_failed",
+                                    "Could not prepare the encrypted backup for Android.",
+                                    null,
+                                )
+                            }
                         }
                     }
+                    "consumeBackupSaveOutcome" -> result.success(
+                        runCatching { pendingBackupSaveStore.consumeOutcome() }.getOrNull(),
+                    )
                     "openBackup" -> openBackupPicker(
                         result = result,
                         requestCode = OPEN_BACKUP_REQUEST,
@@ -277,13 +732,54 @@ class MainActivity : FlutterActivity() {
                         if (uri == null || name == null) {
                             result.error("import_file_missing", "Select the document again to read it.", null)
                         } else {
-                            extractScheduleInOcrProcess(uri, name, result, rosterTable = true)
+                            extractScheduleInOcrProcess(
+                                uri,
+                                name,
+                                result,
+                                rosterTable = true,
+                                forceVisualVerification =
+                                    call.argument<Boolean>("forceVisualVerification") == true,
+                            )
                         }
                     }
                     "discardSelectedOcr" -> {
                         pendingImportOcrUri = null
                         pendingImportOcrName = null
                         result.success(null)
+                    }
+                    "readDraftSource" -> {
+                        val uriText = call.argument<String>("uri")
+                        val uri = uriText?.let(Uri::parse)
+                        val savedUri = draftSourceUri(
+                            getSharedPreferences("studyshift_import_draft", MODE_PRIVATE)
+                                .getString("draft_v1", null),
+                        )
+                        val granted = uri != null && uri == savedUri &&
+                            contentResolver.persistedUriPermissions.any {
+                                it.uri == uri && it.isReadPermission
+                            }
+                        if (!granted) {
+                            result.error(
+                                "import_source_unavailable",
+                                "The selected file is no longer available.",
+                                null,
+                            )
+                        } else {
+                            try {
+                                result.success(
+                                    mapOf(
+                                        "name" to documentName(uri),
+                                        "bytes" to readDocument(uri, MAX_CALENDAR_BYTES),
+                                    ),
+                                )
+                            } catch (_: Exception) {
+                                result.error(
+                                    "import_source_unavailable",
+                                    "The selected file is no longer available.",
+                                    null,
+                                )
+                            }
+                        }
                     }
                     "openCalendar" -> openDocumentPicker(
                         result = result,
@@ -309,6 +805,63 @@ class MainActivity : FlutterActivity() {
                         mimeType = "*/*",
                         mimeTypes = arrayOf("application/pdf", "image/*"),
                     )
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/import_draft")
+            .setMethodCallHandler { call, result ->
+                val draftPreferences = getSharedPreferences("studyshift_import_draft", MODE_PRIVATE)
+                when (call.method) {
+                    "load" -> {
+                        val encoded = draftPreferences.getString("draft_v1", null)
+                        val savedUri = draftSourceUri(encoded)
+                        val pendingUri = draftPreferences.getString("pending_source_uri", null)
+                            ?.let(Uri::parse)
+                        if (pendingUri != null && draftPreferences.edit()
+                                .remove("pending_source_uri").commit() && pendingUri != savedUri) {
+                            releasePersistedImportUri(pendingUri)
+                        }
+                        result.success(encoded)
+                    }
+                    "save" -> {
+                        val encoded = call.arguments as? String
+                        if (encoded.isNullOrEmpty() || encoded.toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024) {
+                            result.success(false)
+                        } else {
+                            val previousUri = draftSourceUri(
+                                draftPreferences.getString("draft_v1", null),
+                            )
+                            val newUri = draftSourceUri(encoded)
+                            val pendingUri = draftPreferences.getString("pending_source_uri", null)
+                                ?.let(Uri::parse)
+                            val saved = draftPreferences.edit()
+                                .putString("draft_v1", encoded)
+                                .remove("pending_source_uri")
+                                .commit()
+                            if (saved) {
+                                if (previousUri != newUri) {
+                                    previousUri?.let(::releasePersistedImportUri)
+                                }
+                                if (pendingUri != null && pendingUri != newUri && pendingUri != previousUri) {
+                                    releasePersistedImportUri(pendingUri)
+                                }
+                            }
+                            result.success(saved)
+                        }
+                    }
+                    "clear" -> {
+                        val sourceUri = draftSourceUri(
+                            draftPreferences.getString("draft_v1", null),
+                        )
+                        val pendingUri = draftPreferences.getString("pending_source_uri", null)
+                            ?.let(Uri::parse)
+                        val cleared = draftPreferences.edit().clear().commit()
+                        if (cleared) {
+                            listOfNotNull(sourceUri, pendingUri).distinct()
+                                .forEach(::releasePersistedImportUri)
+                        }
+                        result.success(cleared)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -456,13 +1009,18 @@ class MainActivity : FlutterActivity() {
             if (location == null) {
                 result.error("location_unavailable", "A location fix is unavailable. Choose a place manually.", null)
             } else {
-                result.success(
-                    mapOf(
+                resolveApproximateAreaName(location) { areaName ->
+                    val response = mutableMapOf<String, Any>(
                         "latitude" to location.latitude,
                         "longitude" to location.longitude,
                         "capturedAt" to location.time,
-                    ),
-                )
+                    )
+                    if (areaName != null) {
+                        response["areaName"] = areaName.name
+                        response["areaLabel"] = areaName.label
+                    }
+                    result.success(response)
+                }
             }
         }
 
@@ -517,6 +1075,78 @@ class MainActivity : FlutterActivity() {
             listener,
             android.os.SystemClock.uptimeMillis() + 10_000,
         )
+    }
+
+    private fun resolveApproximateAreaName(
+        location: Location,
+        onResolved: (ResolvedAreaName?) -> Unit,
+    ) {
+        if (!Geocoder.isPresent()) {
+            onResolved(null)
+            return
+        }
+
+        val geocoder = Geocoder(this, Locale.getDefault())
+        val completed = AtomicBoolean(false)
+        val timeout = Runnable {
+            if (completed.compareAndSet(false, true)) onResolved(null)
+        }
+        locationHandler.postDelayed(timeout, 4_000)
+
+        fun finish(address: Address?) {
+            locationHandler.post {
+                if (!completed.compareAndSet(false, true)) return@post
+                locationHandler.removeCallbacks(timeout)
+                onResolved(
+                    address?.let {
+                        ApproximateAreaName.fromComponents(
+                            locality = it.locality,
+                            subAdministrativeArea = it.subAdminArea,
+                            administrativeArea = it.adminArea,
+                            countryName = it.countryName,
+                        )
+                    },
+                )
+            }
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                geocoder.getFromLocation(
+                    location.latitude,
+                    location.longitude,
+                    1,
+                    object : Geocoder.GeocodeListener {
+                        override fun onGeocode(addresses: MutableList<Address>) {
+                            finish(addresses.firstOrNull())
+                        }
+
+                        override fun onError(errorMessage: String?) {
+                            finish(null)
+                        }
+                    },
+                )
+            } else {
+                Thread(
+                    {
+                        @Suppress("DEPRECATION")
+                        val address = runCatching {
+                            geocoder.getFromLocation(
+                                location.latitude,
+                                location.longitude,
+                                1,
+                            )?.firstOrNull()
+                        }.getOrNull()
+                        finish(address)
+                    },
+                    "StudyShiftAreaLookup",
+                ).start()
+            }
+        } catch (_: IOException) {
+            finish(null)
+        } catch (_: IllegalArgumentException) {
+            finish(null)
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -660,6 +1290,9 @@ class MainActivity : FlutterActivity() {
             return
         }
         backupResult = result
+        if (requestCode == SAVE_BACKUP_REQUEST) {
+            PendingBackupSaveResultHolder.set(result)
+        }
         backupBytes = bytes
         val intent = Intent(
             if (requestCode == SAVE_BACKUP_REQUEST || requestCode == SAVE_CALENDAR_REQUEST) Intent.ACTION_CREATE_DOCUMENT
@@ -674,12 +1307,24 @@ class MainActivity : FlutterActivity() {
                     fileName ?: if (requestCode == SAVE_CALENDAR_REQUEST) "shift-study.ics" else "shift-study.ssbackup",
                 )
             }
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                putExtra(
+                    DocumentsContract.EXTRA_INITIAL_URI,
+                    Uri.parse(backupSaveInitialUri()),
+                )
+            }
         }
         try {
             startActivityForResult(intent, requestCode)
         } catch (error: ActivityNotFoundException) {
             backupResult = null
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                PendingBackupSaveResultHolder.clear()
+            }
             backupBytes = null
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                runCatching { pendingBackupSaveStore.clear() }
+            }
             result.error("backup_picker_unavailable", "Android could not open a document picker.", null)
         }
     }
@@ -696,11 +1341,24 @@ class MainActivity : FlutterActivity() {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
-        val pending = backupResult
+        val activeBackupResult = if (requestCode == SAVE_BACKUP_REQUEST) {
+            backupResult ?: PendingBackupSaveResultHolder.take()
+        } else {
+            backupResult
+        }
+        val hasPendingResult = activeBackupResult != null
+        val pending = activeBackupResult ?: object : MethodChannel.Result {
+            override fun success(result: Any?) = Unit
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
+            override fun notImplemented() = Unit
+        }
         backupResult = null
+        if (requestCode == SAVE_BACKUP_REQUEST) {
+            PendingBackupSaveResultHolder.clear()
+        }
         val bytes = backupBytes
         backupBytes = null
-        if (pending == null) {
+        if (!hasPendingResult && requestCode != SAVE_BACKUP_REQUEST) {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
@@ -709,18 +1367,44 @@ class MainActivity : FlutterActivity() {
                 pendingImportOcrUri = null
                 pendingImportOcrName = null
             }
-            pending.success(
-                if (requestCode == SAVE_BACKUP_REQUEST || requestCode == SAVE_CALENDAR_REQUEST) false else null,
-            )
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                runCatching { pendingBackupSaveStore.finish("cancelled") }
+                if (hasPendingResult) {
+                    pending.success(false)
+                    runCatching { pendingBackupSaveStore.clear() }
+                }
+            } else {
+                pending.success(if (requestCode == SAVE_CALENDAR_REQUEST) false else null)
+            }
             return
         }
         val uri: Uri? = data?.data
         if (uri == null) {
-            pending.error("backup_uri_missing", "The selected backup file is unavailable.", null)
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                runCatching { pendingBackupSaveStore.finish("failed") }
+                if (hasPendingResult) {
+                    pending.error("backup_uri_missing", "The selected backup file is unavailable.", null)
+                    runCatching { pendingBackupSaveStore.clear() }
+                }
+            } else {
+                pending.error("backup_uri_missing", "The selected backup file is unavailable.", null)
+            }
             return
         }
         try {
-            if (requestCode == SAVE_BACKUP_REQUEST || requestCode == SAVE_CALENDAR_REQUEST) {
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                val content = pendingBackupSaveStore.readPending()?.bytes
+                    ?: throw IOException("Encrypted backup data is unavailable.")
+                contentResolver.openOutputStream(uri, "w")?.use { output ->
+                    output.write(content)
+                    output.flush()
+                } ?: throw IOException("Could not write to the selected location.")
+                pendingBackupSaveStore.finish("saved")
+                if (hasPendingResult) {
+                    pending.success(true)
+                    pendingBackupSaveStore.clear()
+                }
+            } else if (requestCode == SAVE_CALENDAR_REQUEST) {
                 val content = bytes ?: throw IOException("Backup data is unavailable.")
                 contentResolver.openOutputStream(uri, "w")?.use { output ->
                     output.write(content)
@@ -731,17 +1415,29 @@ class MainActivity : FlutterActivity() {
                 val name = documentName(uri)
                 val extension = name.substringAfterLast('.', "").lowercase()
                 when (extension) {
-                    "ics", "csv", "xlsx" -> pending.success(
+                    "ics" -> pending.success(
                         mapOf("name" to name, "bytes" to readDocument(uri, MAX_CALENDAR_BYTES)),
                     )
-                    "pdf", "png", "jpg", "jpeg", "webp", "bmp" -> {
-                        val descriptor = contentResolver.openFileDescriptor(uri, "r")
-                            ?: throw IOException("Selected document unavailable.")
-                        descriptor.use {
-                            if (it.statSize > MAX_OCR_FILE_BYTES) {
-                                throw IOException("Selected document exceeds the 10 MB import limit.")
-                            }
-                        }
+                    "csv", "xlsx" -> pending.success(
+                        mapOf(
+                            "name" to name,
+                            "bytes" to readDocument(uri, MAX_CALENDAR_BYTES),
+                            "sourceUri" to retainPersistableReadPermission(data, uri),
+                        ),
+                    )
+                    "pdf" -> {
+                        checkOcrDocumentSize(uri)
+                        pendingImportOcrUri = uri
+                        pendingImportOcrName = name
+                        pending.success(
+                            mapOf(
+                                "name" to name,
+                                "bytes" to readDocument(uri, MAX_OCR_FILE_BYTES),
+                            ),
+                        )
+                    }
+                    "png", "jpg", "jpeg", "webp", "bmp" -> {
+                        checkOcrDocumentSize(uri)
                         pendingImportOcrUri = uri
                         pendingImportOcrName = name
                         pending.success(mapOf("name" to name, "requiresOcr" to true))
@@ -759,13 +1455,7 @@ class MainActivity : FlutterActivity() {
                     pending.error("unsupported_ocr_file", "Choose a PDF or a PNG, JPG, WebP or BMP image.", null)
                     return
                 }
-                val descriptor = contentResolver.openFileDescriptor(uri, "r")
-                    ?: throw IOException("Selected document unavailable.")
-                descriptor.use {
-                    if (it.statSize > MAX_OCR_FILE_BYTES) {
-                        throw IOException("Selected document exceeds the 10 MB import limit.")
-                    }
-                }
+                checkOcrDocumentSize(uri)
                 extractScheduleInOcrProcess(
                     uri,
                     name,
@@ -783,7 +1473,15 @@ class MainActivity : FlutterActivity() {
                 pending.success(readDocument(uri, MAX_BACKUP_BYTES))
             }
         } catch (error: Exception) {
-            pending.error("document_file_error", "Could not read or write the selected file.", null)
+            if (requestCode == SAVE_BACKUP_REQUEST) {
+                runCatching { pendingBackupSaveStore.finish("failed") }
+                if (hasPendingResult) {
+                    pending.error("document_file_error", "Could not write the encrypted backup.", null)
+                    runCatching { pendingBackupSaveStore.clear() }
+                }
+            } else {
+                pending.error("document_file_error", "Could not read or write the selected file.", null)
+            }
         }
     }
 
@@ -792,6 +1490,7 @@ class MainActivity : FlutterActivity() {
         name: String,
         pending: MethodChannel.Result,
         rosterTable: Boolean,
+        forceVisualVerification: Boolean = false,
     ) {
         var connection: ServiceConnection? = null
         var finished = false
@@ -807,13 +1506,26 @@ class MainActivity : FlutterActivity() {
                 if (response.what != ScheduleOcrService.MESSAGE_RESULT) return@Handler true
                 val text = response.data.getString(ScheduleOcrService.KEY_TEXT)
                 val tokens = response.data.getString(ScheduleOcrService.KEY_TOKENS)
+                val extractionId = response.data.getString(ScheduleOcrService.KEY_EXTRACTION_ID)
+                val visualVerificationIncomplete = response.data.getBoolean(
+                    ScheduleOcrService.KEY_VISUAL_VERIFICATION_INCOMPLETE,
+                )
+                val errorCode = response.data.getString(ScheduleOcrService.KEY_ERROR_CODE)
                 val error = response.data.getString(ScheduleOcrService.KEY_ERROR)
                 finish {
                     if (text != null) {
-                        pending.success(mapOf("name" to name, "text" to text, "tokens" to tokens))
+                        pending.success(
+                            mapOf(
+                                "name" to name,
+                                "text" to text,
+                                "tokens" to tokens,
+                                "extractionId" to extractionId,
+                                "visualVerificationIncomplete" to visualVerificationIncomplete,
+                            ),
+                        )
                     } else {
                         pending.error(
-                            "ocr_failed",
+                            errorCode ?: ScheduleOcrService.ERROR_OCR_FAILED,
                             error ?: "Text could not be read from this file. Try a clearer image or a smaller PDF.",
                             null,
                         )
@@ -832,6 +1544,10 @@ class MainActivity : FlutterActivity() {
                                 putString(ScheduleOcrService.KEY_URI, uri.toString())
                                 putString(ScheduleOcrService.KEY_NAME, name)
                                 putBoolean(ScheduleOcrService.KEY_ROSTER_TABLE, rosterTable)
+                                putBoolean(
+                                    ScheduleOcrService.KEY_FORCE_VISUAL_VERIFICATION,
+                                    forceVisualVerification,
+                                )
                             }
                             replyTo = client
                         },
@@ -895,14 +1611,68 @@ class MainActivity : FlutterActivity() {
         return "calendar.ics"
     }
 
+    private fun retainPersistableReadPermission(data: Intent?, uri: Uri): String? {
+        val flags = data?.flags ?: return null
+        val hasRead = flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0
+        val canPersist = flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0
+        if (!hasRead || !canPersist) return null
+        val retained = runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }.isSuccess
+        if (!retained) return null
+        val tracked = getSharedPreferences("studyshift_import_draft", MODE_PRIVATE)
+            .edit()
+            .putString("pending_source_uri", uri.toString())
+            .commit()
+        if (!tracked) {
+            releasePersistedImportUri(uri)
+            return null
+        }
+        return uri.toString()
+    }
+
+    private fun releasePersistedImportUri(uri: Uri) {
+        runCatching {
+            if (contentResolver.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission
+                }) {
+                contentResolver.releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+    }
+
+    private fun draftSourceUri(encodedDraft: String?): Uri? = runCatching {
+        val state = encodedDraft?.let(::JSONObject)?.optJSONObject("state")
+        state?.optString("pendingTableSourceUri")
+            ?.takeIf(String::isNotBlank)
+            ?.let(Uri::parse)
+    }.getOrNull()
+
     private fun readDocument(uri: Uri, maxBytes: Int): ByteArray {
         val input = contentResolver.openInputStream(uri)
             ?: throw IOException("Could not open the selected backup.")
         return DocumentStreamReader.readLimited(input, maxBytes)
     }
 
+    private fun checkOcrDocumentSize(uri: Uri) {
+        val descriptor = contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IOException("Selected document unavailable.")
+        val reportedBytes = descriptor.use { it.statSize }
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IOException("Selected document unavailable.")
+        input.use { requireOcrFileWithinLimit(reportedBytes, it, MAX_OCR_FILE_BYTES) }
+    }
+
     companion object {
         const val EXTRA_SCHEDULE_DESTINATION = "app.shiftstudy.schedule_destination"
+        private const val SECURITY_PREFERENCES = "studyshift_security"
+        private const val SECURE_SCREEN_ENABLED = "secure_screen_enabled"
         private const val SAVE_BACKUP_REQUEST = 5311
         private const val OPEN_BACKUP_REQUEST = 5312
         private const val OPEN_CALENDAR_REQUEST = 5313
@@ -913,5 +1683,34 @@ class MainActivity : FlutterActivity() {
         private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
         private const val MAX_CALENDAR_BYTES = 5 * 1024 * 1024
         private const val MAX_OCR_FILE_BYTES = 10 * 1024 * 1024
+    }
+}
+
+internal fun requireOcrFileWithinLimit(
+    reportedBytes: Long,
+    input: InputStream,
+    maxBytes: Int,
+) {
+    if (reportedBytes > maxBytes) {
+        throw IOException("Selected document exceeds the 10 MB import limit.")
+    }
+
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var bytesRead = 0L
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) return
+        if (count == 0) {
+            if (input.read() < 0) return
+            bytesRead++
+            if (bytesRead > maxBytes) {
+                throw IOException("Selected document exceeds the 10 MB import limit.")
+            }
+            continue
+        }
+        bytesRead += count
+        if (bytesRead > maxBytes) {
+            throw IOException("Selected document exceeds the 10 MB import limit.")
+        }
     }
 }

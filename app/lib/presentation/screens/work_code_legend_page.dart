@@ -6,8 +6,12 @@ import '../../application/work_code_references.dart';
 import '../../domain/schedule.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
+import '../../domain/work_directory_preferences.dart';
+import '../../domain/work_details_text.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/schedule_details_sheet.dart';
+import 'work_directory_settings_page.dart';
 
 class WorkCodeLegendPage extends ConsumerStatefulWidget {
   const WorkCodeLegendPage({super.key});
@@ -17,6 +21,84 @@ class WorkCodeLegendPage extends ConsumerStatefulWidget {
 }
 
 enum _LegendSection { codes, supervisors, coworkers }
+
+enum _CodeSearchScope { code, details, all }
+
+/// The code directory shows the latest saved definition. Older occurrences
+/// retain their own time and meaning in shift history, but must not make an
+/// obsolete pattern look current after a newer roster replaces that code.
+List<ScheduleItem> _currentCodeObservationItems(
+  List<ScheduleItem> items,
+  List<WorkCodeLegend> definitions,
+) {
+  final definedCodes = <(String, String), List<WorkCodeLegend>>{};
+  (String, String) keyFor(String? employer, String code) =>
+      (employer?.trim().toLowerCase() ?? '', code.trim().toUpperCase());
+  for (final definition in definitions) {
+    if (definition.effectiveStartDate == null &&
+        definition.timeWindows.isEmpty &&
+        nonTimedRosterCategory(definition) == null) {
+      continue;
+    }
+    final key = keyFor(definition.employer, definition.code);
+    definedCodes.putIfAbsent(key, () => []).add(definition);
+  }
+  return items
+      .where((item) {
+        if (item.kind != ScheduleKind.work) return true;
+        final code = item.code?.trim();
+        if (code == null || code.isEmpty) return true;
+        final variants = definedCodes[keyFor(item.employerName, code)];
+        if (variants == null) return true;
+        // A revised roster can cover the same dates as the original. Keep
+        // the original occurrence in history, but never let its old hours
+        // displace the replacement pattern in the current directory.
+        return variants.any((definition) {
+          final start = definition.effectiveStartDate;
+          if (start != null && item.startDate.compareTo(start) < 0) {
+            return false;
+          }
+          final windows = definition.timeWindows;
+          if (windows.isEmpty && nonTimedRosterCategory(definition) == null) {
+            return true;
+          }
+          if (windows.length != item.intervals.length) return false;
+          for (var index = 0; index < windows.length; index++) {
+            final interval = item.intervals[index];
+            final window = windows[index];
+            if (interval.startDayOffset != 0 ||
+                interval.startMinute != window.startMinute ||
+                interval.endMinute != window.endMinute ||
+                interval.endDayOffset != window.endDayOffset) {
+              return false;
+            }
+          }
+          return true;
+        });
+      })
+      .toList(growable: false);
+}
+
+extension on _CodeSearchScope {
+  String get label => switch (this) {
+    _CodeSearchScope.code => 'Shift code',
+    _CodeSearchScope.details => 'Details',
+    _CodeSearchScope.all => 'Code + details',
+  };
+
+  String get placeholder => switch (this) {
+    _CodeSearchScope.code => 'Search by code prefix',
+    _CodeSearchScope.details => 'Search code details',
+    _CodeSearchScope.all => 'Search codes and details',
+  };
+
+  String get helper => switch (this) {
+    _CodeSearchScope.code => 'Matches the beginning of a code, ignoring case.',
+    _CodeSearchScope.details =>
+      'Company, assignment, times or reference IDs. Dates excluded.',
+    _CodeSearchScope.all => 'Matches code prefixes or details. Dates excluded.',
+  };
+}
 
 class _CoworkerShiftData {
   const _CoworkerShiftData({
@@ -33,6 +115,7 @@ class _CoworkerShiftData {
 class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
   final _search = TextEditingController();
   _LegendSection _section = _LegendSection.codes;
+  _CodeSearchScope _codeSearchScope = _CodeSearchScope.code;
 
   @override
   void dispose() {
@@ -66,8 +149,53 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           flightIds: flights,
         ),
       );
+    } else if (data.definitions.length == 1) {
+      await _edit(data.definitions.single);
     } else {
-      await _edit(data.definitions.first);
+      final selected = await showDialog<WorkCodeLegend>(
+        context: context,
+        builder: (selectionContext) => AlertDialog(
+          title: const Text('Edit a schedule variant'),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(selectionContext).height * .55,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final definition in data.sortedDefinitions)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        definition.employer.trim().isEmpty
+                            ? 'General schedule'
+                            : definition.employer,
+                      ),
+                      subtitle: Text(
+                        [
+                          definition.timeWindows
+                              .map(
+                                (window) => _formatWorkWindow(context, window),
+                              )
+                              .join(' / '),
+                        ].where((value) => value.isNotEmpty).join('\n'),
+                      ),
+                      onTap: () => Navigator.pop(selectionContext, definition),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(selectionContext),
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      );
+      if (selected != null && mounted) await _edit(selected);
     }
   }
 
@@ -140,17 +268,34 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     final legend = ref.watch(workCodeLegendsProvider);
     final schedules = ref.watch(scheduleItemsProvider);
     final supervisors = ref.watch(supervisorProfilesProvider);
+    final preferences = ref.watch(appPreferencesProvider);
+    final use24Hour =
+        preferences.asData?.value.use24HourTime ??
+        MediaQuery.alwaysUse24HourFormatOf(context);
     final query = _search.text.trim().toLowerCase();
+    final directory = preferences.asData?.value.workDirectory;
+    final enabledSections =
+        directory?.enabledSections ??
+        WorkDirectoryPreferences.defaults.enabledSections;
+    final selectedSection =
+        enabledSections.any((section) => section.id.name == _section.name)
+        ? _section
+        : enabledSections.isEmpty
+        ? null
+        : _LegendSection.values.firstWhere(
+            (section) => section.name == enabledSections.first.id.name,
+          );
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Shift legend'),
+        title: const Text('Work directory'),
         actions: [
-          if (_section != _LegendSection.coworkers)
+          if (selectedSection != null &&
+              selectedSection != _LegendSection.coworkers)
             IconButton(
-              tooltip: _section == _LegendSection.codes
+              tooltip: selectedSection == _LegendSection.codes
                   ? 'Add shift code'
                   : 'Add supervisor',
-              onPressed: _section == _LegendSection.codes
+              onPressed: selectedSection == _LegendSection.codes
                   ? _edit
                   : _editSupervisor,
               icon: const Icon(Icons.add_rounded),
@@ -159,116 +304,160 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       ),
       body: Column(
         children: [
-          _sectionPicker(context),
-          Expanded(
-            child: _section == _LegendSection.codes
-                ? legend.when(
-                    loading: () =>
-                        const Center(child: CircularProgressIndicator()),
-                    error: (error, _) => _loadFailure(
-                      'Your shift codes could not be loaded.',
-                      () => ref.invalidate(workCodeLegendsProvider),
-                    ),
-                    data: (items) => schedules.when(
+          if (selectedSection == null)
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('No work directory sections are shown.'),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const WorkDirectorySettingsPage(),
+                          ),
+                        ),
+                        child: const Text('Choose sections'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            _sectionPicker(context, enabledSections, selectedSection),
+            Expanded(
+              child: selectedSection == _LegendSection.codes
+                  ? legend.when(
                       loading: () =>
                           const Center(child: CircularProgressIndicator()),
                       error: (error, _) => _loadFailure(
-                        'Saved work shifts could not be loaded.',
+                        'Your shift codes could not be loaded.',
+                        () => ref.invalidate(workCodeLegendsProvider),
+                      ),
+                      data: (items) => schedules.when(
+                        loading: () =>
+                            const Center(child: CircularProgressIndicator()),
+                        error: (error, _) => _loadFailure(
+                          'Saved work shifts could not be loaded.',
+                          () => ref.invalidate(scheduleItemsProvider),
+                        ),
+                        data: (scheduleItems) => _buildLegendContent(
+                          context,
+                          items,
+                          observedWorkCodeReferences(
+                            _currentCodeObservationItems(scheduleItems, items),
+                          ),
+                          query,
+                          use24Hour,
+                        ),
+                      ),
+                    )
+                  : selectedSection == _LegendSection.supervisors
+                  ? supervisors.when(
+                      loading: () =>
+                          const Center(child: CircularProgressIndicator()),
+                      error: (error, _) => _loadFailure(
+                        'Supervisor contacts could not be loaded.',
+                        () => ref.invalidate(supervisorProfilesProvider),
+                      ),
+                      data: (items) => _buildSupervisorContent(items, query),
+                    )
+                  : schedules.when(
+                      loading: () =>
+                          const Center(child: CircularProgressIndicator()),
+                      error: (error, _) => _loadFailure(
+                        'Roster coworker details could not be loaded.',
                         () => ref.invalidate(scheduleItemsProvider),
                       ),
-                      data: (scheduleItems) => _buildLegendContent(
-                        context,
-                        items,
-                        observedWorkCodeReferences(scheduleItems),
-                        query,
-                      ),
-                    ),
-                  )
-                : _section == _LegendSection.supervisors
-                ? supervisors.when(
-                    loading: () =>
-                        const Center(child: CircularProgressIndicator()),
-                    error: (error, _) => _loadFailure(
-                      'Supervisor contacts could not be loaded.',
-                      () => ref.invalidate(supervisorProfilesProvider),
-                    ),
-                    data: (items) => _buildSupervisorContent(items, query),
-                  )
-                : schedules.when(
-                    loading: () =>
-                        const Center(child: CircularProgressIndicator()),
-                    error: (error, _) => _loadFailure(
-                      'Roster coworker details could not be loaded.',
-                      () => ref.invalidate(scheduleItemsProvider),
-                    ),
-                    data: (items) => ref
-                        .watch(workOccurrenceCoworkersProvider)
-                        .when(
-                          loading: () =>
-                              const Center(child: CircularProgressIndicator()),
-                          error: (error, _) => _loadFailure(
-                            'Occurrence coworker details could not be loaded.',
-                            () =>
-                                ref.invalidate(workOccurrenceCoworkersProvider),
+                      data: (items) => ref
+                          .watch(workOccurrenceCoworkersProvider)
+                          .when(
+                            loading: () => const Center(
+                              child: CircularProgressIndicator(),
+                            ),
+                            error: (error, _) => _loadFailure(
+                              'Occurrence coworker details could not be loaded.',
+                              () => ref.invalidate(
+                                workOccurrenceCoworkersProvider,
+                              ),
+                            ),
+                            data: (assignments) => _buildCoworkerContent(
+                              items,
+                              assignments,
+                              query,
+                              supervisors.asData?.value ?? const [],
+                            ),
                           ),
-                          data: (assignments) =>
-                              _buildCoworkerContent(items, assignments, query),
-                        ),
-                  ),
-          ),
+                    ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _sectionPicker(BuildContext context) => Padding(
+  Widget _sectionPicker(
+    BuildContext context,
+    List<WorkDirectorySectionPreference> sections,
+    _LegendSection selected,
+  ) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
     child: Row(
       children: [
-        for (final section in _LegendSection.values)
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: Semantics(
-                button: true,
-                selected: _section == section,
-                child: Material(
-                  color: _section == section
-                      ? Theme.of(context).colorScheme.secondaryContainer
-                      : Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => setState(() {
-                      _section = section;
-                      _search.clear();
-                    }),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 11,
-                        horizontal: 3,
-                      ),
-                      child: Text(
-                        switch (section) {
-                          _LegendSection.codes => 'Codes',
-                          _LegendSection.supervisors => 'Supervisors',
-                          _LegendSection.coworkers => 'Coworkers',
-                        },
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontWeight: _section == section
-                              ? FontWeight.w700
-                              : FontWeight.w500,
+        for (final preference in sections)
+          Builder(
+            builder: (context) {
+              final section = _LegendSection.values.firstWhere(
+                (value) => value.name == preference.id.name,
+              );
+              return Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Semantics(
+                    button: true,
+                    selected: selected == section,
+                    child: Material(
+                      color: selected == section
+                          ? Theme.of(context).colorScheme.secondaryContainer
+                          : Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => setState(() {
+                          _section = section;
+                          _search.clear();
+                        }),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 11,
+                            horizontal: 3,
+                          ),
+                          child: Text(
+                            preference.label,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelLarge
+                                ?.copyWith(
+                                  fontWeight: selected == section
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
       ],
     ),
@@ -278,7 +467,29 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     List<ScheduleItem> items,
     List<WorkOccurrenceCoworkers> occurrenceAssignments,
     String query,
+    List<SupervisorProfile> supervisorProfiles,
   ) {
+    SupervisorProfile? matchedSupervisorFor(
+      String coworker,
+      ScheduleItem shift,
+    ) {
+      // A saved directory profile alone does not establish that this person
+      // supervised this particular occurrence. Require the shift's explicit
+      // supervisor assignment as well as the linked coworker entry.
+      final assignedSupervisor = shift.supervisorName?.trim() ?? '';
+      final assignedKey = normalizeSupervisorName(assignedSupervisor);
+      if (assignedKey.isEmpty ||
+          normalizeSupervisorName(coworker) != assignedKey) {
+        return null;
+      }
+      final matches = supervisorProfiles
+          .where(
+            (profile) => normalizeSupervisorName(profile.name) == assignedKey,
+          )
+          .toList(growable: false);
+      return matches.length == 1 ? matches.single : null;
+    }
+
     final shiftsById = {
       for (final item in items)
         if (item.kind == ScheduleKind.work) item.id: item,
@@ -302,13 +513,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       }
     }
 
-    for (final shift in shiftsById.values) {
-      if (shift.coworkers.isNotEmpty) {
-        final key = '${shift.id}|${shift.startDate}';
-        shiftDates[key] = (shift, shift.startDate);
-        coworkersByShiftDate[key] = [...shift.coworkers];
-      }
-    }
     for (final assignment in occurrenceAssignments) {
       final shift = shiftsById[assignment.shiftItemId];
       if (shift == null || assignment.coworkers.isEmpty) continue;
@@ -317,6 +521,25 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         assignment.occurrenceDate,
         assignment.coworkers,
       );
+    }
+    // Earlier corrected physical roster cells saved the source-backed names
+    // on the one dated shift but missed the separate occurrence link. Show
+    // only that documented original date, never inferred recurring dates.
+    for (final shift in items) {
+      final provenance = shift.importProvenance;
+      if (shift.kind != ScheduleKind.work ||
+          (shift.workCategory != WorkCategory.shift &&
+              shift.workCategory != WorkCategory.callOut) ||
+          shift.recurrence != null ||
+          shift.coworkers.isEmpty ||
+          provenance == null ||
+          !provenance.uid.startsWith('roster-correction-') ||
+          provenance.uid != shift.id ||
+          !provenance.sourceText.startsWith('Roster cell ') ||
+          coworkersByShiftDate.containsKey('${shift.id}|${shift.startDate}')) {
+        continue;
+      }
+      addOccurrenceCoworkers(shift, shift.startDate, shift.coworkers);
     }
 
     final shifts =
@@ -335,13 +558,14 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
               return [
                 entry.shift.title,
                 entry.shift.code ?? '',
+                entry.shift.supervisorName ?? '',
                 entry.date.toString(),
                 ...entry.coworkers,
               ].join(' ').toLowerCase().contains(query);
             })
             .toList()
           ..sort((a, b) {
-            final byDate = a.date.compareTo(b.date);
+            final byDate = b.date.compareTo(a.date);
             if (byDate != 0) return byDate;
             final aStart = a.shift.intervals.isEmpty
                 ? 0
@@ -361,7 +585,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
-              hintText: 'Search coworkers or shifts',
+              hintText: 'Search coworkers, supervisors or shifts',
               suffixIcon: query.isEmpty
                   ? null
                   : IconButton(
@@ -432,12 +656,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     final time = shift.intervals
                         .map((interval) => _formatInterval(context, interval))
                         .join(' · ');
-                    final shiftDetails = [
-                      date,
-                      if (shift.code?.trim().isNotEmpty == true)
-                        shift.code!.trim(),
-                      if (time.isNotEmpty) time,
-                    ].join(' · ');
+                    final code = shift.code?.trim() ?? '';
                     final coworkerCounts = <String, int>{};
                     for (final coworker in entry.coworkers) {
                       coworkerCounts.update(
@@ -463,11 +682,12 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                shiftDetails,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                              Text(date),
+                              if (code.isNotEmpty) Text('Code · $code'),
+                              if (time.isNotEmpty)
+                                Text(
+                                  '${shift.intervals.length > 1 ? 'Split shift · ' : 'Time · '}$time',
+                                ),
                               const SizedBox(height: 4),
                               Text(
                                 '${names.length} ${names.length == 1 ? 'coworker' : 'coworkers'}',
@@ -483,21 +703,72 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           16,
                         ),
                         children: [
+                          if (shift.supervisorName?.trim().isNotEmpty == true)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: StudyShiftSpacing.x2,
+                                ),
+                                child: Text(
+                                  'Supervisor: ${shift.supervisorName!.trim()}',
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                              ),
+                            ),
                           Align(
                             alignment: Alignment.centerLeft,
                             child: Wrap(
                               spacing: 8,
                               runSpacing: 4,
                               children: [
-                                for (final name in names)
-                                  Chip(
-                                    label: Text(
-                                      coworkerCounts[name]! > 1
-                                          ? '$name ×${coworkerCounts[name]}'
-                                          : name,
+                                for (final name in names) ...[
+                                  if (matchedSupervisorFor(name, shift)
+                                      case final supervisor?)
+                                    Tooltip(
+                                      message:
+                                          supervisor.type ==
+                                              SupervisorType.acting
+                                          ? 'Acting supervisor'
+                                          : 'Permanent supervisor',
+                                      child: Chip(
+                                        avatar: const Icon(
+                                          Icons.star_rounded,
+                                          size: 18,
+                                        ),
+                                        label: Text(
+                                          coworkerCounts[name]! > 1
+                                              ? '$name ×${coworkerCounts[name]}'
+                                              : name,
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    Chip(
+                                      label: Text(
+                                        coworkerCounts[name]! > 1
+                                            ? '$name ×${coworkerCounts[name]}'
+                                            : name,
+                                      ),
                                     ),
-                                  ),
+                                ],
                               ],
+                            ),
+                          ),
+                          const SizedBox(height: StudyShiftSpacing.x2),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: () {
+                                showScheduleDetails(
+                                  context,
+                                  ref,
+                                  shift,
+                                  occurrenceDate: entry.date,
+                                );
+                              },
+                              icon: const Icon(Icons.open_in_new_rounded),
+                              label: const Text('View shift details'),
                             ),
                           ),
                         ],
@@ -553,7 +824,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
-              hintText: 'Search supervisors or contact details',
+              hintText: 'Search',
               suffixIcon: query.isEmpty
                   ? null
                   : IconButton(
@@ -687,13 +958,26 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       MaterialLocalizations.of(context)
           .formatTimeOfDay(TimeOfDay(hour: minute ~/ 60, minute: minute % 60));
 
-  static String _formatInterval(BuildContext context, EventInterval interval) {
-    final start = _formatMinute(context, interval.startMinute);
-    final end = _formatMinute(context, interval.endMinute);
+  static String _formatInterval(
+    BuildContext context,
+    EventInterval interval, {
+    bool use24Hour = false,
+  }) {
+    final start = _formatPatternOffset(context, interval.startMinute, use24Hour: use24Hour);
+    final end = _formatPatternOffset(context, interval.endMinute, use24Hour: use24Hour);
     final dayOffset = interval.endDayOffset - interval.startDayOffset;
     final overnight =
         dayOffset > 0 || interval.endMinute <= interval.startMinute;
     return '$start – $end${overnight ? ' (+${dayOffset > 0 ? dayOffset : 1} day)' : ''}';
+  }
+
+  static String _formatWorkWindow(
+    BuildContext context,
+    WorkCodeTimeWindow window,
+  ) {
+    final start = _formatMinute(context, window.startMinute);
+    final end = _formatMinute(context, window.endMinute);
+    return '$start – $end${window.endDayOffset > 0 ? ' (+${window.endDayOffset} day)' : ''}';
   }
 
   Widget _buildLegendContent(
@@ -701,15 +985,16 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     List<WorkCodeLegend> definitions,
     List<ObservedWorkCodeReference> observed,
     String query,
+    bool use24Hour,
   ) {
-    final byEmployerAndCode = <String, _CodeCardData>{};
+    final byCode = <String, _CodeCardData>{};
     _CodeCardData dataFor(String code, String? employerName) {
       final employer = employerName?.trim() ?? '';
-      final key = '${employer.toLowerCase()}\u0000${code.toLowerCase()}';
-      return byEmployerAndCode.putIfAbsent(
-        key,
-        () => _CodeCardData(code, employer.isEmpty ? null : employer),
-      );
+      final normalizedCode = code.trim();
+      final key = normalizedCode.toLowerCase();
+      final data = byCode.putIfAbsent(key, () => _CodeCardData(normalizedCode));
+      if (employer.isNotEmpty) data.employerNames.add(employer);
+      return data;
     }
 
     for (final definition in definitions) {
@@ -717,10 +1002,14 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       data.definitions.add(definition);
       data.details.add(definition.assignmentDetails.trim());
       if (definition.timeWindows.isNotEmpty) {
-        data.timePatterns.add([
-          for (final window in definition.timeWindows)
-            (window.startMinute, window.endMinute, window.endDayOffset),
-        ]);
+        data.addTimePattern(
+          [
+            for (final window in definition.timeWindows)
+              (window.startMinute, window.endMinute, window.endDayOffset),
+          ],
+          employer: definition.employer,
+          definitionId: definition.id,
+        );
       }
       data.flightIds.addAll(
         definition.flightIds
@@ -731,19 +1020,39 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         final overnight = window.endDayOffset > 0;
         final label =
             '${_formatMinute(context, window.startMinute)} – ${_formatMinute(context, window.endMinute)}${overnight ? ' (+${window.endDayOffset} day)' : ''}';
-        data.addWindow(label, window.startMinute);
+        data.addWindow(
+          label,
+          window.startMinute,
+          employer: definition.employer,
+        );
       }
     }
     for (final reference in observed) {
       final data = dataFor(reference.code, reference.employerName);
       data.hasRosterObservation = true;
-      data.details.addAll(
-        reference.assignmentDetails
-            .map((detail) => detail.trim())
-            .where((detail) => detail.isNotEmpty),
+      final hasSavedMeaning = data.definitions.any(
+        (entry) =>
+            entry.employer.trim().toLowerCase() ==
+                (reference.employerName ?? '').trim().toLowerCase() &&
+            entry.assignmentDetails.trim().isNotEmpty,
       );
+      if (!hasSavedMeaning) {
+        data.details.addAll(
+          reference.assignmentDetails
+              .map((detail) => detail.trim())
+              .where((detail) => detail.isNotEmpty),
+        );
+      }
       for (final pattern in reference.patterns) {
-        data.timePatterns.add(
+        try {
+          data.addObservedPattern(
+            reference.employerName ?? '',
+            ObservedPatternView.fromPattern(pattern),
+          );
+        } on ArgumentError {
+          data.requiresPatternReview = true;
+        }
+        data.addTimePattern(
           pattern.intervals
               .map(
                 (interval) => (
@@ -753,6 +1062,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                 ),
               )
               .toList(growable: false),
+          employer: reference.employerName ?? '',
         );
         final window = pattern.intervals
             .map((interval) => _formatInterval(context, interval))
@@ -761,12 +1071,16 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           data.addWindow(
             window,
             pattern.intervals.isEmpty ? 0 : pattern.intervals.first.startMinute,
+            employer: reference.employerName,
           );
         }
       }
+      if (reference.unclassifiedWindows.isNotEmpty) {
+        data.unclassifiedWindows.addAll(reference.unclassifiedWindows);
+      }
     }
 
-    for (final data in byEmployerAndCode.values) {
+    for (final data in byCode.values) {
       final cleanedDetails = data.details
           .map((detail) => _removeRepeatedWindowText(detail, data.timePatterns))
           .where((detail) => detail.isNotEmpty)
@@ -777,42 +1091,47 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     }
 
     final cards = <_CodeCardData>[];
-    for (final data in byEmployerAndCode.values) {
-      final searchable = [
-        data.code,
-        if (data.employerName != null) data.employerName!,
+    for (final data in byCode.values) {
+      final detailSearchable = [
+        ...data.employerNames,
         ...data.details,
-        ...data.windows.keys,
+        ...data.sortedWindows.map((window) => window.label),
+        ...data.unclassifiedWindows.map(
+          (window) => [
+            window.employerName,
+            _formatInterval(context, window.interval, use24Hour: use24Hour),
+          ].whereType<String>().join(' '),
+        ),
         ...data.flightIds,
       ].join(' ').toLowerCase();
-      if (query.isEmpty || searchable.contains(query)) cards.add(data);
+      final codeMatches = data.code.trim().toLowerCase().startsWith(query);
+      final matches =
+          query.isEmpty ||
+          switch (_codeSearchScope) {
+            _CodeSearchScope.code => codeMatches,
+            _CodeSearchScope.details => detailSearchable.contains(query),
+            _CodeSearchScope.all =>
+              codeMatches || detailSearchable.contains(query),
+          };
+      if (matches) cards.add(data);
     }
-    cards.sort((a, b) {
-      final byCode = a.code.toLowerCase().compareTo(b.code.toLowerCase());
-      return byCode != 0
-          ? byCode
-          : (a.employerName ?? '').toLowerCase().compareTo(
-              (b.employerName ?? '').toLowerCase(),
-            );
-    });
-    final codeCounts = <String, int>{};
-    for (final card in cards) {
-      final key = card.code.toLowerCase();
-      codeCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
-    }
+    cards.sort((a, b) => a.code.toLowerCase().compareTo(b.code.toLowerCase()));
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
           child: TextField(
+            key: const ValueKey('work-code-search'),
             controller: _search,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
-              hintText: 'Search code or description',
-              suffixIcon: query.isEmpty
-                  ? null
-                  : IconButton(
+              labelText: _codeSearchScope.placeholder,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (query.isNotEmpty)
+                    IconButton(
                       tooltip: 'Clear search',
                       onPressed: () {
                         _search.clear();
@@ -820,6 +1139,33 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                       },
                       icon: const Icon(Icons.clear_rounded),
                     ),
+                  PopupMenuButton<_CodeSearchScope>(
+                    key: const ValueKey('work-code-search-scope'),
+                    tooltip: 'Search scope: ${_codeSearchScope.label}',
+                    initialValue: _codeSearchScope,
+                    onSelected: (scope) =>
+                        setState(() => _codeSearchScope = scope),
+                    icon: const Icon(Icons.tune_rounded),
+                    itemBuilder: (context) => [
+                      for (final scope in _CodeSearchScope.values)
+                        PopupMenuItem(value: scope, child: Text(scope.label)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              _codeSearchScope.helper,
+              key: const ValueKey('work-code-search-help'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -859,8 +1205,8 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                   _codeCard(
                     context,
                     cards[index],
-                    showEmployer:
-                        codeCounts[cards[index].code.toLowerCase()]! > 1,
+                    showEmployer: cards[index].employerNames.length == 1,
+                    use24Hour: use24Hour,
                   ),
                   if (index < cards.length - 1)
                     const SizedBox(height: StudyShiftSpacing.x3),
@@ -876,22 +1222,15 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     BuildContext context,
     _CodeCardData data, {
     required bool showEmployer,
+    required bool use24Hour,
   }) {
-    final details = data.details.toList()..sort();
-    final windows = data.sortedWindows;
-    final flights = data.flightIds.toList()..sort();
-    final summary = _groupSummary(details);
-    final datedDefinitions = data.definitions
-        .where(
-          (definition) =>
-              definition.effectiveStartDate != null ||
-              definition.effectiveEndDate != null,
-        )
-        .toList(growable: false);
+    final details = data.details.map(generalizeWorkDetails).toList()..sort();
+    final patterns = data.sortedObservedPatterns;
+    final summary = details.isEmpty ? '' : _groupSummary(details);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _showCodeDetails(context, data),
+        onTap: () => _showCodeDetails(context, data, use24Hour: use24Hour),
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
@@ -920,12 +1259,14 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      summary,
-                      style: Theme.of(context).textTheme.titleMedium,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    child: summary.isEmpty
+                        ? const SizedBox.shrink()
+                        : Text(
+                            summary,
+                            style: Theme.of(context).textTheme.titleMedium,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                   ),
                   const Icon(Icons.chevron_right_rounded),
                 ],
@@ -940,70 +1281,129 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     ),
                   ),
                 ),
-              if (windows.isNotEmpty) ...[
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 0,
-                  children: [
-                    for (final window in windows)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .secondaryContainer,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.schedule_rounded,
-                              size: 14,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSecondaryContainer,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              _compactWindowLabel(window.label),
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSecondaryContainer,
-                                  ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-              if (datedDefinitions.isNotEmpty)
+              if (patterns.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
-                    datedDefinitions
-                        .map(
-                          (definition) =>
-                              _effectivePeriodLabel(context, definition),
-                        )
-                        .join(' · '),
+                    '${patterns.length} observed shift ${patterns.length == 1 ? 'pattern' : 'patterns'}',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),
-              if (flights.isNotEmpty)
+              if (patterns.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                for (
+                  var patternIndex = 0;
+                  patternIndex < (patterns.length < 2 ? patterns.length : 2);
+                  patternIndex++
+                )
+                  _observedPatternSummary(
+                    context,
+                    patterns[patternIndex],
+                    patternIndex,
+                    showEmployer: data.employerNames.length > 1,
+                    use24Hour: use24Hour,
+                  ),
+                if (patterns.length > 2)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () =>
+                          _showCodeDetails(context, data, use24Hour: use24Hour),
+                      child: Text('+ ${patterns.length - 2} more patterns'),
+                    ),
+                  ),
+              ],
+              if (patterns.isEmpty && data.sortedSavedPatterns.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '${data.sortedSavedPatterns.length} saved ${data.sortedSavedPatterns.length == 1 ? 'pattern' : 'patterns'}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                for (
+                  var index = 0;
+                  index <
+                      (data.sortedSavedPatterns.length < 2
+                          ? data.sortedSavedPatterns.length
+                          : 2);
+                  index++
+                )
+                  _savedPatternSummary(
+                    context,
+                    data.sortedSavedPatterns[index].intervals,
+                    index,
+                    employer: data.employerNames.length > 1
+                        ? data.sortedSavedPatterns[index].employer
+                        : null,
+                    use24Hour: use24Hour,
+                  ),
+                if (data.sortedSavedPatterns.length > 2)
+                  TextButton(
+                    onPressed: () =>
+                        _showCodeDetails(context, data, use24Hour: use24Hour),
+                    child: Text(
+                      '+ ${data.sortedSavedPatterns.length - 2} more patterns',
+                    ),
+                  ),
+              ],
+              if (data.unclassifiedWindows.isNotEmpty && data.definitions.isNotEmpty)
+                TextButton(
+                  onPressed: () =>
+                      _showCodeDetails(context, data, use24Hour: use24Hour),
+                  child: const Text('View roster history'),
+                ),
+              if (data.unclassifiedWindows.isNotEmpty && data.definitions.isEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Saved time windows — pattern grouping unavailable.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                for (final window in data.unclassifiedWindows.take(2))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      children: [
+                        if (data.employerNames.length > 1 &&
+                            window.employerName?.trim().isNotEmpty == true)
+                          Text(
+                            window.employerName!,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        Text(
+                          _formatInterval(context, window.interval, use24Hour: use24Hour),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                if (data.unclassifiedWindows.length > 2)
+                  TextButton(
+                    onPressed: () =>
+                        _showCodeDetails(context, data, use24Hour: use24Hour),
+                    child: Text(
+                      '+ ${data.unclassifiedWindows.length - 2} more saved time windows',
+                    ),
+                  ),
+              ],
+              if (data.requiresPatternReview)
                 Padding(
-                  padding: const EdgeInsets.only(top: 4),
+                  padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    '${flights.length} possible ${flights.length == 1 ? 'flight' : 'flights'}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    'A saved roster pattern needs review before its blocks can be grouped.',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: Theme.of(context).colorScheme.error),
                   ),
                 ),
             ],
@@ -1013,40 +1413,25 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     );
   }
 
-  static String _effectivePeriodLabel(
-    BuildContext context,
-    WorkCodeLegend definition,
-  ) {
-    final localizations = MaterialLocalizations.of(context);
-    final start = definition.effectiveStartDate;
-    final end = definition.effectiveEndDate;
-    if (start == null) {
-      return 'Through ${localizations.formatMediumDate(end!.toDateTime())}';
-    }
-    final startLabel = localizations.formatMediumDate(start.toDateTime());
-    if (end == null) return 'From $startLabel';
-    return '$startLabel – ${localizations.formatMediumDate(end.toDateTime())}';
-  }
-
-  static String _compactWindowLabel(String label) {
-    final compact = label.replaceAll(' – ', '–').replaceAll(':00', '');
-    final samePeriod = RegExp(r'^(.*?) (AM|PM)–(.*?) \2$').firstMatch(compact);
-    return samePeriod == null
-        ? compact
-        : '${samePeriod.group(1)}–${samePeriod.group(3)} ${samePeriod.group(2)}';
-  }
-
   Future<void> _showCodeDetails(
     BuildContext context,
-    _CodeCardData data,
-  ) => showModalBottomSheet<void>(
+    _CodeCardData data, {
+    required bool use24Hour,
+  }) => showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
     builder: (sheetContext) {
-      final windows = data.sortedWindows;
-      final flights = data.flightIds.toList()..sort();
-      final details = data.details.toList()..sort();
+      final patterns = data.sortedObservedPatterns;
+      final samePattern = patterns.length == 1 &&
+          data.definitions.length == 1 &&
+          _matchesSavedPattern(patterns.single, data.definitions.single);
+      final references = data.flightIds.toList()..sort();
+      final details = data.details.map(generalizeWorkDetails).toList()..sort();
+      final summary = _groupSummary(details);
+      final additionalDetails = details
+          .where((detail) => detail != summary)
+          .toSet();
       return SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
@@ -1056,49 +1441,76 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '${data.code} · ${_groupSummary(details)}',
+                  data.definitions.length > 1
+                      ? '${data.code} · Schedule variants'
+                      : '${data.code}${details.isEmpty ? '' : ' · ${_groupSummary(details)}'}',
                   style: Theme.of(sheetContext).textTheme.titleLarge,
                 ),
-                if (data.employerName != null) ...[
+                if (data.employerName != null && data.definitions.isEmpty) ...[
                   const SizedBox(height: 4),
                   Text(data.employerName!),
                 ],
                 const SizedBox(height: 16),
-                if (windows.isNotEmpty)
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final window in windows)
-                        Chip(
-                          avatar: const Icon(Icons.schedule_rounded, size: 18),
-                          label: Text(window.label),
+                if (data.definitions.isNotEmpty) ...[
+                  Text(
+                    data.definitions.length > 1
+                        ? 'Saved definitions'
+                        : 'Saved definition',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  for (
+                    var index = 0;
+                    index < data.sortedDefinitions.length;
+                    index++
+                  )
+                    _scheduleVariantDetails(
+                      sheetContext,
+                      data.sortedDefinitions[index],
+                      index < data.sortedDefinitions.length - 1,
+                      use24Hour: use24Hour,
+                      showAssignment: data.definitions.length > 1,
+                    ),
+                ],
+                if (samePattern)
+                  Text(
+                    _observedDatesLabel(
+                      sheetContext,
+                      patterns.single.pattern.observedDateKeys,
+                    ),
+                    style: Theme.of(sheetContext).textTheme.bodySmall,
+                  )
+                else if (patterns.isNotEmpty) ...[
+                  Text(
+                    'Observed shift patterns (${patterns.length})',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  for (var index = 0; index < patterns.length; index++)
+                    _observedPatternDetail(
+                      sheetContext,
+                      patterns[index],
+                      use24Hour: use24Hour,
+                      showDivider: index < patterns.length - 1,
+                    ),
+                ],
+                if (data.unclassifiedWindows.isNotEmpty)
+                  _windowHistory(sheetContext, data, use24Hour),
+                if (data.requiresPatternReview) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'Some saved time windows could not be grouped reliably. Review the original entries before treating them as shift patterns.',
+                    style: Theme.of(sheetContext).textTheme.bodyMedium
+                        ?.copyWith(
+                          color: Theme.of(sheetContext).colorScheme.error,
                         ),
-                    ],
                   ),
-                const SizedBox(height: 12),
-                Text(
-                  'Possible flights',
-                  style: Theme.of(sheetContext).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                if (flights.isEmpty)
-                  const Text('No flight references saved for this code.')
-                else
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final flight in flights) Chip(label: Text(flight)),
-                    ],
-                  ),
-                const Divider(height: 28),
-                if (details.isNotEmpty) Text(details.join('\n')),
-                const SizedBox(height: 8),
-                Text(
-                  'Typical roster details · not live flight assignments',
-                  style: Theme.of(sheetContext).textTheme.bodySmall,
-                ),
+                ],
+                if (data.definitions.length <= 1 &&
+                    additionalDetails.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(additionalDetails.join('\n')),
+                ],
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -1108,7 +1520,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           sheetContext,
                           data,
                           _groupSummary(details),
-                          flights,
+                          references,
                         ),
                         icon: Icon(
                           data.definitions.isEmpty
@@ -1118,6 +1530,8 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         label: Text(
                           data.definitions.isEmpty
                               ? 'Define shift code'
+                              : data.definitions.length > 1
+                              ? 'Edit a variant'
                               : 'Edit shift code',
                         ),
                       ),
@@ -1125,17 +1539,25 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     if (data.definitions.isNotEmpty)
                       PopupMenuButton<String>(
                         tooltip: 'Actions for ${data.code}',
-                        onSelected: (_) {
+                        onSelected: (definitionId) {
                           Navigator.pop(sheetContext);
                           Future<void>.delayed(Duration.zero, () {
-                            if (mounted) _delete(data.definitions.first);
+                            for (final definition in data.definitions) {
+                              if (definition.id == definitionId) {
+                                _delete(definition);
+                                break;
+                              }
+                            }
                           });
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Remove definition'),
-                          ),
+                        itemBuilder: (_) => [
+                          for (final definition in data.sortedDefinitions)
+                            PopupMenuItem(
+                              value: definition.id,
+                              child: Text(
+                                'Remove ${definition.employer.trim().isEmpty ? 'general' : definition.employer} variant',
+                              ),
+                            ),
                         ],
                       ),
                   ],
@@ -1155,13 +1577,66 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     },
   );
 
+  static bool _matchesSavedPattern(
+    _ObservedPatternEntry observed,
+    WorkCodeLegend saved,
+  ) {
+    final intervals = observed.pattern.intervals;
+    final windows = saved.timeWindows;
+    if (saved.employer.trim().toLowerCase() !=
+            observed.employer.trim().toLowerCase() ||
+        intervals.length != windows.length) {
+      return false;
+    }
+    for (var i = 0; i < windows.length; i++) {
+      final window = windows[i];
+      if (intervals[i].startOffsetMinutes != window.startMinute ||
+          intervals[i].endOffsetMinutes !=
+              window.endMinute + window.endDayOffset * 1440) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Widget _windowHistory(
+    BuildContext sheetContext,
+    _CodeCardData data,
+    bool use24Hour,
+  ) {
+    final rows = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Saved time windows — pattern grouping unavailable',
+          style: Theme.of(sheetContext).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 8),
+        for (final window in data.unclassifiedWindows)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              '${MaterialLocalizations.of(sheetContext).formatMediumDate(DateTime(window.date.year, window.date.month, window.date.day))}${data.employerNames.length <= 1 || window.employerName == null ? '' : ' · ${window.employerName}'} · ${_formatInterval(sheetContext, window.interval, use24Hour: use24Hour)}',
+            ),
+          ),
+      ],
+    );
+    if (data.definitions.isEmpty) return rows;
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('Roster history'),
+      expandedAlignment: Alignment.centerLeft,
+      children: [rows],
+    );
+  }
+
   static String _shortDetail(String detail) {
     final separator = detail.indexOf(' · ');
     return separator < 0 ? detail : detail.substring(0, separator);
   }
 
   static String _groupSummary(List<String> details) {
-    if (details.isEmpty) return 'Shift code reference';
+    if (details.isEmpty) return '';
     final summaries = details.map(_shortDetail).toSet().toList()..sort();
     if (summaries.length == 1) return summaries.first;
 
@@ -1180,6 +1655,167 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         .trim();
     return sharedMeaning.length > 2 ? sharedMeaning : summaries.first;
   }
+
+  static String _timeBlockLabel(
+    int startOffsetMinutes,
+    int index,
+    List<int> starts,
+  ) {
+    final minuteOfDay = startOffsetMinutes % 1440;
+    final hour = minuteOfDay ~/ 60;
+    final period = hour >= 5 && hour < 12
+        ? 'Morning'
+        : hour >= 12 && hour < 17
+        ? 'Afternoon'
+        : hour >= 17 && hour < 21
+        ? 'Evening'
+        : 'Night';
+    final samePeriod = [
+      for (final start in starts)
+        if (_timeBlockPeriod(start) == period) start,
+    ];
+    final periodIndex = [
+      for (final start in starts.take(index + 1))
+        if (_timeBlockPeriod(start) == period) start,
+    ].length;
+    final disambiguator = samePeriod.length > 1 ? ' $periodIndex' : '';
+    return '$period block$disambiguator';
+  }
+
+  static String _timeBlockPeriod(int startOffsetMinutes) {
+    final hour = (startOffsetMinutes % 1440) ~/ 60;
+    if (hour >= 5 && hour < 12) return 'Morning';
+    if (hour >= 12 && hour < 17) return 'Afternoon';
+    if (hour >= 17 && hour < 21) return 'Evening';
+    return 'Night';
+  }
+
+  Widget _scheduleVariantDetails(
+    BuildContext context,
+    WorkCodeLegend definition,
+    bool showDivider, {
+    required bool use24Hour,
+    required bool showAssignment,
+  }) {
+    final windows = [...definition.timeWindows]
+      ..sort((left, right) => left.startMinute.compareTo(right.startMinute));
+    final flights =
+        definition.flightIds
+            .map((flight) => flight.trim())
+            .where((flight) => flight.isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
+    final details = _removeRepeatedWindowText(
+      generalizeWorkDetails(definition.assignmentDetails.trim()),
+      [
+        for (final window in windows)
+          [(window.startMinute, window.endMinute, window.endDayOffset)],
+      ],
+    );
+    return Padding(
+      padding: EdgeInsets.only(bottom: showDivider ? 12 : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showAssignment || definition.employer.trim().isNotEmpty)
+            Text(
+              definition.employer.trim().isEmpty
+                  ? 'General schedule'
+                  : definition.employer.trim(),
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          if (definition.effectiveStartDate != null ||
+              definition.effectiveEndDate != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Definition effective dates',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            Text(
+              _effectiveDateRangeLabel(context, definition),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          if (windows.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              windows.length > 1
+                  ? 'Split schedule · ${windows.length} time blocks'
+                  : 'Typical time',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 4),
+            for (var index = 0; index < windows.length; index++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 116,
+                      child: Text(
+                        _timeBlockLabel(windows[index].startMinute, index, [
+                          for (final window in windows) window.startMinute,
+                        ]),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        _formatPatternInterval(
+                          context,
+                          (
+                            windows[index].startMinute,
+                            windows[index].endMinute,
+                            windows[index].endDayOffset,
+                          ),
+                          use24Hour: use24Hour,
+                        ),
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (_hasIncompleteLegacyRange(definition)) ...[
+            const SizedBox(height: 6),
+            Text(
+              'One saved time is incomplete. Edit this code to add the missing time before using it in an import.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+          if (showAssignment && details.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(details),
+          ],
+          if (flights.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Related references',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final flight in flights) Chip(label: Text(flight)),
+              ],
+            ),
+          ],
+          if (showDivider) const Divider(height: 20),
+        ],
+      ),
+    );
+  }
+
+  static bool _hasIncompleteLegacyRange(WorkCodeLegend definition) =>
+      definition.timeWindows.isEmpty &&
+      ((definition.startMinute == null) != (definition.endMinute == null));
 
   static final _detailTimeRangePattern = RegExp(
     r'(?<![A-Z0-9])((?:\d{1,2}:[0-5]\d|\d{3,4})(?:\s*[AP]\.?M\.?)?)\s*[-–]\s*((?:\d{1,2}:[0-5]\d|\d{3,4})(?:\s*[AP]\.?M\.?)?)(?![A-Z0-9])',
@@ -1251,12 +1887,12 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           ),
           const SizedBox(height: 12),
           Text(
-            'No work references saved',
+            'No shift codes yet',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 4),
           const Text(
-            'Add a shift code with its usual hours and flight or duty details.',
+            'Add a shift code to save typical shift times and optional work details.',
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
@@ -1270,36 +1906,394 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
   );
 }
 
+Widget _observedPatternDetail(
+  BuildContext context,
+  _ObservedPatternEntry entry, {
+  required bool use24Hour,
+  required bool showDivider,
+}) {
+  final dates = _observedDatesLabel(context, entry.pattern.observedDateKeys);
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _observedPatternSummary(context, entry, 0, use24Hour: use24Hour),
+        if (dates.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            dates,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+        if (showDivider) const Divider(height: 18),
+      ],
+    ),
+  );
+}
+
+String _observedDatesLabel(BuildContext context, Set<String> dateKeys) {
+  final dates = <DateTime>[];
+  for (final key in dateKeys) {
+    final parts = key.split('-');
+    if (parts.length != 3) continue;
+    final year = int.tryParse(parts[0]);
+    final month = int.tryParse(parts[1]);
+    final day = int.tryParse(parts[2]);
+    if (year == null || month == null || day == null) continue;
+    dates.add(DateTime(year, month, day));
+  }
+  dates.sort();
+  if (dates.isEmpty) return '';
+  final labels = dates
+      .map(MaterialLocalizations.of(context).formatMediumDate)
+      .toList(growable: false);
+  final joined = labels.length == 1
+      ? labels.single
+      : '${labels.take(labels.length - 1).join(', ')} and ${labels.last}';
+  return 'Observed $joined';
+}
+
+String _effectiveDateRangeLabel(
+  BuildContext context,
+  WorkCodeLegend definition,
+) {
+  String format(CivilDate date) =>
+      MaterialLocalizations.of(context)
+          .formatMediumDate(DateTime(date.year, date.month, date.day));
+  final start = definition.effectiveStartDate;
+  final end = definition.effectiveEndDate;
+  if (start != null && end != null) return '${format(start)} – ${format(end)}';
+  if (start != null) return 'From ${format(start)}';
+  if (end != null) return 'Through ${format(end)}';
+  return '';
+}
+
+Widget _observedPatternSummary(
+  BuildContext context,
+  _ObservedPatternEntry entry,
+  int index, {
+  bool showEmployer = true,
+  required bool use24Hour,
+}) {
+  final theme = Theme.of(context);
+  final pattern = entry.pattern;
+  final totalMinutes = pattern.scheduledMinutes;
+  final hours = totalMinutes ~/ 60;
+  final minutes = totalMinutes % 60;
+  final duration = hours == 0
+      ? '${minutes}m'
+      : minutes == 0
+      ? '${hours}h'
+      : '${hours}h ${minutes}m';
+  final starts = pattern.intervals
+      .map((interval) => interval.startOffsetMinutes)
+      .toList(growable: false);
+  return Padding(
+    padding: EdgeInsets.only(top: index == 0 ? 0 : 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${!showEmployer || entry.employer.isEmpty ? '' : '${entry.employer} · '}${pattern.patternLabel} · $duration',
+          style: theme.textTheme.labelLarge,
+        ),
+        for (
+          var blockIndex = 0;
+          blockIndex < pattern.intervals.length;
+          blockIndex++
+        )
+          Padding(
+            padding: EdgeInsets.only(left: pattern.isSplit ? 8 : 0, top: 2),
+            child: Text(
+              '${pattern.isSplit ? '${_WorkCodeLegendPageState._timeBlockLabel(starts[blockIndex], blockIndex, starts)}: ' : ''}${_formatPatternOffset(context, pattern.intervals[blockIndex].startOffsetMinutes, use24Hour: use24Hour)} – ${_formatPatternOffset(context, pattern.intervals[blockIndex].endOffsetMinutes, use24Hour: use24Hour)}',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+Widget _savedPatternSummary(
+  BuildContext context,
+  List<(int, int, int)> intervals,
+  int index, {
+  String? employer,
+  required bool use24Hour,
+}) {
+  final theme = Theme.of(context);
+  final minutes = intervals.fold<int>(0, (sum, item) {
+    final start = item.$1;
+    return sum + (item.$2 + item.$3 * 1440 - start);
+  });
+  final duration = minutes < 60
+      ? '${minutes}m'
+      : minutes % 60 == 0
+      ? '${minutes ~/ 60}h'
+      : '${minutes ~/ 60}h ${minutes % 60}m';
+  final starts = intervals.map((interval) => interval.$1).toList();
+  return Padding(
+    padding: EdgeInsets.only(top: index == 0 ? 0 : 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${employer == null ? '' : '$employer · '}${intervals.length > 1 ? 'Split shift · ${intervals.length} blocks' : 'Saved schedule'} · $duration',
+          style: theme.textTheme.bodySmall,
+        ),
+        for (var blockIndex = 0; blockIndex < intervals.length; blockIndex++)
+          Padding(
+            padding: EdgeInsets.only(
+              left: intervals.length > 1 ? 8 : 0,
+              top: 2,
+            ),
+            child: Text(
+              '${intervals.length > 1 ? '${_WorkCodeLegendPageState._timeBlockLabel(starts[blockIndex], blockIndex, starts)}: ' : ''}${_formatPatternInterval(context, intervals[blockIndex], use24Hour: use24Hour)}',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+String _formatPatternInterval(
+  BuildContext context,
+  (int, int, int) interval, {
+  required bool use24Hour,
+}) {
+  final endOffset = interval.$3 * 1440 + interval.$2;
+  return '${_formatPatternOffset(context, interval.$1, use24Hour: use24Hour)} – ${_formatPatternOffset(context, endOffset, use24Hour: use24Hour)}';
+}
+
+String _formatPatternOffset(
+  BuildContext context,
+  int offsetMinutes, {
+  required bool use24Hour,
+}) {
+  final dayOffset = offsetMinutes ~/ 1440;
+  final minutesOfDay = offsetMinutes % 1440;
+  final time = MaterialLocalizations.of(context).formatTimeOfDay(
+    TimeOfDay(hour: minutesOfDay ~/ 60, minute: minutesOfDay % 60),
+    alwaysUse24HourFormat: use24Hour,
+  );
+  if (dayOffset == 0) return time;
+  return '$time (+$dayOffset ${dayOffset == 1 ? 'day' : 'days'})';
+}
+
 class _CodeCardData {
-  _CodeCardData(this.code, this.employerName);
+  _CodeCardData(this.code);
 
   final String code;
-  final String? employerName;
   final definitions = <WorkCodeLegend>[];
+  final employerNames = <String>{};
   final details = <String>{};
   final timePatterns = <List<(int, int, int)>>[];
-  final windows = <String, int>{};
+  final savedPatterns = <_SavedPatternEntry>[];
+  final observedPatterns = <_ObservedPatternEntry>[];
+  final unclassifiedWindows = <UnclassifiedWorkCodeWindow>[];
+  final patternEmployers = <String, Set<String>>{};
+  final windows = <(String, String), int>{};
   final flightIds = <String>{};
   bool hasRosterObservation = false;
+  bool requiresPatternReview = false;
 
-  List<({String label, int startMinute})> get sortedWindows {
+  String? get employerName =>
+      employerNames.length == 1 ? employerNames.single : null;
+
+  List<WorkCodeLegend> get sortedDefinitions {
+    final result = definitions.toList()
+      ..sort((left, right) {
+        final byEmployer = left.employer.toLowerCase().compareTo(
+          right.employer.toLowerCase(),
+        );
+        if (byEmployer != 0) return byEmployer;
+        int firstStartMinute(WorkCodeLegend definition) {
+          final starts = definition.timeWindows
+              .map((window) => window.startMinute)
+              .toList();
+          if (starts.isEmpty) return 24 * 60;
+          starts.sort();
+          return starts.first;
+        }
+
+        final byStart = firstStartMinute(left)
+            .compareTo(firstStartMinute(right));
+        if (byStart != 0) return byStart;
+        final byDetails = left.assignmentDetails.toLowerCase().compareTo(
+          right.assignmentDetails.toLowerCase(),
+        );
+        return byDetails != 0 ? byDetails : left.id.compareTo(right.id);
+      });
+    return result;
+  }
+
+  int get patternCount =>
+      definitions.length > 1 ? definitions.length : sortedTimePatterns.length;
+
+  void addTimePattern(
+    List<(int, int, int)> pattern, {
+    required String employer,
+    String? definitionId,
+  }) {
+    final ordered = [...pattern]
+      ..sort((left, right) {
+        final start = left.$1.compareTo(right.$1);
+        if (start != 0) return start;
+        final endDay = left.$3.compareTo(right.$3);
+        return endDay != 0 ? endDay : left.$2.compareTo(right.$2);
+      });
+    final key = _timePatternKey(ordered);
+    if (!timePatterns.any((existing) => _timePatternKey(existing) == key)) {
+      timePatterns.add(List.unmodifiable(ordered));
+    }
+    final normalizedEmployer = employer.trim();
+    if (definitionId != null && ordered.isNotEmpty) {
+      final scopedKey =
+          '${normalizedEmployer.toLowerCase()}\u0000$definitionId\u0000$key';
+      if (!savedPatterns.any((entry) => entry.scopeKey == scopedKey)) {
+        savedPatterns.add(
+          _SavedPatternEntry(
+            scopeKey: scopedKey,
+            employer: normalizedEmployer,
+            intervals: List.unmodifiable(ordered),
+          ),
+        );
+      }
+    }
+    if (normalizedEmployer.isNotEmpty) {
+      patternEmployers
+          .putIfAbsent(key, () => <String>{})
+          .add(normalizedEmployer);
+    }
+  }
+
+  void addObservedPattern(String employer, ObservedPatternView pattern) {
+    final normalizedEmployer = employer.trim().toLowerCase();
+    final existingIndex = observedPatterns.indexWhere(
+      (entry) =>
+          entry.employer.trim().toLowerCase() == normalizedEmployer &&
+          entry.pattern.intervalSignature == pattern.intervalSignature,
+    );
+    if (existingIndex < 0) {
+      observedPatterns.add(_ObservedPatternEntry(employer, pattern));
+      return;
+    }
+    final existing = observedPatterns[existingIndex];
+    observedPatterns[existingIndex] = _ObservedPatternEntry(
+      existing.employer,
+      ObservedPatternView(
+        intervals: existing.pattern.intervals,
+        observedDateKeys: {
+          ...existing.pattern.observedDateKeys,
+          ...pattern.observedDateKeys,
+        },
+      ),
+    );
+  }
+
+  List<_ObservedPatternEntry> get sortedObservedPatterns {
+    final result = observedPatterns.toList()
+      ..sort((left, right) {
+        final byStart = left.pattern.intervals.first.startOffsetMinutes
+            .compareTo(right.pattern.intervals.first.startOffsetMinutes);
+        if (byStart != 0) return byStart;
+        final byPattern = left.pattern.intervalSignature.compareTo(
+          right.pattern.intervalSignature,
+        );
+        if (byPattern != 0) return byPattern;
+        return left.employer.toLowerCase().compareTo(
+          right.employer.toLowerCase(),
+        );
+      });
+    return result;
+  }
+
+  String patternEmployerLabel(List<(int, int, int)> pattern) {
+    final employers = patternEmployers[_timePatternKey(pattern)]?.toList()
+      ?..sort();
+    return employers == null || employers.isEmpty
+        ? ''
+        : '${employers.join(', ')} · ';
+  }
+
+  List<List<(int, int, int)>> get sortedTimePatterns {
+    final result = timePatterns.toList()
+      ..sort((left, right) {
+        if (left.isEmpty) return right.isEmpty ? 0 : 1;
+        if (right.isEmpty) return -1;
+        final day = left.first.$3.compareTo(right.first.$3);
+        return day != 0 ? day : left.first.$1.compareTo(right.first.$1);
+      });
+    return result;
+  }
+
+  List<_SavedPatternEntry> get sortedSavedPatterns {
+    final result = savedPatterns.toList()
+      ..sort((left, right) {
+        final byEmployer = left.employer.toLowerCase().compareTo(
+          right.employer.toLowerCase(),
+        );
+        if (byEmployer != 0) return byEmployer;
+        final byStart = left.intervals.first.$1.compareTo(
+          right.intervals.first.$1,
+        );
+        return byStart != 0 ? byStart : left.scopeKey.compareTo(right.scopeKey);
+      });
+    return result;
+  }
+
+  String _timePatternKey(List<(int, int, int)> pattern) =>
+      pattern.map((interval) => interval.toString()).join('|');
+
+  List<({String label, String employerName, int startMinute})>
+  get sortedWindows {
     final result = [
       for (final entry in windows.entries)
-        (label: entry.key, startMinute: entry.value),
+        (
+          label: entry.key.$2,
+          employerName: entry.key.$1,
+          startMinute: entry.value,
+        ),
     ];
     result.sort((a, b) {
       final byStart = a.startMinute.compareTo(b.startMinute);
-      return byStart != 0 ? byStart : a.label.compareTo(b.label);
+      if (byStart != 0) return byStart;
+      final byLabel = a.label.compareTo(b.label);
+      return byLabel != 0 ? byLabel : a.employerName.compareTo(b.employerName);
     });
     return result;
   }
 
-  void addWindow(String label, int startMinute) {
-    final previous = windows[label];
+  void addWindow(String label, int startMinute, {String? employer}) {
+    final key = ((employer ?? '').trim(), label);
+    final previous = windows[key];
     if (previous == null || startMinute < previous) {
-      windows[label] = startMinute;
+      windows[key] = startMinute;
     }
   }
+}
+
+class _ObservedPatternEntry {
+  const _ObservedPatternEntry(this.employer, this.pattern);
+
+  final String employer;
+  final ObservedPatternView pattern;
+}
+
+class _SavedPatternEntry {
+  const _SavedPatternEntry({
+    required this.scopeKey,
+    required this.employer,
+    required this.intervals,
+  });
+
+  final String scopeKey;
+  final String employer;
+  final List<(int, int, int)> intervals;
 }
 
 class WorkCodeLegendEditorDialog extends ConsumerStatefulWidget {
@@ -1308,11 +2302,13 @@ class WorkCodeLegendEditorDialog extends ConsumerStatefulWidget {
     this.current,
     this.suggestion,
     this.persistOnSave = true,
+    this.rosterDateLabel,
   });
 
   final WorkCodeLegend? current;
   final WorkCodeLegend? suggestion;
   final bool persistOnSave;
+  final String? rosterDateLabel;
 
   @override
   ConsumerState<WorkCodeLegendEditorDialog> createState() =>
@@ -1326,7 +2322,7 @@ class _WorkCodeLegendEditorDialogState
   late final _code = TextEditingController(text: _initial?.code ?? '');
   late final _employer = TextEditingController(text: _initial?.employer ?? '');
   late final _meaning = TextEditingController(
-    text: _initial?.assignmentDetails ?? '',
+    text: generalizeWorkDetails(_initial?.assignmentDetails ?? ''),
   );
   late final _flightIds = TextEditingController(
     text: _initial?.flightIds.join(', ') ?? '',
@@ -1337,12 +2333,12 @@ class _WorkCodeLegendEditorDialogState
       ? _initial!.timeWindows
             .map((window) => _toTime(window.startMinute))
             .toList()
-      : [null];
+      : [_toTime(_initial?.startMinute)];
   late final List<TimeOfDay?> _ends = _initial?.timeWindows.isNotEmpty == true
       ? _initial!.timeWindows
             .map((window) => _toTime(window.endMinute))
             .toList()
-      : [null];
+      : [_toTime(_initial?.endMinute)];
   late final List<int> _endDayOffsets = _initial?.timeWindows.isNotEmpty == true
       ? _initial!.timeWindows.map((window) => window.endDayOffset).toList()
       : [0];
@@ -1395,9 +2391,28 @@ class _WorkCodeLegendEditorDialogState
       setState(() => _error = 'The effective end date must follow the start.');
       return;
     }
+    if (windows.isEmpty && widget.rosterDateLabel != null) {
+      setState(() => _error = 'Choose the start and end time for this shift.');
+      return;
+    }
+    if (!widget.persistOnSave &&
+        windows.isEmpty &&
+        nonTimedRosterCategory(
+              WorkCodeLegend(
+                id: widget.suggestion?.id ?? 'review',
+                code: _code.text,
+                assignmentDetails: _meaning.text,
+              ),
+            ) ==
+            null) {
+      setState(
+        () => _error = 'Add working times.',
+      );
+      return;
+    }
     if (windows.isEmpty && _meaning.text.trim().isEmpty) {
       setState(
-        () => _error = 'Add the flight or duty details, or enter a time range.',
+        () => _error = 'Add work details or enter a typical shift time.',
       );
       return;
     }
@@ -1433,67 +2448,12 @@ class _WorkCodeLegendEditorDialogState
     }
   }
 
-  Future<void> _pickEffectiveDate({required bool start}) async {
-    final current = start ? _effectiveStartDate : _effectiveEndDate;
-    final selected = await showDatePicker(
-      context: context,
-      initialDate: current?.toDateTime() ?? DateTime.now(),
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
-      helpText: start
-          ? 'Choose when this code starts'
-          : 'Choose when this code ends',
-    );
-    if (selected == null || !mounted) return;
-    setState(() {
-      final date = CivilDate.fromDateTime(selected);
-      if (start) {
-        _effectiveStartDate = date;
-      } else {
-        _effectiveEndDate = date;
-      }
-      _error = null;
-    });
-  }
-
-  Widget _effectiveDateRow({required bool start}) {
-    final date = start ? _effectiveStartDate : _effectiveEndDate;
-    final label = start ? 'Effective from' : 'Effective through';
-    final value = date == null
-        ? 'Any date'
-        : MaterialLocalizations.of(context).formatMediumDate(date.toDateTime());
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(label),
-      subtitle: Text(value),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextButton(
-            onPressed: () => _pickEffectiveDate(start: start),
-            child: Text(date == null ? 'Choose' : 'Change'),
-          ),
-          if (date != null)
-            IconButton(
-              tooltip: 'Clear $label date',
-              onPressed: () => setState(() {
-                if (start) {
-                  _effectiveStartDate = null;
-                } else {
-                  _effectiveEndDate = null;
-                }
-              }),
-              icon: const Icon(Icons.close_rounded),
-            ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(
-      !widget.persistOnSave && widget.suggestion != null
+      widget.rosterDateLabel != null
+          ? 'Shift times for ${widget.rosterDateLabel}'
+          : !widget.persistOnSave && widget.suggestion != null
           ? 'Review shift code'
           : widget.current == null
           ? 'Add shift code'
@@ -1507,6 +2467,7 @@ class _WorkCodeLegendEditorDialogState
           children: [
             TextFormField(
               controller: _code,
+              readOnly: widget.rosterDateLabel != null,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(labelText: 'Shift code'),
               validator: (value) => value == null || value.trim().isEmpty
@@ -1518,25 +2479,29 @@ class _WorkCodeLegendEditorDialogState
               controller: _employer,
               decoration: const InputDecoration(
                 labelText: 'Employer (optional)',
-                helperText: 'Use this only when a code differs by employer.',
+                helperText: 'Only needed when a code differs by employer.',
                 helperMaxLines: 2,
               ),
             ),
             const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Use dates when a code changes between roster periods.',
-                style: Theme.of(context).textTheme.bodySmall,
+            if (_initial != null &&
+                _initial!.timeWindows.isEmpty &&
+                ((_initial!.startMinute == null) !=
+                    (_initial!.endMinute == null))) ...[
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'One saved time is incomplete. Add the missing time before using this code in an import, or clear the saved time.',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: Theme.of(context).colorScheme.error),
+                ),
               ),
-            ),
-            _effectiveDateRow(start: true),
-            _effectiveDateRow(start: false),
-            const SizedBox(height: 12),
+              const SizedBox(height: 8),
+            ],
             Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'Typical time windows',
+                'Typical shift times',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
@@ -1623,10 +2588,10 @@ class _WorkCodeLegendEditorDialogState
             const SizedBox(height: 12),
             TextFormField(
               controller: _meaning,
-              maxLines: 4,
+              maxLines: 2,
               decoration: const InputDecoration(
-                labelText: 'Flights or assignment details',
-                hintText: 'Arrivals, departures, or flight references',
+                labelText: 'Work details (optional)',
+                hintText: 'Tasks, team, location, or assignments',
                 alignLabelWithHint: true,
               ),
             ),
@@ -1635,9 +2600,8 @@ class _WorkCodeLegendEditorDialogState
               controller: _flightIds,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
-                labelText: 'Associated flight codes',
-                hintText: 'SYN100, SYN200, SYN300',
-                helperText: 'Typical references only; not live flight data.',
+                labelText: 'Related references (optional)',
+                hintText: 'Team, area, route, or equipment codes',
               ),
             ),
             if (_error != null) ...[

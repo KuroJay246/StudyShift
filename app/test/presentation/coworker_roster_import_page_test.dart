@@ -162,7 +162,10 @@ void main() {
     expect(updated.timeZoneId, original.timeZoneId);
     expect(updated.code, original.code);
     expect(updated.notes, original.notes);
-    expect(updated.coworkers, ['Synthetic Sam', 'Synthetic Lee']);
+    expect(updated.coworkers, original.coworkers);
+    final occurrence = await WorkOccurrenceCoworkerRepository(database)
+        .getForOccurrence(original.id, original.startDate);
+    expect(occurrence?.coworkers, ['Synthetic Sam', 'Synthetic Lee']);
   });
 
   testWidgets('imports Excel coworker rows without creating schedule events', (
@@ -230,7 +233,10 @@ void main() {
     expect(updated.timeZoneId, original.timeZoneId);
     expect(updated.code, original.code);
     expect(updated.notes, original.notes);
-    expect(updated.coworkers, ['Synthetic Lee', 'Synthetic Sam']);
+    expect(updated.coworkers, original.coworkers);
+    final occurrence = await WorkOccurrenceCoworkerRepository(database)
+        .getForOccurrence(original.id, original.startDate);
+    expect(occurrence?.coworkers, ['Synthetic Lee', 'Synthetic Sam']);
   });
 
   testWidgets('imports coworkers onto one recurring shift date only', (

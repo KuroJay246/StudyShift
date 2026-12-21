@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/csv_schedule_import.dart';
 import 'package:shift_study/data/coworker_roster_matcher.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/work_occurrence_coworkers.dart';
 
 void main() {
   const matcher = CoworkerRosterMatcher();
@@ -24,9 +25,8 @@ void main() {
     expect(result.status, CoworkerRosterMatchStatus.matched);
     expect(result.existingShift?.id, 'saved-shift');
     expect(result.updatedCoworkers, ['Synthetic Sam', 'Synthetic Lee']);
-    expect(result.updatedShift?.title, existing.title);
-    expect(result.updatedShift?.intervals, existing.intervals);
-    expect(result.updatedShift?.startDate, existing.startDate);
+    expect(result.updatedShift, isNull);
+    expect(result.occurrenceDate, assignment.date);
     expect(existing.coworkers, ['Synthetic Sam']);
   });
 
@@ -66,6 +66,47 @@ void main() {
     expect(result.updatedCoworkers, ['Synthetic Sam', 'Synthetic Lee']);
     expect(result.updatedShift, isNull);
     expect(recurring.coworkers, isEmpty);
+  });
+
+  test('reimport merges existing names for only the linked occurrence', () {
+    final recurring = _shift(
+      id: 'weekly-shift',
+      title: 'Weekly shift',
+      recurrence: WeeklyRecurrence(
+        weekdays: {DateTime.tuesday},
+        until: const CivilDate(2026, 12, 31),
+      ),
+    );
+    final existingLink = WorkOccurrenceCoworkers(
+      shiftItemId: recurring.id,
+      occurrenceDate: assignment.date,
+      rosterCode: 'A1',
+      employerName: 'Synthetic employer',
+      coworkers: const ['Synthetic Existing', 'Synthetic Sam'],
+    );
+    final otherDateLink = WorkOccurrenceCoworkers(
+      shiftItemId: recurring.id,
+      occurrenceDate: const CivilDate(2026, 12, 1),
+      rosterCode: 'A1',
+      employerName: 'Synthetic employer',
+      coworkers: const ['Other Date Coworker'],
+    );
+
+    final result = matcher.match(
+      assignment,
+      [recurring],
+      occurrenceAssignments: [existingLink, otherDateLink],
+    );
+
+    expect(result.status, CoworkerRosterMatchStatus.matched);
+    expect(result.updatedShift, isNull);
+    expect(result.updatedCoworkers, [
+      'Synthetic Existing',
+      'Synthetic Sam',
+      'Synthetic Lee',
+    ]);
+    expect(result.updatedCoworkers, isNot(contains('Other Date Coworker')));
+    expect(existingLink.coworkers, ['Synthetic Existing', 'Synthetic Sam']);
   });
 
   test('does not match a cancelled recurring occurrence', () {

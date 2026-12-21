@@ -6,14 +6,16 @@ enum ScheduleKind { work, classSession, personal, deadline }
 enum DeadlineType { assignment, examination }
 
 // Keep existing values in place: Drift stores the enum index in work_category.
-enum WorkCategory { shift, training, restDay, leave, dayOff, overtime }
+// Add new persisted categories only at the end of this list.
+enum WorkCategory { shift, training, restDay, leave, dayOff, overtime, callOut }
 
 extension WorkCategoryRules on WorkCategory {
   bool get isAllDay => switch (this) {
     WorkCategory.restDay || WorkCategory.leave || WorkCategory.dayOff => true,
     WorkCategory.shift ||
     WorkCategory.training ||
-    WorkCategory.overtime => false,
+    WorkCategory.overtime ||
+    WorkCategory.callOut => false,
   };
 }
 
@@ -156,6 +158,24 @@ class EventInterval {
   );
 }
 
+/// Returns whether any schedule intervals overlap on the same occurrence.
+bool hasOverlappingIntervals(Iterable<EventInterval> intervals) {
+  final ordered = [...intervals]
+    ..sort((a, b) {
+      final aStart = a.startDayOffset * 1440 + a.startMinute;
+      final bStart = b.startDayOffset * 1440 + b.startMinute;
+      return aStart.compareTo(bStart);
+    });
+  for (var i = 1; i < ordered.length; i++) {
+    final previous = ordered[i - 1];
+    final current = ordered[i];
+    final previousEnd = previous.endDayOffset * 1440 + previous.endMinute;
+    final currentStart = current.startDayOffset * 1440 + current.startMinute;
+    if (currentStart < previousEnd) return true;
+  }
+  return false;
+}
+
 /// Extends the last planned work interval to a picked local clock time.
 /// A finish time earlier than the scheduled clock time is interpreted as the
 /// following local day, preserving overnight shift boundaries explicitly.
@@ -270,7 +290,9 @@ class ScheduleItem {
                (kind == ScheduleKind.work &&
                    (workCategory == null ||
                        workCategory == WorkCategory.shift ||
-                       workCategory == WorkCategory.overtime))) &&
+                       workCategory == WorkCategory.overtime ||
+                        workCategory == WorkCategory.training ||
+                        workCategory == WorkCategory.callOut))) &&
            isCompleted,
        actualIntervals = actualIntervals == null
            ? null
@@ -422,7 +444,9 @@ class ScheduleItem {
       kind == ScheduleKind.deadline ||
       (kind == ScheduleKind.work &&
           (workCategory == WorkCategory.shift ||
-              workCategory == WorkCategory.overtime));
+              workCategory == WorkCategory.overtime ||
+              workCategory == WorkCategory.training ||
+              workCategory == WorkCategory.callOut));
   final bool allDay;
   final ScheduleImportProvenance? importProvenance;
   final int? reminderMinutesBefore;

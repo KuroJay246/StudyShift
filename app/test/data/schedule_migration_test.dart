@@ -11,6 +11,96 @@ import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
   test(
+    'version 29 adds work sessions and occurrence uniqueness safely',
+    () async {
+      final database = ScheduleDatabase.forTesting(
+        NativeDatabase.memory(
+          setup: (db) {
+            db.execute(
+              'CREATE TABLE schedule_rows (id TEXT NOT NULL PRIMARY KEY)',
+            );
+            db.execute(
+              "INSERT INTO schedule_rows (id) VALUES ('synthetic-v29')",
+            );
+            db.execute('PRAGMA user_version = 29');
+          },
+        ),
+      );
+      try {
+        final table = await database
+            .customSelect(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name='work_session_rows'",
+            )
+            .get();
+        final index = await database
+            .customSelect(
+              "SELECT name FROM sqlite_master WHERE type='index' AND name='work_session_schedule_occurrence_uq'",
+            )
+            .get();
+        final saved = await database
+            .customSelect('SELECT id FROM schedule_rows')
+            .get();
+        expect(table, hasLength(1));
+        expect(index, hasLength(1));
+        expect(saved.single.read<String>('id'), 'synthetic-v29');
+      } finally {
+        await database.close();
+      }
+    },
+  );
+
+  test(
+    'version 28 creates empty finish-time correction history without data loss',
+    () async {
+      final database = ScheduleDatabase.forTesting(
+        NativeDatabase.memory(
+          setup: (db) {
+            db.execute(
+              'CREATE TABLE schedule_rows (id TEXT NOT NULL PRIMARY KEY)',
+            );
+            db.execute(
+              "INSERT INTO schedule_rows (id) VALUES ('synthetic-shift')",
+            );
+            db.execute('''
+            CREATE TABLE work_overtime_rows (
+              shift_item_id TEXT NOT NULL,
+              occurrence_date TEXT NOT NULL,
+              minutes INTEGER NOT NULL,
+              is_completed INTEGER NOT NULL DEFAULT 0,
+              completed_at TEXT,
+              actual_working_times TEXT,
+              flight_assignment TEXT,
+              supervisor_name TEXT,
+              submission_status TEXT NOT NULL DEFAULT 'draft',
+              notes TEXT,
+              PRIMARY KEY (shift_item_id, occurrence_date),
+              FOREIGN KEY (shift_item_id) REFERENCES schedule_rows (id) ON DELETE CASCADE
+            )
+          ''');
+            db.execute('''
+            INSERT INTO work_overtime_rows
+              (shift_item_id, occurrence_date, minutes, is_completed, completed_at)
+            VALUES ('synthetic-shift', '2026-11-25', 45, 1,
+              '2026-11-25T21:15:00.000Z')
+          ''');
+            db.execute('PRAGMA user_version = 28');
+          },
+        ),
+      );
+      addTearDown(database.close);
+
+      final overtime = await database.select(database.workOvertimeRows).get();
+      final corrections = await database
+          .select(database.workFinishTimeCorrectionRows)
+          .get();
+      expect(overtime, hasLength(1));
+      expect(overtime.single.minutes, 45);
+      expect(overtime.single.completedAt, '2026-11-25T21:15:00.000Z');
+      expect(corrections, isEmpty);
+    },
+  );
+
+  test(
     'version 25 adds effective roster-code dates without data loss',
     () async {
       final database = ScheduleDatabase.forTesting(
@@ -32,11 +122,21 @@ void main() {
             )
           ''');
             db.execute('''
+            CREATE TABLE work_overtime_rows (
+              shift_item_id TEXT NOT NULL,
+              occurrence_date TEXT NOT NULL,
+              minutes INTEGER NOT NULL,
+              is_completed INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (shift_item_id, occurrence_date),
+              FOREIGN KEY (shift_item_id) REFERENCES schedule_rows (id) ON DELETE CASCADE
+            )
+          ''');
+            db.execute('''
             INSERT INTO work_code_legend_rows
               (id, employer, code, meaning, start_minute, end_minute,
                flight_ids_json, time_windows_json)
             VALUES ('legacy-a1', 'Synthetic Airport', 'A1',
-              'Synthetic assignment', 360, 540, '["AA100"]',
+              'Synthetic assignment', 360, 540, '["QQ100"]',
               '[{"startMinute":360,"endMinute":540,"endDayOffset":0}]')
           ''');
             db.execute('PRAGMA user_version = 25');
@@ -48,7 +148,7 @@ void main() {
       final entries = await WorkCodeLegendRepository(database).getItems();
       expect(entries, hasLength(1));
       expect(entries.single.code, 'A1');
-      expect(entries.single.flightIds, ['AA100']);
+      expect(entries.single.flightIds, ['QQ100']);
       expect(entries.single.timeWindows.single.startMinute, 360);
       expect(entries.single.effectiveStartDate, isNull);
       expect(entries.single.effectiveEndDate, isNull);
@@ -78,7 +178,7 @@ void main() {
             db.execute('''
             INSERT INTO work_code_legend_rows
             (id, employer, code, meaning, start_minute, end_minute, flight_ids_json)
-            VALUES ('legacy-a1', 'Synthetic employer', 'A1', 'Synthetic split duty', 360, 540, '["AA100"]')
+            VALUES ('legacy-a1', 'Synthetic employer', 'A1', 'Synthetic split duty', 360, 540, '["QQ100"]')
           ''');
             db.execute('PRAGMA user_version = 20');
           },
@@ -92,7 +192,7 @@ void main() {
       expect(saved.code, 'A1');
       expect(saved.startMinute, 360);
       expect(saved.endMinute, 540);
-      expect(saved.flightIds, ['AA100']);
+      expect(saved.flightIds, ['QQ100']);
       expect(saved.timeWindows, const [
         WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
       ]);
@@ -148,6 +248,12 @@ void main() {
         'occurrence_date',
         'minutes',
         'is_completed',
+        'completed_at',
+        'actual_working_times',
+        'flight_assignment',
+        'supervisor_name',
+        'submission_status',
+        'notes',
       ]);
       expect(coworkerColumns.map((row) => row.read<String>('name')), [
         'shift_item_id',
@@ -156,6 +262,100 @@ void main() {
         'employer_name',
         'coworkers_json',
       ]);
+    },
+  );
+
+  test(
+    'version 26 adds overtime submission details without data loss',
+    () async {
+      final database = ScheduleDatabase.forTesting(
+        NativeDatabase.memory(
+          setup: (db) {
+            db.execute(
+              'CREATE TABLE schedule_rows (id TEXT NOT NULL PRIMARY KEY)',
+            );
+            db.execute(
+              "INSERT INTO schedule_rows (id) VALUES ('synthetic-shift')",
+            );
+            db.execute('''
+            CREATE TABLE work_overtime_rows (
+              shift_item_id TEXT NOT NULL,
+              occurrence_date TEXT NOT NULL,
+              minutes INTEGER NOT NULL,
+              is_completed INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (shift_item_id, occurrence_date),
+              FOREIGN KEY (shift_item_id) REFERENCES schedule_rows (id) ON DELETE CASCADE
+            )
+          ''');
+            db.execute('''
+            INSERT INTO work_overtime_rows
+              (shift_item_id, occurrence_date, minutes, is_completed)
+            VALUES ('synthetic-shift', '2026-11-25', 80, 1)
+          ''');
+            db.execute('PRAGMA user_version = 26');
+          },
+        ),
+      );
+      addTearDown(database.close);
+
+      final rows = await database.select(database.workOvertimeRows).get();
+      expect(rows, hasLength(1));
+      expect(rows.single.minutes, 80);
+      expect(rows.single.isCompleted, isTrue);
+      expect(rows.single.actualWorkingTimes, isNull);
+      expect(rows.single.flightAssignment, isNull);
+      expect(rows.single.supervisorName, isNull);
+      expect(rows.single.submissionStatus, 'draft');
+      expect(rows.single.notes, isNull);
+      expect(rows.single.completedAt, isNull);
+    },
+  );
+
+  test(
+    'version 27 adds nullable shift completion timestamps without data loss',
+    () async {
+      final database = ScheduleDatabase.forTesting(
+        NativeDatabase.memory(
+          setup: (db) {
+            db.execute(
+              'CREATE TABLE schedule_rows (id TEXT NOT NULL PRIMARY KEY)',
+            );
+            db.execute(
+              "INSERT INTO schedule_rows (id) VALUES ('synthetic-shift')",
+            );
+            db.execute('''
+            CREATE TABLE work_overtime_rows (
+              shift_item_id TEXT NOT NULL,
+              occurrence_date TEXT NOT NULL,
+              minutes INTEGER NOT NULL,
+              is_completed INTEGER NOT NULL DEFAULT 0,
+              actual_working_times TEXT,
+              flight_assignment TEXT,
+              supervisor_name TEXT,
+              submission_status TEXT NOT NULL DEFAULT 'draft',
+              notes TEXT,
+              PRIMARY KEY (shift_item_id, occurrence_date),
+              FOREIGN KEY (shift_item_id) REFERENCES schedule_rows (id) ON DELETE CASCADE
+            )
+          ''');
+            db.execute('''
+            INSERT INTO work_overtime_rows
+              (shift_item_id, occurrence_date, minutes, is_completed, notes)
+            VALUES ('synthetic-shift', '2026-11-25', 45, 1, 'Synthetic note')
+          ''');
+            db.execute('PRAGMA user_version = 27');
+          },
+        ),
+      );
+      addTearDown(database.close);
+
+      final row =
+          (await database.select(database.workOvertimeRows).get()).single;
+      expect(row.shiftItemId, 'synthetic-shift');
+      expect(row.minutes, 45);
+      expect(row.isCompleted, isTrue);
+      expect(row.notes, 'Synthetic note');
+      expect(row.completedAt, isNull);
     },
   );
 
@@ -249,10 +449,10 @@ void main() {
       expect(items.single.startMinute, 360);
       expect(items.single.flightIds, isEmpty);
       await WorkCodeLegendRepository(database)
-          .save(items.single.copyWith(flightIds: ['AA100']));
+          .save(items.single.copyWith(flightIds: ['QQ100']));
       expect(
         (await WorkCodeLegendRepository(database).getItems()).single.flightIds,
-        ['AA100'],
+        ['QQ100'],
       );
     },
   );

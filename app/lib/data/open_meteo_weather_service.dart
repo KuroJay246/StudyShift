@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
+
+import 'package:http/http.dart' as http;
 
 class WeatherPlace {
   const WeatherPlace({
@@ -165,17 +166,17 @@ class WeatherSnapshot {
 /// Keyless forecast client. Calls are made only after the user selects a place.
 class OpenMeteoWeatherService {
   OpenMeteoWeatherService({
-    HttpClient Function()? clientFactory,
+    http.Client Function()? clientFactory,
     Uri? geocodingEndpoint,
     Uri? forecastEndpoint,
-  }) : _clientFactory = clientFactory ?? HttpClient.new,
+  }) : _clientFactory = clientFactory ?? http.Client.new,
        _geocodingEndpoint =
            geocodingEndpoint ??
            Uri.https('geocoding-api.open-meteo.com', '/v1/search'),
        _forecastEndpoint =
            forecastEndpoint ?? Uri.https('api.open-meteo.com', '/v1/forecast');
 
-  final HttpClient Function() _clientFactory;
+  final http.Client Function() _clientFactory;
   final Uri _geocodingEndpoint;
   final Uri _forecastEndpoint;
 
@@ -262,29 +263,21 @@ class OpenMeteoWeatherService {
   Future<Map<String, dynamic>> _getJson(Uri uri) async {
     final client = _clientFactory();
     try {
-      final request = await client
-          .getUrl(uri)
+      final response = await client
+          .get(uri)
           .timeout(const Duration(seconds: 10));
-      final response = await request.close().timeout(
-        const Duration(seconds: 10),
-      );
-      if (response.statusCode != HttpStatus.ok) {
-        throw HttpException('Weather request failed (${response.statusCode}).');
+      if (response.statusCode != 200) {
+        throw StateError('Weather request failed (${response.statusCode}).');
       }
-      final decoded = jsonDecode(
-        await response
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 10)),
-      );
+      final decoded = jsonDecode(response.body);
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('Weather provider returned invalid data.');
       }
       return decoded;
     } on TimeoutException {
-      throw const HttpException('Weather request timed out.');
+      throw TimeoutException('Weather request timed out.');
     } finally {
-      client.close(force: true);
+      client.close();
     }
   }
 

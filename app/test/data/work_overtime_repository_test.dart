@@ -19,6 +19,42 @@ void main() {
 
   tearDown(() async => database.close());
 
+  test(
+    'call-out extra time survives completion and backup restoration',
+    () async {
+      final callOut = ScheduleItem(
+        id: 'synthetic-call-out-extra',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.callOut,
+        title: 'Synthetic call-out',
+        startDate: CivilDate(2026, 12, 15),
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 780)],
+      );
+      await scheduleRepository.save(callOut);
+      await overtimeRepository.saveSubmissionForOccurrence(
+        callOut,
+        callOut.startDate,
+        minutes: 60,
+        submissionStatus: WorkOvertimeSubmissionStatus.draft,
+      );
+      await overtimeRepository.completeOccurrence(callOut, callOut.startDate);
+      final saved = await overtimeRepository.getForOccurrence(
+        callOut.id,
+        callOut.startDate,
+      );
+      expect(saved?.minutes, 60);
+      expect(saved?.isCompleted, isTrue);
+      await overtimeRepository.restoreItems([saved!], replaceExisting: true);
+      expect(
+        (await overtimeRepository.getForOccurrence(
+          callOut.id,
+          callOut.startDate,
+        ))?.minutes,
+        60,
+      );
+    },
+  );
+
   test('stores one overtime total for a specific shift occurrence', () async {
     final shift = ScheduleItem(
       id: 'shift-overtime-test',
@@ -59,6 +95,57 @@ void main() {
     );
   });
 
+  test(
+    'saves overtime submission details on the same shift occurrence',
+    () async {
+      final shift = ScheduleItem(
+        id: 'shift-overtime-submission-test',
+        kind: ScheduleKind.work,
+        title: 'Synthetic shift',
+        startDate: CivilDate(2026, 11, 25),
+        intervals: [EventInterval.sameDay(startMinute: 720, endMinute: 1200)],
+      );
+      await scheduleRepository.save(shift);
+
+      await overtimeRepository.saveSubmissionForOccurrence(
+        shift,
+        shift.startDate,
+        minutes: 80,
+        actualWorkingTimes: '12:00–20:20',
+        flightAssignment: 'Synthetic airline · AB123',
+        supervisorName: 'Synthetic supervisor',
+        submissionStatus: WorkOvertimeSubmissionStatus.submitted,
+        notes: 'Synthetic note',
+      );
+      await overtimeRepository.saveSubmissionForOccurrence(
+        shift,
+        shift.startDate,
+        minutes: 100,
+        actualWorkingTimes: '12:00–21:00',
+        flightAssignment: 'Synthetic airline · AB123',
+        supervisorName: 'Synthetic supervisor',
+        submissionStatus: WorkOvertimeSubmissionStatus.submitted,
+        notes: 'Corrected synthetic note',
+      );
+
+      expect(
+        await overtimeRepository.getForOccurrence(shift.id, shift.startDate),
+        WorkOvertimeAdjustment(
+          shiftItemId: shift.id,
+          occurrenceDate: shift.startDate,
+          minutes: 100,
+          actualWorkingTimes: '12:00–21:00',
+          flightAssignment: 'Synthetic airline · AB123',
+          supervisorName: 'Synthetic supervisor',
+          submissionStatus: WorkOvertimeSubmissionStatus.submitted,
+          notes: 'Corrected synthetic note',
+        ),
+      );
+      expect(await overtimeRepository.getAll(), hasLength(1));
+      expect(await scheduleRepository.getItems(), hasLength(1));
+    },
+  );
+
   test('completes only the selected recurring shift occurrence', () async {
     final shift = ScheduleItem(
       id: 'shift-overtime-occurrence-completion-test',
@@ -87,6 +174,8 @@ void main() {
     );
     expect(completedOccurrence?.minutes, 0);
     expect(completedOccurrence?.isCompleted, isTrue);
+    expect(completedOccurrence?.completedAt, isNotNull);
+    expect(completedOccurrence?.completedAt?.isUtc, isTrue);
     expect(
       await overtimeRepository.getForOccurrence(
         shift.id,
@@ -96,37 +185,204 @@ void main() {
     );
   });
 
-  test('clearing overtime on a completed occurrence keeps its completion', () async {
+  test(
+    'finishing a shift twice preserves its original completion time',
+    () async {
+      final shift = ScheduleItem(
+        id: 'shift-completion-timestamp-test',
+        kind: ScheduleKind.work,
+        title: 'Synthetic shift',
+        startDate: CivilDate(2026, 11, 25),
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 1020)],
+      );
+      await scheduleRepository.save(shift);
+
+      await overtimeRepository.completeOccurrence(shift, shift.startDate);
+      final originalTime = (await overtimeRepository.getForOccurrence(
+        shift.id,
+        shift.startDate,
+      ))!.completedAt;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await overtimeRepository.completeOccurrence(shift, shift.startDate);
+
+      expect(
+        (await overtimeRepository.getForOccurrence(
+          shift.id,
+          shift.startDate,
+        ))!.completedAt,
+        originalTime,
+      );
+    },
+  );
+
+  test(
+    'corrects a completed shift finish timestamp without losing overtime',
+    () async {
+      final shift = ScheduleItem(
+        id: 'shift-completion-correction-test',
+        kind: ScheduleKind.work,
+        title: 'Synthetic shift',
+        startDate: CivilDate(2026, 11, 25),
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 1020)],
+      );
+      await scheduleRepository.save(shift);
+      await overtimeRepository.completeOccurrence(
+        shift,
+        shift.startDate,
+        overtimeMinutes: 45,
+      );
+      final correctedAt = DateTime.utc(2026, 11, 25, 21, 15);
+
+      await overtimeRepository.correctCompletionTime(
+        shift,
+        shift.startDate,
+        correctedAt,
+      );
+
+      final saved = await overtimeRepository.getForOccurrence(
+        shift.id,
+        shift.startDate,
+      );
+      expect(saved?.completedAt, correctedAt);
+      expect(saved?.minutes, 45);
+      expect(saved?.isCompleted, isTrue);
+
+      final corrections = await overtimeRepository
+          .getFinishTimeCorrectionsForOccurrence(shift.id, shift.startDate);
+      expect(corrections, hasLength(1));
+      expect(corrections.single.previousCompletedAt, isNot(correctedAt));
+      expect(corrections.single.correctedCompletedAt, correctedAt);
+      expect(corrections.single.correctedAt.isUtc, isTrue);
+
+      await overtimeRepository.correctCompletionTime(
+        shift,
+        shift.startDate,
+        correctedAt,
+      );
+      expect(
+        await overtimeRepository.getFinishTimeCorrectionsForOccurrence(
+          shift.id,
+          shift.startDate,
+        ),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'call-out completion timestamp can be corrected without overtime',
+    () async {
+      final callOut = ScheduleItem(
+        id: 'synthetic-call-out-finish-correction',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.callOut,
+        title: 'Synthetic call-out',
+        startDate: CivilDate(2026, 11, 25),
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 1020)],
+      );
+      await scheduleRepository.save(callOut);
+
+      await overtimeRepository.completeOccurrence(callOut, callOut.startDate);
+      final initial = await overtimeRepository.getForOccurrence(
+        callOut.id,
+        callOut.startDate,
+      );
+      expect(initial?.isCompleted, isTrue);
+      expect(initial?.minutes, 0);
+      expect(initial?.completedAt, isNotNull);
+
+      final correctedAt = DateTime.utc(2026, 11, 25, 21, 15);
+      await overtimeRepository.correctCompletionTime(
+        callOut,
+        callOut.startDate,
+        correctedAt,
+      );
+
+      final corrected = await overtimeRepository.getForOccurrence(
+        callOut.id,
+        callOut.startDate,
+      );
+      expect(corrected?.completedAt, correctedAt);
+      expect(corrected?.minutes, 0);
+      expect(corrected?.isCompleted, isTrue);
+      expect(
+        await overtimeRepository.getFinishTimeCorrectionsForOccurrence(
+          callOut.id,
+          callOut.startDate,
+        ),
+        hasLength(1),
+      );
+      final corrections = await overtimeRepository
+          .getFinishTimeCorrectionsForOccurrence(callOut.id, callOut.startDate);
+      await overtimeRepository.replaceFinishTimeCorrections(corrections);
+      expect(
+        await overtimeRepository.getFinishTimeCorrectionsForOccurrence(
+          callOut.id,
+          callOut.startDate,
+        ),
+        corrections,
+      );
+    },
+  );
+
+  test('cannot correct a finish timestamp before shift completion', () async {
     final shift = ScheduleItem(
-      id: 'shift-overtime-clear-completion-test',
+      id: 'shift-uncompleted-correction-test',
       kind: ScheduleKind.work,
-      title: 'Synthetic recurring shift',
-      startDate: CivilDate(2026, 11, 22),
-      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 900)],
-      recurrence: WeeklyRecurrence(
-        weekdays: {DateTime.sunday},
-        until: CivilDate(2026, 12, 6),
-      ),
+      title: 'Synthetic shift',
+      startDate: CivilDate(2026, 11, 25),
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 1020)],
     );
     await scheduleRepository.save(shift);
-    await overtimeRepository.completeOccurrence(
-      shift,
-      CivilDate(2026, 11, 29),
-      overtimeMinutes: 90,
-    );
 
-    await overtimeRepository.clearForOccurrence(
-      shift.id,
-      CivilDate(2026, 11, 29),
+    await expectLater(
+      overtimeRepository.correctCompletionTime(
+        shift,
+        shift.startDate,
+        DateTime.utc(2026, 11, 25, 16),
+      ),
+      throwsFormatException,
     );
-
-    final record = await overtimeRepository.getForOccurrence(
-      shift.id,
-      CivilDate(2026, 11, 29),
+    expect(
+      await overtimeRepository.getForOccurrence(shift.id, shift.startDate),
+      isNull,
     );
-    expect(record?.minutes, 0);
-    expect(record?.isCompleted, isTrue);
   });
+
+  test(
+    'clearing overtime on a completed occurrence keeps its completion',
+    () async {
+      final shift = ScheduleItem(
+        id: 'shift-overtime-clear-completion-test',
+        kind: ScheduleKind.work,
+        title: 'Synthetic recurring shift',
+        startDate: CivilDate(2026, 11, 22),
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 900)],
+        recurrence: WeeklyRecurrence(
+          weekdays: {DateTime.sunday},
+          until: CivilDate(2026, 12, 6),
+        ),
+      );
+      await scheduleRepository.save(shift);
+      await overtimeRepository.completeOccurrence(
+        shift,
+        CivilDate(2026, 11, 29),
+        overtimeMinutes: 90,
+      );
+
+      await overtimeRepository.clearForOccurrence(
+        shift.id,
+        CivilDate(2026, 11, 29),
+      );
+
+      final record = await overtimeRepository.getForOccurrence(
+        shift.id,
+        CivilDate(2026, 11, 29),
+      );
+      expect(record?.minutes, 0);
+      expect(record?.isCompleted, isTrue);
+    },
+  );
 
   test(
     'rejects dates that are not occurrences of the selected shift',

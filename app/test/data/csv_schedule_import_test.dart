@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/csv_schedule_import.dart';
+import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/schedule.dart';
 
 void main() {
@@ -22,6 +23,242 @@ void main() {
       'Synthetic coworker',
     ]);
   });
+
+  test('detects a structured two-date employee roster', () {
+    final detection = parser.detectRosterGrid(
+      'Employee,Dec 18 2026,Dec 19 2026\n'
+      'Synthetic owner,Z9,OFF\n'
+      'Synthetic coworker,Z9,OFF\n',
+    );
+
+    expect(detection.candidates, hasLength(1));
+    expect(
+      detection.candidates.single.columns.map((column) => column.dayNumber),
+      [18, 19],
+    );
+    expect(detection.candidates.single.rows, hasLength(2));
+    expect(
+      detection.candidates.single.rows.map(
+        (row) => row.cells.first.isAmbiguous,
+      ),
+      [false, false],
+    );
+    expect(
+      const RosterGridImportParser().coworkersForCell(
+        detection.candidates.single,
+        selectedRow: 0,
+        columnIndex: 0,
+        code: 'Z9',
+        date: const CivilDate(2026, 12, 18),
+      ),
+      ['Synthetic coworker'],
+    );
+  });
+
+  test('parses clear timetable tables adjacent to a roster grid', () async {
+    const source = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic owner,AA,,
+
+date,title,category,start,end,time_zone,location
+2026-11-24,Synthetic class,class,09:00,10:00,America/Barbados,Synthetic campus
+''';
+    final matrix = parser.detectRosterGrid(source);
+    expect(
+      matrix.sourceMatrix.map((row) => row.join('|')),
+      contains('date|title|category|start|end|time_zone|location'),
+    );
+    final preview = await parser.parseSupplementalTimetableTables(
+      matrix.sourceMatrix,
+      sourceName: 'synthetic-mixed.csv',
+    );
+
+    expect(preview.notices.map((notice) => notice.message), isEmpty);
+    expect(preview.proposals, hasLength(1));
+    expect(preview.proposals.single.item.title, 'Synthetic class');
+    expect(preview.proposals.single.item.kind, ScheduleKind.classSession);
+  });
+
+  test(
+    'does not classify event-row CSV as a date-across-columns roster',
+    () async {
+      const source =
+          'date,title,category,start,end,time_zone,employer,code,coworkers\n'
+          '2026-11-24,Synthetic CSV shift,shift,09:00,17:00,'
+          'America/Barbados,Synthetic employer,A1,Synthetic Lee\n';
+      final detection = parser.detectRosterGrid(source);
+
+      expect(detection.candidates, isEmpty);
+      expect(
+        (await parser.parse(
+          source,
+          sourceName: 'synthetic-events.csv',
+        )).proposals,
+        hasLength(1),
+      );
+    },
+  );
+
+  test('employee rows require explicit self selection and filter other staff', () async {
+    const source =
+        'date,title,category,start,end,time_zone,employee\n'
+        '2026-11-24,Shift A,shift,09:00,17:00,America/Barbados,Synthetic Owner\n'
+        '2026-11-24,Shift B,shift,10:00,18:00,America/Barbados,Synthetic Coworker\n';
+
+    expect(
+      () => parser.parse(source, sourceName: 'synthetic.csv'),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          contains('Choose an employee'),
+        ),
+      ),
+    );
+    final preview = await parser.parse(
+      source,
+      sourceName: 'synthetic.csv',
+      selectedEmployeeName: 'Synthetic Owner',
+    );
+    expect(preview.proposals, hasLength(1));
+    expect(preview.proposals.single.item.title, 'Shift A');
+  });
+
+  test('employee ID keeps duplicate-name CSV staff rows separate', () async {
+    const source =
+        'date,title,category,start,end,time_zone,employee,employee_identity,code\n'
+        '2026-11-24,Owner shift,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-1,A1\n'
+        '2026-11-24,Same-name coworker,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-2,A1\n';
+    final choices = parser.inspectEmployees(
+      source,
+      employeeColumn: 'employee',
+      identityColumn: 'employee_identity',
+    );
+
+    expect(choices, hasLength(2));
+    expect(choices.map((choice) => choice.name), ['Alex Lee', 'Alex Lee']);
+    expect(choices.map((choice) => choice.identityValue), [
+      'STAFF-1',
+      'STAFF-2',
+    ]);
+    expect(choices.map((choice) => choice.sourceRows), [
+      ['Row 2'],
+      ['Row 3'],
+    ]);
+
+    final preview = await parser.parse(
+      source,
+      sourceName: 'synthetic-duplicate-names.csv',
+      selectedEmployeeName: 'Alex Lee',
+      selectedEmployeeIdentity: 'STAFF-1',
+    );
+    expect(preview.proposals.map((row) => row.item.title), ['Owner shift']);
+    expect(preview.coworkerLinks, hasLength(1));
+    expect(preview.coworkerLinks.single.coworkerNames, ['Alex Lee']);
+  });
+
+  test('same-name CSV rows without a unique context are refused', () async {
+    const source =
+        'date,title,category,start,end,time_zone,employee,employee_identity\n'
+        '2026-11-24,First Alex shift,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-1\n'
+        '2026-11-25,Second Alex shift,shift,09:00,17:00,America/Barbados,Alex Lee,STAFF-2\n';
+    await expectLater(
+      parser.parse(
+        source,
+        sourceName: 'synthetic-duplicate-names-no-id.csv',
+        selectedEmployeeName: 'Alex Lee',
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          contains('unique staff ID or context'),
+        ),
+      ),
+    );
+  });
+
+  test('one employee CSV can retain both work and study rows', () async {
+    final preview = await parser.parse(
+      'date,title,category,start,end,time_zone,employee\n'
+      '2026-11-24,Shift A,shift,09:00,17:00,America/Barbados,Synthetic Owner\n'
+      '2026-11-25,Biology exam,examination,13:00,15:00,America/Barbados,Synthetic Owner\n'
+      '2026-11-25,Other staff shift,shift,12:00,20:00,America/Barbados,Synthetic Coworker\n',
+      sourceName: 'synthetic-mixed.csv',
+      selectedEmployeeName: 'Synthetic Owner',
+    );
+
+    expect(preview.proposals, hasLength(2));
+    expect(preview.proposals.map((row) => row.item.title), [
+      'Shift A',
+      'Biology exam',
+    ]);
+  });
+
+  test(
+    'employee-row roster derives only same-date same-code coworkers',
+    () async {
+      final preview = await parser.parse(
+        'date,title,category,start,end,time_zone,code,employee\n'
+        '2026-11-24,Owner A1,shift,09:00,17:00,America/Barbados,A1,Synthetic Owner\n'
+        '2026-11-24,Same-code coworker,shift,09:00,17:00,America/Barbados,A1,Synthetic Coworker\n'
+        '2026-11-24,Other-code staff,shift,09:00,17:00,America/Barbados,PM,Synthetic Other Code\n'
+        '2026-11-25,Other-day staff,shift,09:00,17:00,America/Barbados,A1,Synthetic Other Day\n'
+        '2026-11-24,Classmate,class,09:00,10:00,America/Barbados,A1,Synthetic Classmate\n',
+        sourceName: 'synthetic-staff-rows.csv',
+        selectedEmployeeName: 'Synthetic Owner',
+      );
+
+      expect(preview.proposals.map((row) => row.item.title), ['Owner A1']);
+      expect(preview.coworkerLinks, hasLength(1));
+      expect(preview.coworkerLinks.single.date, const CivilDate(2026, 11, 24));
+      expect(preview.coworkerLinks.single.rosterCode, 'A1');
+      expect(preview.coworkerLinks.single.coworkerNames, [
+        'Synthetic Coworker',
+      ]);
+    },
+  );
+
+  test(
+    'employee-row coworker links retain shift times for repeated codes',
+    () async {
+      final preview = await parser.parse(
+        'date,title,category,start,end,time_zone,code,employee\n'
+        '2026-11-24,Owner morning,shift,06:00,09:00,America/Barbados,A1,Synthetic Owner\n'
+        '2026-11-24,Owner afternoon,shift,12:00,16:00,America/Barbados,A1,Synthetic Owner\n'
+        '2026-11-24,Coworker morning,shift,06:00,09:00,America/Barbados,A1,Synthetic Coworker\n'
+        '2026-11-24,Coworker afternoon,shift,12:00,16:00,America/Barbados,A1,Synthetic Other Coworker\n',
+        sourceName: 'synthetic-repeated-code.csv',
+        selectedEmployeeName: 'Synthetic Owner',
+      );
+
+      expect(preview.coworkerLinks, hasLength(2));
+      expect(preview.coworkerLinks.map((link) => link.interval?.startMinute), [
+        6 * 60,
+        12 * 60,
+      ]);
+      expect(preview.coworkerLinks.map((link) => link.coworkerNames), [
+        ['Synthetic Coworker'],
+        ['Synthetic Other Coworker'],
+      ]);
+    },
+  );
+
+  test(
+    'employee-row links retain unknown time for review when repeated',
+    () async {
+      final preview = await parser.parse(
+        'date,title,category,start,end,time_zone,code,employee\n'
+        '2026-11-24,Owner morning,shift,06:00,09:00,America/Barbados,A1,Synthetic Owner\n'
+        '2026-11-24,Owner afternoon,shift,12:00,16:00,America/Barbados,A1,Synthetic Owner\n'
+        '2026-11-24,Coworker unknown,shift,,,America/Barbados,A1,Synthetic Coworker\n',
+        sourceName: 'synthetic-repeated-code-unknown-time.csv',
+        selectedEmployeeName: 'Synthetic Owner',
+      );
+
+      expect(preview.coworkerLinks, hasLength(1));
+      expect(preview.coworkerLinks.single.interval, isNull);
+    },
+  );
 
   test('groups coworker roster rows by date and code without duplicates', () {
     final preview = parser.parseCoworkerRoster(
@@ -137,19 +374,17 @@ void main() {
     },
   );
 
-  test('imports overtime as a timed work duty', () async {
+  test('does not import overtime as a standalone timed work duty', () async {
     final preview = await parser.parse(
       'date,title,category,start,end,time_zone,code\n'
       '2026-11-09,Overtime cover,overtime,18:00,21:30,America/Barbados,OT\n',
       sourceName: 'overtime.csv',
     );
 
-    expect(preview.notices, isEmpty);
-    final item = preview.proposals.single.item;
-    expect(item.kind, ScheduleKind.work);
-    expect(item.workCategory, WorkCategory.overtime);
-    expect(item.intervals.single.startMinute, 18 * 60);
-    expect(item.intervals.single.endMinute, 21 * 60 + 30);
+    expect(preview.proposals, isEmpty);
+    expect(preview.notices, hasLength(1));
+    expect(preview.notices.single.message, contains('existing shift'));
+    expect(preview.notices.single.message, contains('additional hours'));
   });
 
   test('event rows keep only coworkers whose paired code matches the shift', () async {
@@ -165,18 +400,21 @@ void main() {
     expect(preview.notices.single.message, contains('1 coworker'));
   });
 
-  test('event rows do not attach coworkers when their codes are unverified', () async {
-    final preview = await parser.parse(
-      'date,title,category,start,end,time_zone,code,coworkers\n'
-      '2026-11-25,Afternoon shift,shift,12:00,20:00,America/Barbados,AV,Synthetic Coworker\n',
-      sourceName: 'unverified-coworkers.csv',
-    );
+  test(
+    'event rows do not attach coworkers when their codes are unverified',
+    () async {
+      final preview = await parser.parse(
+        'date,title,category,start,end,time_zone,code,coworkers\n'
+        '2026-11-25,Afternoon shift,shift,12:00,20:00,America/Barbados,AV,Synthetic Coworker\n',
+        sourceName: 'unverified-coworkers.csv',
+      );
 
-    expect(preview.proposals, hasLength(1));
-    expect(preview.proposals.single.item.coworkers, isEmpty);
-    expect(preview.notices, hasLength(1));
-    expect(preview.notices.single.message, contains('not attached'));
-  });
+      expect(preview.proposals, hasLength(1));
+      expect(preview.proposals.single.item.coworkers, isEmpty);
+      expect(preview.notices, hasLength(1));
+      expect(preview.notices.single.message, contains('not attached'));
+    },
+  );
 
   test('reports bad rows and clock-change ambiguity for review', () async {
     final preview = await parser.parse(
@@ -309,8 +547,8 @@ void main() {
   test('combines same-source shift rows into a split event', () async {
     final preview = await parser.parse(
       'source_id,date,title,category,start,end,time_zone,location\n'
-      'CAH-SPLIT-7,2026-11-10,Ramp shift,shift,09:00,12:00,America/Barbados,Airport\n'
-      'CAH-SPLIT-7,2026-11-10,Ramp shift,shift,14:00,18:00,America/Barbados,Airport\n',
+      'Example Employer-SPLIT-7,2026-11-10,Ramp shift,shift,09:00,12:00,America/Barbados,Airport\n'
+      'Example Employer-SPLIT-7,2026-11-10,Ramp shift,shift,14:00,18:00,America/Barbados,Airport\n',
       sourceName: 'roster.csv',
     );
 
@@ -329,8 +567,8 @@ void main() {
   test('skips an entire split shift when its intervals overlap', () async {
     final preview = await parser.parse(
       'source_id,date,title,category,start,end,time_zone\n'
-      'CAH-SPLIT-8,2026-11-10,Ramp shift,shift,09:00,13:00,America/Barbados\n'
-      'CAH-SPLIT-8,2026-11-10,Ramp shift,shift,12:30,18:00,America/Barbados\n',
+      'Example Employer-SPLIT-8,2026-11-10,Ramp shift,shift,09:00,13:00,America/Barbados\n'
+      'Example Employer-SPLIT-8,2026-11-10,Ramp shift,shift,12:30,18:00,America/Barbados\n',
       sourceName: 'roster.csv',
     );
 

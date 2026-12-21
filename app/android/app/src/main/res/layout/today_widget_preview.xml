@@ -3,32 +3,17 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/studyshift_widget_background"
-    android:gravity="top"
+    android:gravity="center_vertical"
     android:orientation="vertical"
     android:padding="16dp">
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="TODAY" android:textColor="@color/studyshift_widget_work"
         android:textSize="12sp" android:textStyle="bold" />
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="5dp" android:text="Your schedule"
-        android:textColor="@color/studyshift_widget_work" android:textSize="10sp"
-        android:textStyle="bold" />
-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:text="Work, study and plans at a glance"
+        android:layout_marginTop="6dp" android:text="Nothing scheduled today"
         android:textColor="@color/studyshift_widget_primary" android:textSize="16sp"
         android:textStyle="bold" />
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:text="Add schedule items to see your day here."
+        android:layout_marginTop="4dp" android:text="Add schedule items to see them here."
         android:textColor="@color/studyshift_widget_secondary" android:textSize="12sp" />
-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="6dp" android:text="UP NEXT"
-        android:textColor="@color/studyshift_widget_study" android:textSize="10sp"
-        android:textStyle="bold" />
-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:text="Your next event"
-        android:textColor="@color/studyshift_widget_primary" android:textSize="14sp"
-        android:textStyle="bold" />
-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:text="Your saved schedule appears here."
-        android:textColor="@color/studyshift_widget_secondary" android:textSize="11sp" />
 </LinearLayout>

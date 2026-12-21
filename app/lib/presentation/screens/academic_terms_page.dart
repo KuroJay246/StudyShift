@@ -11,13 +11,21 @@ class AcademicTermsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final termsAsync = ref.watch(academicTermsProvider);
+    final profileInstitution = ref
+        .watch(appPreferencesProvider)
+        .value
+        ?.personalization.study.institution;
     return Scaffold(
       appBar: AppBar(title: const Text('Academic terms')),
       floatingActionButton: termsAsync.maybeWhen(
         data: (terms) => terms.isEmpty
             ? null
             : FloatingActionButton(
-                onPressed: () => _edit(context, ref),
+                onPressed: () => _edit(
+                  context,
+                  ref,
+                  defaultInstitution: profileInstitution,
+                ),
                 tooltip: 'Add term',
                 child: const Icon(Icons.add_rounded),
               ),
@@ -30,39 +38,55 @@ class AcademicTermsPage extends ConsumerWidget {
           onRetry: () => ref.invalidate(academicTermsProvider),
         ),
         data: (terms) => terms.isEmpty
-            ? _TermEmptyState(onAdd: () => _edit(context, ref))
-            : ListView.separated(
+            ? _TermEmptyState(
+                onAdd: () => _edit(
+                  context,
+                  ref,
+                  defaultInstitution: profileInstitution,
+                ),
+              )
+            : ListView(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 104),
-                itemCount: terms.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  final term = terms[index];
-                  return Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.school_outlined),
-                      title: Text(term.name),
-                      subtitle: Text(
-                        '${term.institution}\n${_dateRange(context, term)}',
-                      ),
-                      isThreeLine: true,
-                      onTap: () => _edit(context, ref, existing: term),
-                      trailing: PopupMenuButton<String>(
-                        tooltip: 'Term actions',
-                        onSelected: (action) {
-                          if (action == 'edit') {
-                            _edit(context, ref, existing: term);
-                          } else if (action == 'delete') {
-                            _delete(context, ref, term);
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'edit', child: Text('Edit')),
-                          PopupMenuItem(value: 'delete', child: Text('Delete')),
-                        ],
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'A term groups classes, assignments and exams for a school and date range.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  for (final term in terms) ...[
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.school_outlined),
+                        title: Text(term.name),
+                        subtitle: Text(
+                          '${term.institution}\n${_dateRange(context, term)}',
+                        ),
+                        isThreeLine: true,
+                        onTap: () => _edit(context, ref, existing: term),
+                        trailing: PopupMenuButton<String>(
+                          tooltip: 'Term actions',
+                          onSelected: (action) {
+                            if (action == 'edit') {
+                              _edit(context, ref, existing: term);
+                            } else if (action == 'delete') {
+                              _delete(context, ref, term);
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'edit', child: Text('Edit')),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Text('Delete'),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  );
-                },
+                    const SizedBox(height: 8),
+                  ],
+                ],
               ),
       ),
     );
@@ -72,10 +96,14 @@ class AcademicTermsPage extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref, {
     AcademicTerm? existing,
+    String? defaultInstitution,
   }) async {
     final term = await showDialog<AcademicTerm>(
       context: context,
-      builder: (_) => _AcademicTermEditor(existing: existing),
+      builder: (_) => _AcademicTermEditor(
+        existing: existing,
+        defaultInstitution: defaultInstitution,
+      ),
     );
     if (term == null || !context.mounted) return;
     try {
@@ -140,9 +168,10 @@ class AcademicTermsPage extends ConsumerWidget {
 }
 
 class _AcademicTermEditor extends StatefulWidget {
-  const _AcademicTermEditor({this.existing});
+  const _AcademicTermEditor({this.existing, this.defaultInstitution});
 
   final AcademicTerm? existing;
+  final String? defaultInstitution;
 
   @override
   State<_AcademicTermEditor> createState() => _AcademicTermEditorState();
@@ -151,7 +180,7 @@ class _AcademicTermEditor extends StatefulWidget {
 class _AcademicTermEditorState extends State<_AcademicTermEditor> {
   final _formKey = GlobalKey<FormState>();
   late final _institution = TextEditingController(
-    text: widget.existing?.institution ?? '',
+    text: widget.existing?.institution ?? widget.defaultInstitution ?? '',
   );
   late final _name = TextEditingController(text: widget.existing?.name ?? '');
   late CivilDate _start =
@@ -313,7 +342,7 @@ class _TermEmptyState extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'Terms keep recurring classes within the right semester. You can still add classes without a term.',
+                    'Group classes, assignments and exams by school term. You can add study events without a term.',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 20),

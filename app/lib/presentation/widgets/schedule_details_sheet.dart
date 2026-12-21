@@ -5,60 +5,176 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../domain/schedule.dart';
 import '../../domain/schedule_engine.dart';
+import '../../domain/supervisor_profile.dart';
+import '../../domain/work_code_legend.dart';
 import '../../domain/work_overtime.dart';
+import '../../domain/work_session.dart';
+import '../../domain/work_details_text.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../../platform/clock_alarm_bridge.dart';
 import '../../platform/local_reminders.dart';
 import '../schedule_format.dart';
+import '../design/studyshift_spacing.dart';
 import '../screens/event_editor_page.dart';
+import '../screens/work_hours_page.dart';
 import 'device_calendar_action.dart';
 import 'clock_alarm_action.dart';
 import 'shift_icon.dart';
+
+String _deleteSubject(ScheduleItem item) => switch (item.kind) {
+  ScheduleKind.classSession => 'class',
+  ScheduleKind.deadline => switch (item.deadlineType) {
+    DeadlineType.assignment => 'assignment',
+    DeadlineType.examination => 'exam',
+    null => 'deadline',
+  },
+  ScheduleKind.personal => 'event',
+  ScheduleKind.work => switch (item.workCategory) {
+    WorkCategory.callOut => 'shift',
+    WorkCategory.training => 'training',
+    WorkCategory.restDay => 'rest day',
+    WorkCategory.leave => 'leave entry',
+    WorkCategory.dayOff => 'day off',
+    WorkCategory.overtime => 'overtime entry',
+    WorkCategory.shift || null => 'shift',
+  },
+};
+
+String? _detailAssignmentText(ScheduleItem item, {String? meaningOverride}) {
+  final storedMeaning = meaningOverride ?? item.codeMeaning?.trim();
+  final meaning = storedMeaning == null
+      ? null
+      : generalizeWorkDetails(storedMeaning);
+  if (meaning == null || meaning.isEmpty) return null;
+  final potentialDuties = RegExp(
+    r'Potential flight duties:\s*([^.]+)',
+    caseSensitive: false,
+  ).firstMatch(item.notes ?? '');
+  if (potentialDuties == null) return meaning;
+  final flightCodes = RegExp(r'\b[A-Z]{2,3}\s?\d{3,4}\b', caseSensitive: false)
+      .allMatches(potentialDuties.group(1)!)
+      .map((match) {
+        return match.group(0)!.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+      });
+  final assignments = <String>{meaning, ...flightCodes};
+  return generalizeWorkDetails(assignments.join(' · '));
+}
+
+String? _savedCodeMeaningForOccurrence(
+  ScheduleItem item,
+  CivilDate occurrenceDate,
+  Iterable<WorkCodeLegend> definitions,
+) {
+  final storedMeaning = item.codeMeaning?.trim();
+  if (storedMeaning?.isNotEmpty == true) return storedMeaning;
+  final employer = item.employerName?.trim().toLowerCase() ?? '';
+  final code = item.code?.replaceAll(RegExp(r'\s+'), '').toUpperCase() ?? '';
+  if (item.kind != ScheduleKind.work || employer.isEmpty || code.isEmpty) {
+    return null;
+  }
+  final applicable = definitions.where(
+    (entry) =>
+        entry.employer.trim().toLowerCase() == employer &&
+        entry.code.replaceAll(RegExp(r'\s+'), '').toUpperCase() == code,
+  );
+  final selected = selectEffectiveWorkCodeDefinition(
+    applicable,
+    occurrenceDate,
+  );
+  final meaning = selected?.assignmentDetails.trim();
+  return meaning == null || meaning.isEmpty ? null : meaning;
+}
+
+String _supervisorRoleLabel(SupervisorProfile profile) =>
+    profile.type == SupervisorType.acting
+    ? 'Acting supervisor'
+    : 'Permanent supervisor';
+
+String? _detailWorkNotes(ScheduleItem item) {
+  final notes = item.notes?.trim();
+  if (notes == null || notes.isEmpty) return null;
+  if (item.codeMeaning?.trim().isNotEmpty != true) return notes;
+  final remainder = notes
+      .replaceFirst(
+        RegExp(r'Potential flight duties:\s*[^.]+\.?\s*', caseSensitive: false),
+        '',
+      )
+      .trim();
+  return remainder.isEmpty ? null : remainder;
+}
 
 Future<void> showScheduleDetails(
   BuildContext context,
   WidgetRef ref,
   ScheduleItem item, {
   CivilDate? occurrenceDate,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  showDragHandle: true,
-  builder: (context) =>
-      _ScheduleDetailsSheet(item: item, occurrenceDate: occurrenceDate),
+  DateTime Function()? clock,
+}) => Navigator.of(context).push<void>(
+  MaterialPageRoute(
+    builder: (_) => _ScheduleDetailsPage(
+      item: item,
+      occurrenceDate: occurrenceDate,
+      clock: clock,
+    ),
+  ),
 );
 
-class _ScheduleDetailsSheet extends ConsumerWidget {
-  const _ScheduleDetailsSheet({required this.item, this.occurrenceDate});
+class _ScheduleDetailsPage extends ConsumerWidget {
+  const _ScheduleDetailsPage({
+    required this.item,
+    this.occurrenceDate,
+    this.clock,
+  });
   final ScheduleItem item;
   final CivilDate? occurrenceDate;
+  final DateTime Function()? clock;
 
   Future<void> _editOvertimeHours(
     BuildContext context,
     WidgetRef ref,
     ScheduleItem shift,
     CivilDate date,
-    int currentMinutes,
+    WorkOvertimeAdjustment? current,
+    int? standardDayMinutes,
+    double overtimeMultiplier,
+    int dailyScheduledMinutes,
+    int otherDailyOvertimeMinutes,
   ) async {
-    final minutes = await showDialog<int>(
+    final draft = await showDialog<_OvertimeSubmissionDraft>(
       context: context,
-      builder: (context) =>
-          _OvertimeHoursDialog(initialMinutes: currentMinutes),
+      builder: (context) => _OvertimeHoursDialog(
+        shift: shift,
+        date: date,
+        current: current,
+        standardDayMinutes: standardDayMinutes,
+        overtimeMultiplier: overtimeMultiplier,
+        dailyScheduledMinutes: dailyScheduledMinutes,
+        otherDailyOvertimeMinutes: otherDailyOvertimeMinutes,
+      ),
     );
-    if (minutes == null || !context.mounted) return;
+    if (draft == null || !context.mounted) return;
     try {
       final repository = ref.read(workOvertimeRepositoryProvider);
-      if (minutes == 0) {
+      if (draft.minutes == 0) {
         await repository.clearForOccurrence(shift.id, date);
       } else {
-        await repository.setForOccurrence(shift, date, minutes);
+        await repository.saveSubmissionForOccurrence(
+          shift,
+          date,
+          minutes: draft.minutes,
+          actualWorkingTimes: draft.actualWorkingTimes,
+          flightAssignment: draft.flightAssignment,
+          supervisorName: draft.supervisorName,
+          submissionStatus: draft.submissionStatus,
+          notes: draft.notes,
+        );
       }
       ref.invalidate(workOvertimeAdjustmentsProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              minutes == 0
+              draft.minutes == 0
                   ? 'Overtime hours cleared'
                   : 'Overtime hours saved for this shift',
             ),
@@ -191,14 +307,29 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
     WidgetRef ref,
     ScheduleItem sourceItem,
     CivilDate occurrenceDate,
+    WorkSession? workSession,
   ) async {
-    final canRecordShiftOvertime =
-        sourceItem.workCategory == WorkCategory.shift;
+    final recordsOvertime = sourceItem.workCategory == WorkCategory.shift;
+    final recordsFinishTime =
+        recordsOvertime || sourceItem.workCategory == WorkCategory.callOut;
     try {
-      if (canRecordShiftOvertime) {
+      if (workSession != null && sourceItem.workCategory != null) {
+        await ref
+            .read(workSessionRepositoryProvider)
+            .finishScheduledOccurrence(
+              sourceItem,
+              occurrenceDate,
+              finishedAt: DateTime.now().toUtc(),
+            );
+        ref.invalidate(workSessionsProvider);
+      } else if (recordsFinishTime) {
         await ref
             .read(workOvertimeRepositoryProvider)
-            .completeOccurrence(sourceItem, occurrenceDate);
+            .completeOccurrence(
+              sourceItem,
+              occurrenceDate,
+              overtimeMinutes: null,
+            );
       } else {
         await ref
             .read(scheduleRepositoryProvider)
@@ -206,15 +337,161 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
       }
       ref.invalidate(scheduleItemsProvider);
       ref.invalidate(workOvertimeAdjustmentsProvider);
+      if (recordsFinishTime) {
+        try {
+          await refreshWidgetSnapshot(ref).timeout(const Duration(seconds: 3));
+        } catch (error, stackTrace) {
+          // Keep the saved completion even if Android cannot refresh a launcher
+          // widget. The next app/OS refresh can repair the widget projection.
+          FlutterError.reportError(
+            FlutterErrorDetails(
+              exception: error,
+              stack: stackTrace,
+              library: 'widget snapshot refresh after work completion',
+            ),
+          );
+        }
+      }
       if (!context.mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Shift completed')),
+        SnackBar(
+          content: Text(switch (sourceItem.workCategory) {
+            WorkCategory.training => 'Training completed',
+            _ => 'Shift completed',
+          }),
+        ),
       );
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not save shift wrap-up: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _startShiftSession(
+    BuildContext context,
+    WidgetRef ref,
+    ScheduleItem shift,
+    CivilDate occurrenceDate,
+  ) async {
+    try {
+      await ref
+          .read(workSessionRepositoryProvider)
+          .startScheduled(
+            shift,
+            occurrenceDate,
+            startedAt: DateTime.now().toUtc(),
+          );
+      ref.invalidate(workSessionsProvider);
+      // Do not leave the start action visible while the refreshed stream is
+      // still carrying the pre-start value. The refreshed first emission is
+      // the authoritative session state for this occurrence.
+      try {
+        await ref.read(workSessionsProvider.future);
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Shift started, but its status could not refresh. Retry the status check.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Shift started')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not start shift: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _undoShiftStart(
+    BuildContext context,
+    WidgetRef ref,
+    ScheduleItem shift,
+    CivilDate date,
+    WorkSession session,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Undo start?'),
+        content: const Text(
+          'Remove the actual time tracked for this start and return the shift to its scheduled state?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Undo start'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await ref
+          .read(workSessionRepositoryProvider)
+          .undoScheduledStart(shift, date, expectedSessionId: session.id);
+      ref.invalidate(workSessionsProvider);
+      await ref.read(workSessionsProvider.future);
+      try {
+        await refreshWidgetSnapshot(ref).timeout(const Duration(seconds: 3));
+      } catch (error, stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'widget snapshot refresh after undoing work start',
+          ),
+        );
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Start undone')));
+      }
+    } catch (error) {
+      ref.invalidate(workSessionsProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not undo start: $error')));
+      }
+    }
+  }
+
+  Future<void> _toggleShiftPause(
+    BuildContext context,
+    WidgetRef ref,
+    WorkSession session,
+  ) async {
+    try {
+      final repository = ref.read(workSessionRepositoryProvider);
+      final now = DateTime.now().toUtc();
+      if (session.isActive) {
+        await repository.pause(session.id, pausedAt: now);
+      } else if (session.isPaused) {
+        await repository.resume(session.id, resumedAt: now);
+      }
+      ref.invalidate(workSessionsProvider);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update shift: $error')),
         );
       }
     }
@@ -228,10 +505,21 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
   ) async {
     try {
       if (sourceItem.kind == ScheduleKind.work &&
-          sourceItem.workCategory == WorkCategory.shift) {
-        await ref
-            .read(workOvertimeRepositoryProvider)
-            .undoOccurrenceCompletion(sourceItem, occurrenceDate);
+          (sourceItem.workCategory == WorkCategory.shift ||
+              sourceItem.workCategory == WorkCategory.callOut)) {
+        final completedSession = await ref
+            .read(workSessionRepositoryProvider)
+            .getForOccurrence(sourceItem.id, occurrenceDate);
+        if (completedSession != null) {
+          await ref
+              .read(workSessionRepositoryProvider)
+              .undoScheduledCompletion(sourceItem, occurrenceDate);
+          ref.invalidate(workSessionsProvider);
+        } else {
+          await ref
+              .read(workOvertimeRepositoryProvider)
+              .undoOccurrenceCompletion(sourceItem, occurrenceDate);
+        }
         ref.invalidate(workOvertimeAdjustmentsProvider);
       } else {
         await ref
@@ -243,12 +531,127 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
       ref.invalidate(scheduleItemsProvider);
       if (!context.mounted) return;
       Navigator.pop(context);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Shift wrap-up cleared')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            sourceItem.workCategory == WorkCategory.training
+                ? 'Training completion cleared'
+                : 'Shift wrap-up cleared',
+          ),
+        ),
+      );
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not clear shift wrap-up: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _correctWorkFinishTime(
+    BuildContext context,
+    WidgetRef ref,
+    ScheduleItem shift,
+    CivilDate date,
+    DateTime currentFinish,
+  ) async {
+    final localFinish = currentFinish.toLocal();
+    final selectedDate = await showDatePicker(
+      context: context,
+      initialDate: DateTime(
+        localFinish.year,
+        localFinish.month,
+        localFinish.day,
+      ),
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100),
+      helpText: 'Choose the day you finished',
+    );
+    if (selectedDate == null || !context.mounted) return;
+    final selectedTime = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(localFinish),
+      helpText: 'Choose when you finished',
+      initialEntryMode: TimePickerEntryMode.input,
+    );
+    if (selectedTime == null || !context.mounted) return;
+    final correctedAt = DateTime(
+      selectedDate.year,
+      selectedDate.month,
+      selectedDate.day,
+      selectedTime.hour,
+      selectedTime.minute,
+    ).toUtc();
+    try {
+      final session = await ref
+          .read(workSessionRepositoryProvider)
+          .getForOccurrence(shift.id, date);
+      if (session?.isCompleted == true) {
+        await ref
+            .read(workSessionRepositoryProvider)
+            .correctScheduledFinish(shift, date, correctedFinish: correctedAt);
+        ref.invalidate(workSessionsProvider);
+      } else {
+        await ref
+            .read(workOvertimeRepositoryProvider)
+            .correctCompletionTime(shift, date, correctedAt);
+      }
+      ref.invalidate(workOvertimeAdjustmentsProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Finish time updated')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update finish time: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _correctWorkStartTime(
+    BuildContext context,
+    WidgetRef ref,
+    WorkSession session,
+  ) async {
+    final localStart = session.startedAt.toLocal();
+    final selectedDate = await showDatePicker(
+      context: context,
+      initialDate: DateTime(localStart.year, localStart.month, localStart.day),
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100),
+      helpText: 'Choose the day you started',
+    );
+    if (selectedDate == null || !context.mounted) return;
+    final selectedTime = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(localStart),
+      helpText: 'Choose when you started',
+      initialEntryMode: TimePickerEntryMode.input,
+    );
+    if (selectedTime == null || !context.mounted) return;
+    final correctedAt = DateTime(
+      selectedDate.year,
+      selectedDate.month,
+      selectedDate.day,
+      selectedTime.hour,
+      selectedTime.minute,
+    ).toUtc();
+    try {
+      await ref
+          .read(workSessionRepositoryProvider)
+          .correctStart(session.id, correctedStart: correctedAt);
+      ref.invalidate(workSessionsProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Start time updated')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update start time: $error')),
         );
       }
     }
@@ -259,14 +662,15 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
     WidgetRef ref,
     ScheduleItem sourceItem,
   ) async {
+    final subject = _deleteSubject(sourceItem);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         icon: const Icon(Icons.delete_outline_rounded),
         title: Text(
           sourceItem.recurrence == null
-              ? 'Delete this event?'
-              : 'Delete this repeating event?',
+              ? 'Delete this $subject?'
+              : 'Delete this repeating $subject?',
         ),
         content: Text(
           sourceItem.recurrence == null
@@ -276,7 +680,7 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Keep event'),
+            child: Text('Keep $subject'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
@@ -291,7 +695,7 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
       if (context.mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Event deleted')));
+            .showSnackBar(SnackBar(content: Text('$subject deleted')));
       }
     } catch (error) {
       if (context.mounted) {
@@ -313,6 +717,35 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
       }
     }
     final preferences = ref.watch(appPreferencesProvider).value;
+    final academicTerms =
+        ref.watch(academicTermsProvider).asData?.value ?? const [];
+    final academicTerm = detailItem.academicTermId == null
+        ? null
+        : academicTerms
+              .where((term) => term.id == detailItem.academicTermId)
+              .firstOrNull;
+    final recurrence = detailItem.recurrence;
+    final detailDate = recurrence == null
+        ? detailItem.startDate
+        : occurrenceDate ?? detailItem.startDate;
+    final codeDefinitions =
+        ref.watch(workCodeLegendsProvider).asData?.value ??
+        const <WorkCodeLegend>[];
+    final effectiveCodeMeaning = _savedCodeMeaningForOccurrence(
+      detailItem,
+      detailDate,
+      codeDefinitions,
+    );
+    final displayTitle = detailItem.kind == ScheduleKind.work
+        ? displayWorkShiftTitle(
+            title: detailItem.title,
+            code: detailItem.code,
+            employer:
+                detailItem.employerName ??
+                preferences?.personalization.work.workplace,
+            codeMeaning: effectiveCodeMeaning ?? detailItem.codeMeaning,
+          )
+        : detailItem.title;
     final use24Hour = preferenceUses24Hour(preferences, context);
     final localizations = MaterialLocalizations.of(context);
     final actualFinish = detailItem.actualIntervals?.last;
@@ -323,10 +756,6 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
         actualFinishDate == null || actualFinishDate == detailItem.startDate
         ? ''
         : ' · ${localizations.formatMediumDate(DateTime(actualFinishDate.year, actualFinishDate.month, actualFinishDate.day))}';
-    final recurrence = detailItem.recurrence;
-    final detailDate = recurrence == null
-        ? detailItem.startDate
-        : occurrenceDate ?? detailItem.startDate;
     final occurrenceCoworkerRows =
         ref.watch(workOccurrenceCoworkersProvider).asData?.value ??
         const <WorkOccurrenceCoworkers>[];
@@ -337,17 +766,66 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
               entry.occurrenceDate == detailDate,
         )
         .expand((entry) => entry.coworkers);
+    // Legacy item-level links have no occurrence date. Treat them as belonging
+    // to the original record date, matching Work Directory; later recurrence
+    // dates must use only their explicit occurrence-level links.
+    final legacyCoworkers =
+        detailItem.recurrence == null || detailDate == detailItem.startDate
+        ? detailItem.coworkers
+        : const <String>[];
     final displayedCoworkers = <String>[
-      ...detailItem.coworkers,
+      ...legacyCoworkers,
       for (final name in occurrenceCoworkers)
-        if (!detailItem.coworkers.any(
+        if (!legacyCoworkers.any(
           (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
         ))
           name,
     ];
+    final savedSupervisorProfiles =
+        ref.watch(supervisorProfilesProvider).asData?.value ??
+        const <SupervisorProfile>[];
+    SupervisorProfile? matchedSupervisorFor(String coworker) {
+      final key = normalizeSupervisorName(coworker);
+      if (key.isEmpty) return null;
+      final matches = savedSupervisorProfiles
+          .where((profile) => normalizeSupervisorName(profile.name) == key)
+          .toList(growable: false);
+      return matches.length == 1 ? matches.single : null;
+    }
+
+    final assignedSupervisorName = detailItem.supervisorName?.trim();
+    final savedAssignedSupervisor =
+        assignedSupervisorName == null || assignedSupervisorName.isEmpty
+        ? null
+        : matchedSupervisorFor(assignedSupervisorName);
+
+    final matchedSupervisorsByName = <String, SupervisorProfile>{};
+    for (final coworker in displayedCoworkers) {
+      final profile = matchedSupervisorFor(coworker);
+      if (profile != null) {
+        matchedSupervisorsByName[normalizeSupervisorName(coworker)] = profile;
+      }
+    }
+    final matchedSupervisors = matchedSupervisorsByName.values.toList(
+      growable: false,
+    );
     final overtimeAdjustments =
         ref.watch(workOvertimeAdjustmentsProvider).asData?.value ??
         const <WorkOvertimeAdjustment>[];
+    final workSessionsSnapshot = ref.watch(workSessionsProvider);
+    final workSessions =
+        workSessionsSnapshot.asData?.value ?? const <WorkSession>[];
+    WorkSession? workSession;
+    for (final session in workSessions) {
+      if (session.scheduleItemId == detailItem.id &&
+          session.occurrenceDate == detailDate) {
+        workSession = session;
+        break;
+      }
+    }
+    final anotherShiftIsActive = workSessions.any(
+      (session) => session.isActive && session.id != workSession?.id,
+    );
     WorkOvertimeAdjustment? overtimeAdjustment;
     for (final adjustment in overtimeAdjustments) {
       if (adjustment.shiftItemId == detailItem.id &&
@@ -364,6 +842,9 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
         ) ??
         item.employerName?.trim();
     final detailEmployer = overtimeEmployerFor(detailItem);
+    final overtimeMultiplier = detailEmployer == null
+        ? 1.5
+        : preferences?.overtimeMultiplierForEmployer(detailEmployer) ?? 1.5;
     final overtimeThreshold = preferences?.overtimeThresholdForEmployer(
       detailEmployer,
     );
@@ -381,19 +862,40 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
     final sameEmployerShiftIds = sameEmployerShifts
         .map((entry) => entry.item.id)
         .toSet();
-    final hasLoggedDailyExtra = overtimeAdjustments.any(
-      (adjustment) =>
-          adjustment.occurrenceDate == detailDate &&
-          sameEmployerShiftIds.contains(adjustment.shiftItemId) &&
-          adjustment.minutes > 0,
+    final shiftsWithLoggedDailyExtra = overtimeAdjustments
+        .where(
+          (adjustment) =>
+              adjustment.occurrenceDate == detailDate &&
+              sameEmployerShiftIds.contains(adjustment.shiftItemId) &&
+              adjustment.minutes > 0,
+        )
+        .map((adjustment) => adjustment.shiftItemId)
+        .toSet();
+    final dailyRosteredMinutes = sameEmployerShifts.fold<int>(
+      0,
+      (total, entry) =>
+          total +
+          WorkHoursSummary.sumIntervalMinutes(
+            shiftsWithLoggedDailyExtra.contains(entry.item.id)
+                ? entry.item.intervals
+                : entry.item.actualIntervals ?? entry.item.intervals,
+          ),
     );
+    final otherDailyOvertimeMinutes = overtimeAdjustments
+        .where(
+          (adjustment) =>
+              adjustment.occurrenceDate == detailDate &&
+              sameEmployerShiftIds.contains(adjustment.shiftItemId) &&
+              adjustment.shiftItemId != detailItem.id,
+        )
+        .fold<int>(0, (total, adjustment) => total + adjustment.minutes);
     final dailyHoursSummary = overtimeThreshold == null
         ? null
         : WorkHoursSummary.fromMinutes(
             scheduledMinutes: sameEmployerShifts.fold<int>(0, (total, entry) {
               return total +
                   WorkHoursSummary.sumIntervalMinutes(
-                    hasLoggedDailyExtra
+                    shiftsWithLoggedDailyExtra.contains(entry.item.id)
                         ? entry.item.intervals
                         : entry.item.actualIntervals ?? entry.item.intervals,
                   );
@@ -411,7 +913,33 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
             standardDayMinutes: overtimeThreshold,
           );
     final occurrenceCompleted =
-        detailItem.isCompleted || overtimeAdjustment?.isCompleted == true;
+        detailItem.isCompleted ||
+        overtimeAdjustment?.isCompleted == true ||
+        workSession?.isCompleted == true;
+    final callOutHasTrackedTime =
+        workSession != null || detailItem.actualIntervals != null;
+    final callOutActualMinutes = workSession != null
+        ? workSession
+              .workedDurationAt(
+                workSession.completedAt ?? DateTime.now().toUtc(),
+              )
+              .inMinutes
+        : detailItem.actualIntervals != null
+        ? WorkHoursSummary.sumIntervalMinutes(detailItem.actualIntervals!)
+        : null;
+    final callOutScheduledMinutes = WorkHoursSummary.sumIntervalMinutes(
+      detailItem.intervals,
+    );
+    final callOutWorkedMinutes = callOutRecordedWorkedMinutes(
+      scheduledMinutes: callOutScheduledMinutes,
+      loggedExtraMinutes: overtimeMinutes,
+      actualMinutes: callOutActualMinutes,
+    );
+    final callOutHoursLabel = callOutHasTrackedTime
+        ? _hoursText(callOutWorkedMinutes)
+        : overtimeMinutes > 0
+        ? '${_hoursText(callOutScheduledMinutes)} · ${_hoursText(overtimeMinutes)} extra logged'
+        : _hoursText(callOutScheduledMinutes);
     final hoursSummary = detailItem.workCategory == WorkCategory.shift
         ? dailyHoursSummary ??
               WorkHoursSummary.forIntervals(
@@ -421,6 +949,35 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
                 overtimeMinutes: overtimeMinutes,
               )
         : null;
+    final rosteredMinutes = hoursSummary == null
+        ? 0
+        : dailyHoursSummary == null
+        ? WorkHoursSummary.sumIntervalMinutes(detailItem.intervals)
+        : sameEmployerShifts.fold<int>(
+            0,
+            (total, entry) =>
+                total +
+                WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
+          );
+    final sameDateWork = ref
+        .read(scheduleQueriesProvider)
+        .forRange(savedItems ?? const <ScheduleItem>[], detailDate, detailDate);
+    final trainingMinutes = sameDateWork
+        .where((entry) {
+          final item = entry.item;
+          return item.kind == ScheduleKind.work &&
+              item.workCategory == WorkCategory.training &&
+              overtimeEmployerFor(item)?.toLowerCase() ==
+                  detailEmployer?.toLowerCase();
+        })
+        .fold<int>(
+          0,
+          (total, entry) =>
+              total +
+              WorkHoursSummary.sumIntervalMinutes(
+                entry.item.actualIntervals ?? entry.item.intervals,
+              ),
+        );
     final startDate = DateTime(
       detailDate.year,
       detailDate.month,
@@ -432,15 +989,60 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
     final timeIssues = timeResolution.issues
         .where((issue) => issue.kind != ScheduleTimeIssueKind.missingTimeZone)
         .toList(growable: false);
+    final now = clock?.call() ?? DateTime.now();
     final canFinishShift =
         occurrenceCompleted ||
+        workSession?.isActive == true ||
+        workSession?.isPaused == true ||
         (timeResolution.intervals.isNotEmpty &&
-            !timeResolution.intervals.first.start.isAfter(DateTime.now()));
+            !timeResolution.intervals.first.start.isAfter(now));
     final canAddToDeviceCalendar =
         detailItem.hasNoTime ||
         (detailItem.timeZoneId != null &&
             timeResolution.issues.isEmpty &&
             timeResolution.intervals.length == detailItem.intervals.length);
+    final activeInterval =
+        !occurrenceCompleted &&
+            detailItem.kind == ScheduleKind.work &&
+            detailItem.workCategory == WorkCategory.shift
+        ? timeResolution.intervals
+              .where(
+                (interval) =>
+                    !now.isBefore(interval.start) && now.isBefore(interval.end),
+              )
+              .firstOrNull
+        : null;
+    final totalScheduledDuration = timeResolution.intervals.fold<Duration>(
+      Duration.zero,
+      (total, interval) => total + interval.end.difference(interval.start),
+    );
+    final elapsedScheduledDuration = timeResolution.intervals.fold<Duration>(
+      Duration.zero,
+      (elapsed, interval) {
+        if (!now.isAfter(interval.start)) return elapsed;
+        final end = now.isBefore(interval.end) ? now : interval.end;
+        return elapsed + end.difference(interval.start);
+      },
+    );
+    final trackedProgressSession =
+        !occurrenceCompleted &&
+            detailItem.kind == ScheduleKind.work &&
+            detailItem.workCategory == WorkCategory.shift &&
+            (workSession?.isActive == true || workSession?.isPaused == true)
+        ? workSession
+        : null;
+    final actualElapsedDuration = trackedProgressSession?.workedDurationAt(
+      now.toUtc(),
+    );
+    final progressDuration = actualElapsedDuration ?? elapsedScheduledDuration;
+    final shiftProgress = totalScheduledDuration.inMilliseconds == 0
+        ? 0.0
+        : (progressDuration.inMilliseconds /
+                  totalScheduledDuration.inMilliseconds)
+              .clamp(0.0, 1.0);
+    final overRosteredDuration =
+        actualElapsedDuration != null &&
+        actualElapsedDuration > totalScheduledDuration;
     ResolvedInterval? nextClockAlarm;
     if (!detailItem.hasNoTime) {
       for (final interval in timeResolution.intervals) {
@@ -453,288 +1055,451 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
     final occurrenceSkipped =
         occurrenceDate != null &&
         (recurrence?.exceptionDates.contains(occurrenceDate) ?? false);
+    final today = DateTime(now.year, now.month, now.day);
+    final occurrenceDay = DateTime(
+      detailDate.year,
+      detailDate.month,
+      detailDate.day,
+    );
+    final isTrackedShift =
+        detailItem.kind == ScheduleKind.work &&
+        (detailItem.workCategory == null ||
+            detailItem.workCategory == WorkCategory.shift ||
+            detailItem.workCategory == WorkCategory.callOut);
+    // Keep shift actions in one adaptive, persistent footer. Action priority is
+    // derived from the saved occurrence/session state, never viewport height.
+    final showShiftActionBar = isTrackedShift;
+    final isTrackedWork =
+        isTrackedShift ||
+        (detailItem.kind == ScheduleKind.work &&
+            detailItem.workCategory == WorkCategory.training);
+    final assignmentText = _detailAssignmentText(
+      detailItem,
+      meaningOverride: effectiveCodeMeaning,
+    );
+    final workNotes = _detailWorkNotes(detailItem);
+    final hasWorkDetails =
+        (effectiveCodeMeaning?.isNotEmpty ?? false) ||
+        (detailItem.employerName?.isNotEmpty ?? false) ||
+        (detailItem.departmentName?.isNotEmpty ?? false) ||
+        (detailItem.jobRole?.isNotEmpty ?? false) ||
+        (detailItem.location?.isNotEmpty ?? false) ||
+        (detailItem.notes?.isNotEmpty ?? false) ||
+        (detailItem.reportingInstruction?.isNotEmpty ?? false) ||
+        (detailItem.supervisorName?.isNotEmpty ?? false) ||
+        (detailItem.supervisorPhone?.isNotEmpty ?? false) ||
+        (detailItem.contactName?.isNotEmpty ?? false) ||
+        (detailItem.contactPhone?.isNotEmpty ?? false) ||
+        displayedCoworkers.isNotEmpty;
+    final detailStatusLabel = occurrenceCompleted
+        ? 'Completed'
+        : workSession?.isActive == true
+        ? 'Working'
+        : workSession?.isPaused == true
+        ? 'Paused'
+        : isTrackedWork
+        ? occurrenceDay.isAfter(today)
+              ? 'Upcoming'
+              : occurrenceDay.isBefore(today)
+              ? 'Past'
+              : activeInterval != null
+              ? 'Current'
+              : timeResolution.intervals.isNotEmpty &&
+                    now.isBefore(timeResolution.intervals.first.start)
+              ? 'Upcoming'
+              : timeResolution.intervals.isNotEmpty &&
+                    now.isBefore(timeResolution.intervals.last.end)
+              ? 'In progress'
+              : 'Past'
+        : 'Not completed';
+    final detailStatusIcon = switch (detailStatusLabel) {
+      'Completed' => Icons.check_circle_outline_rounded,
+      'Current' || 'Working' => Icons.play_circle_outline_rounded,
+      'Upcoming' => Icons.schedule_rounded,
+      'In progress' || 'Paused' => Icons.pause_circle_outline_rounded,
+      _ => Icons.radio_button_unchecked_rounded,
+    };
+    final finishActionLabel =
+        detailItem.kind == ScheduleKind.work &&
+            detailItem.workCategory == WorkCategory.callOut
+        ? 'Finish call-out'
+        : 'Finish shift';
+
+    final actionsCard = Card(
+      key: const ValueKey('schedule-details-actions'),
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(StudyShiftSpacing.cardRadius),
+        side: BorderSide.none,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(StudyShiftSpacing.x2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (detailItem.supportsCompletionTracking &&
+                !occurrenceCompleted &&
+                (!isTrackedShift || !showShiftActionBar) &&
+                (!isTrackedShift || canFinishShift))
+              FilledButton.icon(
+                onPressed: detailItem.kind == ScheduleKind.deadline
+                    ? () => _toggleCompletion(context, ref, detailItem)
+                    : canFinishShift
+                    ? () => _finishShift(
+                        context,
+                        ref,
+                        detailItem,
+                        detailDate,
+                        workSession,
+                      )
+                    : null,
+                icon: const Icon(Icons.check_rounded),
+                label: Text(
+                  detailItem.kind == ScheduleKind.deadline
+                      ? 'Complete'
+                      : detailItem.workCategory == WorkCategory.training
+                      ? 'Complete training'
+                      : finishActionLabel,
+                ),
+              )
+            else if (detailItem.kind == ScheduleKind.deadline)
+              const SizedBox.shrink(),
+            if (detailItem.kind == ScheduleKind.work &&
+                (detailItem.workCategory == WorkCategory.shift ||
+                    detailItem.workCategory == WorkCategory.callOut) &&
+                !showShiftActionBar)
+              OutlinedButton.icon(
+                onPressed: canFinishShift
+                    ? () => _editOvertimeHours(
+                        context,
+                        ref,
+                        detailItem,
+                        detailDate,
+                        overtimeAdjustment,
+                        detailItem.workCategory == WorkCategory.callOut
+                            ? null
+                            : hoursSummary?.standardDayMinutes,
+                        overtimeMultiplier,
+                        detailItem.workCategory == WorkCategory.callOut
+                            ? WorkHoursSummary.sumIntervalMinutes(
+                                detailItem.intervals,
+                              )
+                            : dailyRosteredMinutes,
+                        detailItem.workCategory == WorkCategory.callOut
+                            ? 0
+                            : otherDailyOvertimeMinutes,
+                      )
+                    : null,
+                icon: const Icon(Icons.more_time_rounded),
+                label: Text(
+                  overtimeMinutes == 0
+                      ? 'Add overtime hours'
+                      : 'Edit overtime hours',
+                ),
+              ),
+            if (detailItem.kind == ScheduleKind.work &&
+                detailItem.supportsCompletionTracking &&
+                !occurrenceCompleted &&
+                !canFinishShift)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'You can finish this shift once it starts.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            const SizedBox(height: StudyShiftSpacing.x1),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const spacing = StudyShiftSpacing.x1;
+                final actionWidth = constraints.maxWidth;
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(14) / 14;
+                final useTwoColumns = actionWidth >= 380 && textScale < 1.2;
+                final actions = <Widget>[
+                  if (!showShiftActionBar)
+                    _DetailActionButton(
+                      icon: const ShiftIcon('square-pen'),
+                      label: recurrence == null ? 'Edit' : 'Edit series',
+                      onPressed: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => EventEditorPage(
+                            kind: detailItem.kind,
+                            existing: detailItem,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (!showShiftActionBar &&
+                      defaultTargetPlatform == TargetPlatform.android &&
+                      canAddToDeviceCalendar &&
+                      !occurrenceSkipped)
+                    DeviceCalendarAction(
+                      item: detailItem,
+                      occurrenceDate: detailDate,
+                      resolvedIntervals: timeResolution.intervals,
+                      use24Hour: use24Hour,
+                      compact: true,
+                      vertical: false,
+                    ),
+                  if (!showShiftActionBar &&
+                      defaultTargetPlatform == TargetPlatform.android &&
+                      nextClockAlarm != null)
+                    ClockAlarmAction(
+                      eventStart: nextClockAlarm.start,
+                      label: displayTitle,
+                      compact: true,
+                      vertical: false,
+                    ),
+                  _DetailMoreActionButton(
+                    occurrenceCompleted: occurrenceCompleted,
+                    extraActions: showShiftActionBar
+                        ? [
+                            if (workSession?.isActive == true) ...[
+                              ListTile(
+                                leading: const Icon(Icons.undo_rounded),
+                                title: const Text('Undo start'),
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  _undoShiftStart(
+                                    context,
+                                    ref,
+                                    detailItem,
+                                    detailDate,
+                                    workSession!,
+                                  );
+                                },
+                              ),
+                            ],
+                            ListTile(
+                              leading: const Icon(Icons.more_time_rounded),
+                              title: Text(
+                                overtimeMinutes == 0
+                                    ? 'Add overtime hours'
+                                    : 'Edit overtime hours',
+                              ),
+                              enabled: canFinishShift,
+                              onTap: canFinishShift
+                                  ? () {
+                                      Navigator.of(context).pop();
+                                      _editOvertimeHours(
+                                        context,
+                                        ref,
+                                        detailItem,
+                                        detailDate,
+                                        overtimeAdjustment,
+                                        detailItem.workCategory ==
+                                                WorkCategory.callOut
+                                            ? null
+                                            : hoursSummary?.standardDayMinutes,
+                                        overtimeMultiplier,
+                                        detailItem.workCategory ==
+                                                WorkCategory.callOut
+                                            ? WorkHoursSummary.sumIntervalMinutes(
+                                                detailItem.intervals,
+                                              )
+                                            : dailyRosteredMinutes,
+                                        detailItem.workCategory ==
+                                                WorkCategory.callOut
+                                            ? 0
+                                            : otherDailyOvertimeMinutes,
+                                      );
+                                    }
+                                  : null,
+                            ),
+                            if (defaultTargetPlatform ==
+                                    TargetPlatform.android &&
+                                canAddToDeviceCalendar &&
+                                !occurrenceSkipped)
+                              DeviceCalendarAction(
+                                item: detailItem,
+                                occurrenceDate: detailDate,
+                                resolvedIntervals: timeResolution.intervals,
+                                use24Hour: use24Hour,
+                                compact: true,
+                                vertical: false,
+                              ),
+                            if (defaultTargetPlatform ==
+                                    TargetPlatform.android &&
+                                nextClockAlarm != null)
+                              ClockAlarmAction(
+                                eventStart: nextClockAlarm.start,
+                                label: displayTitle,
+                                compact: true,
+                                vertical: false,
+                              ),
+                          ]
+                        : const [],
+                    editFromOverflow:
+                        showShiftActionBar &&
+                            (workSession?.isActive == true ||
+                                workSession?.isPaused == true ||
+                                anotherShiftIsActive)
+                        ? () => Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => EventEditorPage(
+                                kind: detailItem.kind,
+                                existing: detailItem,
+                              ),
+                            ),
+                          )
+                        : null,
+                    finishBeforeTracking:
+                        showShiftActionBar &&
+                            workSession == null &&
+                            canFinishShift &&
+                            !occurrenceCompleted
+                        ? () => _finishShift(
+                            context,
+                            ref,
+                            detailItem,
+                            detailDate,
+                            null,
+                          )
+                        : null,
+                    finishActionLabel: finishActionLabel,
+                    undoDescription: detailItem.kind == ScheduleKind.deadline
+                        ? 'Mark as incomplete'
+                        : 'Mark as unfinished',
+                    deleteLabel: 'Delete ${_deleteSubject(detailItem)}',
+                    onUndo: () => detailItem.kind == ScheduleKind.deadline
+                        ? _toggleCompletion(context, ref, detailItem)
+                        : _undoShiftWrapUp(
+                            context,
+                            ref,
+                            detailItem,
+                            detailDate,
+                          ),
+                    onDelete: () => _delete(context, ref, detailItem),
+                  ),
+                ];
+                if (useTwoColumns) {
+                  final itemWidth = (actionWidth - spacing) / 2;
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: spacing,
+                    children: [
+                      for (var index = 0; index < actions.length; index++)
+                        SizedBox(
+                          width:
+                              index == actions.length - 1 &&
+                                  actions.length.isOdd
+                              ? actionWidth
+                              : itemWidth,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            child: actions[index],
+                          ),
+                        ),
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var index = 0; index < actions.length; index++) ...[
+                      if (index > 0) const SizedBox(height: spacing),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: actions[index],
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+            if (recurrence != null && occurrenceDate != null)
+              OutlinedButton.icon(
+                onPressed: () => _toggleOccurrence(context, ref, detailItem),
+                icon: Icon(
+                  occurrenceSkipped
+                      ? Icons.event_available_outlined
+                      : Icons.event_busy_outlined,
+                ),
+                label: Text(
+                  occurrenceSkipped
+                      ? 'Restore this occurrence'
+                      : 'Skip this occurrence',
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
     final weekdays = recurrence == null
         ? null
         : (recurrence.weekdays.toList()..sort());
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          4,
-          24,
-          24 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                detailItem.title,
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  ShiftIcon(scheduleKindIconAsset(detailItem.kind), size: 18),
-                  const SizedBox(width: 8),
-                  Text(scheduleKindName(detailItem.kind)),
-                ],
-              ),
-              if (detailItem.workCategory != null)
-                _DetailRow(
-                  icon: Icons.badge_outlined,
-                  text: workCategoryName(detailItem.workCategory!),
+    final detailPageTitle = switch (detailItem.kind) {
+      ScheduleKind.work => switch (detailItem.workCategory) {
+        null || WorkCategory.shift => 'Shift detail',
+        WorkCategory.training => 'Training detail',
+        WorkCategory.restDay => 'Rest day detail',
+        WorkCategory.leave => 'Leave detail',
+        WorkCategory.dayOff => 'Day off detail',
+        WorkCategory.overtime => 'Overtime detail',
+        WorkCategory.callOut => 'Shift detail',
+      },
+      ScheduleKind.classSession => 'Class detail',
+      ScheduleKind.deadline => switch (detailItem.deadlineType) {
+        DeadlineType.assignment => 'Assignment detail',
+        DeadlineType.examination => 'Exam detail',
+        null => 'Study item detail',
+      },
+      ScheduleKind.personal => 'Event detail',
+    };
+    return Scaffold(
+      appBar: AppBar(title: Text(detailPageTitle)),
+      bottomNavigationBar: showShiftActionBar
+          ? SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  StudyShiftSpacing.pageMargin,
+                  StudyShiftSpacing.x2,
+                  StudyShiftSpacing.pageMargin,
+                  StudyShiftSpacing.x2,
                 ),
-              if (detailItem.employerName?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.business_outlined,
-                  text: detailItem.employerName!,
-                ),
-              if (detailItem.deadlineType != null)
-                _DetailRow(
-                  icon: Icons.flag_outlined,
-                  text: deadlineTypeName(detailItem.deadlineType!),
-                ),
-              if (detailItem.supportsCompletionTracking)
-                _DetailRow(
-                  icon: occurrenceCompleted
-                      ? Icons.check_circle_outline_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  text: occurrenceCompleted ? 'Completed' : 'Not completed',
-                ),
-              if (occurrenceCompleted &&
-                  actualFinish != null &&
-                  detailItem.kind == ScheduleKind.work)
-                _DetailRow(
-                  icon: Icons.more_time_rounded,
-                  text:
-                      'Actual finish: ${formatMinute(actualFinish.endMinute, use24Hour: use24Hour)}$actualFinishDateLabel',
-                ),
-              const SizedBox(height: 16),
-              _DetailRow(
-                icon: Icons.calendar_today_outlined,
-                text: localizations.formatMediumDate(startDate),
-              ),
-              if (detailItem.timeZoneId == null)
-                const _DetailRow(
-                  icon: Icons.public_off_outlined,
-                  text: 'Time zone not saved. Edit this event to review or set one.',
-                ),
-              if (timeIssues.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Card(
-                  color: Theme.of(context).colorScheme.errorContainer,
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.warning_amber_rounded,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onErrorContainer,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Time needs review',
-                                style: Theme.of(context).textTheme.titleSmall
-                                    ?.copyWith(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onErrorContainer,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        for (final issue in timeIssues)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 5),
-                            child: Text(
-                              _timeIssueMessage(issue),
-                              style: Theme.of(context).textTheme.bodyMedium
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onErrorContainer,
-                                  ),
-                            ),
-                          ),
-                        if (recurrence != null && occurrenceDate != null) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            'Change the series time for every week, or skip this date to leave the other occurrences unchanged.',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onErrorContainer,
-                                ),
-                          ),
-                        ],
-                      ],
-                    ),
+                child: _ShiftContextualActionBar(
+                  item: detailItem,
+                  workSession: workSession,
+                  anotherShiftIsActive: anotherShiftIsActive,
+                  sessionStateKnown:
+                      workSessionsSnapshot.hasValue &&
+                      !workSessionsSnapshot.isLoading &&
+                      !workSessionsSnapshot.hasError,
+                  sessionStateFailed: workSessionsSnapshot.hasError,
+                  onRetrySessionState: () =>
+                      ref.invalidate(workSessionsProvider),
+                  occurrenceCompleted: occurrenceCompleted,
+                  canFinishShift: canFinishShift,
+                  finishActionLabel: finishActionLabel,
+                  correctedFinish:
+                      workSession?.completedAt ??
+                      overtimeAdjustment?.completedAt,
+                  onStart: () =>
+                      _startShiftSession(context, ref, detailItem, detailDate),
+                  onPauseOrResume: workSession == null
+                      ? null
+                      : () => _toggleShiftPause(context, ref, workSession!),
+                  onFinish: () => _finishShift(
+                    context,
+                    ref,
+                    detailItem,
+                    detailDate,
+                    workSession,
                   ),
-                ),
-              ],
-              if (detailItem.hasNoTime)
-                _DetailRow(icon: Icons.weekend_outlined, text: 'All day')
-              else
-                for (var i = 0; i < detailItem.intervals.length; i++)
-                  _DetailRow(
-                    icon: Icons.schedule_rounded,
-                    text:
-                        '${detailItem.intervals.length > 1 ? 'Part ${i + 1}: ' : ''}${formatInterval(detailItem.intervals[i], use24Hour: use24Hour)}',
+                  onCorrectFinish: (finish) => _correctWorkFinishTime(
+                    context,
+                    ref,
+                    detailItem,
+                    detailDate,
+                    finish,
                   ),
-              if (detailItem.supportsCompletionTracking) ...[
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: detailItem.kind == ScheduleKind.deadline
-                            ? () => _toggleCompletion(context, ref, detailItem)
-                            : occurrenceCompleted
-                            ? () => _undoShiftWrapUp(
-                                context,
-                                ref,
-                                detailItem,
-                                detailDate,
-                              )
-                            : canFinishShift
-                            ? () => _finishShift(
-                                context,
-                                ref,
-                                detailItem,
-                                detailDate,
-                              )
-                            : null,
-                        icon: Icon(
-                          occurrenceCompleted
-                              ? Icons.undo_rounded
-                              : Icons.check_rounded,
-                        ),
-                        label: Text(
-                          occurrenceCompleted
-                              ? 'Undo'
-                              : detailItem.kind == ScheduleKind.deadline
-                              ? 'Complete'
-                              : 'Finish shift',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _delete(context, ref, detailItem),
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        label: const Text('Delete'),
-                      ),
-                    ),
-                  ],
-                ),
-                if (detailItem.kind == ScheduleKind.work &&
-                    !occurrenceCompleted &&
-                    !canFinishShift) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    'Available after the shift starts.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ] else ...[
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () => _delete(context, ref, detailItem),
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    label: const Text('Delete'),
-                  ),
-                ),
-              ],
-              if (hoursSummary != null) ...[
-                const SizedBox(height: 12),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Shift hours',
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Scheduled ${_hoursText(hoursSummary.scheduledMinutes)}'
-                          '  ·  Extra ${_hoursText(hoursSummary.overtimeMinutes)}'
-                          '  ·  Total ${_hoursText(hoursSummary.totalMinutes)}',
-                        ),
-                        const SizedBox(height: 4),
-                        if (dailyHoursSummary != null)
-                          Text(
-                            'Configured daily rule (${_hoursText(overtimeThreshold!)}): '
-                            'standard-rate top-up '
-                            '${_hoursText(dailyHoursSummary.standardRateTopUpMinutes)}'
-                            ' · above threshold '
-                            '${_hoursText(dailyHoursSummary.premiumEligibleMinutes)}',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                ),
-                          )
-                        else
-                          Text(
-                            'No daily threshold is set for this employer. '
-                            'Extra hours are recorded without a premium estimate.',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                ),
-                          ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            onPressed: () => _editOvertimeHours(
-                              context,
-                              ref,
-                              detailItem,
-                              detailDate,
-                              overtimeMinutes,
-                            ),
-                            icon: const Icon(Icons.more_time_rounded),
-                            label: Text(
-                              overtimeMinutes == 0
-                                  ? 'Add overtime hours'
-                                  : 'Edit overtime hours',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push<void>(
+                  onCorrectStart: workSession?.isCompleted == true
+                      ? () => _correctWorkStartTime(context, ref, workSession!)
+                      : null,
+                  onEdit: () => Navigator.of(context).push<void>(
                     MaterialPageRoute(
                       builder: (_) => EventEditorPage(
                         kind: detailItem.kind,
@@ -742,228 +1507,1097 @@ class _ScheduleDetailsSheet extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  icon: const ShiftIcon('square-pen'),
-                  label: Text(
-                    recurrence == null ? 'Edit event' : 'Edit series',
-                  ),
                 ),
               ),
-              const SizedBox(height: 12),
-              if (defaultTargetPlatform == TargetPlatform.android &&
-                  canAddToDeviceCalendar &&
-                  !occurrenceSkipped) ...[
-                const SizedBox(height: 14),
-                DeviceCalendarAction(
-                  item: detailItem,
-                  occurrenceDate: detailDate,
-                  resolvedIntervals: timeResolution.intervals,
-                  use24Hour: use24Hour,
+            )
+          : SafeArea(
+              key: const ValueKey('schedule-details-action-footer'),
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  StudyShiftSpacing.pageMargin,
+                  StudyShiftSpacing.x1,
+                  StudyShiftSpacing.pageMargin,
+                  StudyShiftSpacing.x2,
                 ),
-              ],
-              if (defaultTargetPlatform == TargetPlatform.android &&
-                  nextClockAlarm != null) ...[
-                const SizedBox(height: 10),
-                ClockAlarmAction(
-                  eventStart: nextClockAlarm.start,
-                  label: detailItem.title,
-                ),
-              ],
-              if (detailItem.reminderMinutesBefore case final minutes?)
-                _DetailRow(
-                  icon: Icons.notifications_active_outlined,
-                  text: reminderOffsetLabel(minutes),
-                ),
-              if (detailItem.code?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.sell_outlined,
-                  text: switch (detailItem.kind) {
-                    ScheduleKind.work => 'Roster code: ${detailItem.code!}',
-                    ScheduleKind.classSession ||
-                    ScheduleKind.deadline => 'Course code: ${detailItem.code!}',
-                    ScheduleKind.personal => 'Code: ${detailItem.code!}',
-                  },
-                ),
-              if (detailItem.location?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.place_outlined,
-                  text: detailItem.location!,
-                ),
-              if (detailItem.timeZoneId?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.public_rounded,
-                  text: detailItem.timeZoneId!,
-                ),
-              if (recurrence != null) ...[
-                const SizedBox(height: 12),
-                const Divider(),
-                _DetailRow(
-                  icon: Icons.repeat_rounded,
-                  text:
-                      'Repeats ${weekdays!.map((day) => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day - 1]).join(', ')}${recurrence.until == null ? '' : ' until ${localizations.formatMediumDate(DateTime(recurrence.until!.year, recurrence.until!.month, recurrence.until!.day))}'}',
-                ),
-                if (recurrence.exceptionDates.isNotEmpty)
-                  _DetailRow(
-                    icon: Icons.event_busy_outlined,
-                    text:
-                        '${recurrence.exceptionDates.length} cancelled ${recurrence.exceptionDates.length == 1 ? 'date' : 'dates'}',
-                  ),
-                if (recurrence.exceptionDates.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 32, top: 4),
-                    child: Text(
-                      (recurrence.exceptionDates.toList()..sort())
-                          .map(
-                            (date) => localizations.formatShortDate(
-                              DateTime(date.year, date.month, date.day),
+                child: actionsCard,
+              ),
+            ),
+      body: SafeArea(
+        child: CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                StudyShiftSpacing.pageMargin,
+                4,
+                StudyShiftSpacing.pageMargin,
+                StudyShiftSpacing.x3,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Card(
+                      key: const ValueKey('schedule-details-overview'),
+                      child: Padding(
+                        padding: const EdgeInsets.all(
+                          StudyShiftSpacing.cardPadding,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                ShiftIcon(
+                                  scheduleKindIconAsset(detailItem.kind),
+                                  size: 24,
+                                ),
+                                const SizedBox(width: StudyShiftSpacing.x3),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        displayTitle,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                      const SizedBox(
+                                        height: StudyShiftSpacing.x1,
+                                      ),
+                                      Text(
+                                        detailItem.kind != ScheduleKind.work
+                                            ? scheduleKindName(detailItem.kind)
+                                            : detailItem.workCategory == null ||
+                                                  detailItem.workCategory ==
+                                                      WorkCategory.shift
+                                            ? 'Work shift'
+                                            : workCategoryName(
+                                                detailItem.workCategory!,
+                                              ),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
-                          )
-                          .join(' · '),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                for (final cancelledDate
-                    in (recurrence.exceptionDates.toList()..sort()))
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => _setOccurrenceCancelled(
-                        context,
-                        ref,
-                        detailItem,
-                        cancelledDate,
-                        false,
+                            if (detailItem.kind != ScheduleKind.work &&
+                                detailItem.workCategory != null)
+                              _DetailRow(
+                                icon: Icons.badge_outlined,
+                                text: workCategoryName(
+                                  detailItem.workCategory!,
+                                ),
+                              ),
+                            if (detailItem.kind != ScheduleKind.work &&
+                                (detailItem.employerName?.isNotEmpty ?? false))
+                              _DetailRow(
+                                icon: Icons.business_outlined,
+                                text: detailItem.employerName!,
+                              ),
+                            if (detailItem.deadlineType != null)
+                              _DetailRow(
+                                icon: Icons.flag_outlined,
+                                text: deadlineTypeName(
+                                  detailItem.deadlineType!,
+                                ),
+                              ),
+                            _DetailRow(
+                              icon: Icons.calendar_today_outlined,
+                              text: localizations.formatMediumDate(startDate),
+                              trailing: detailItem.supportsCompletionTracking
+                                  ? _StatusPill(
+                                      label: detailStatusLabel,
+                                      icon: detailStatusIcon,
+                                    )
+                                  : null,
+                            ),
+                            if (workSession != null) ...[
+                              _DetailRow(
+                                icon: Icons.play_circle_outline_rounded,
+                                text:
+                                    'Actual start · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(workSession.startedAt.toLocal()), alwaysUse24HourFormat: use24Hour)}',
+                              ),
+                              if (workSession.completedAt != null)
+                                _DetailRow(
+                                  icon: Icons.task_alt_rounded,
+                                  text:
+                                      'Actual finish · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(workSession.completedAt!.toLocal()), alwaysUse24HourFormat: use24Hour)}',
+                                  trailing:
+                                      detailItem.kind == ScheduleKind.work &&
+                                          (detailItem.workCategory ==
+                                                  WorkCategory.shift ||
+                                              detailItem.workCategory ==
+                                                  WorkCategory.callOut) &&
+                                          !showShiftActionBar
+                                      ? IconButton(
+                                          key: const ValueKey(
+                                            'edit-shift-finish-time',
+                                          ),
+                                          tooltip: 'Edit finish time',
+                                          onPressed: () =>
+                                              _correctWorkFinishTime(
+                                                context,
+                                                ref,
+                                                detailItem,
+                                                detailDate,
+                                                workSession!.completedAt!,
+                                              ),
+                                          icon: const Icon(
+                                            Icons.edit_outlined,
+                                            size: 20,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                              if ((workSession.isCompleted ||
+                                      workSession.isPaused) &&
+                                  detailItem.workCategory !=
+                                      WorkCategory.callOut)
+                                _DetailRow(
+                                  icon: Icons.timer_outlined,
+                                  text:
+                                      'Actual time worked · ${_hoursText(workSession.workedDurationAt(workSession.completedAt ?? DateTime.now().toUtc()).inMinutes)}',
+                                ),
+                            ],
+                            if (academicTerm != null &&
+                                (detailItem.kind == ScheduleKind.classSession ||
+                                    detailItem.kind == ScheduleKind.deadline))
+                              _DetailRow(
+                                icon: Icons.school_outlined,
+                                text: 'Academic term · ${academicTerm.name}',
+                                secondaryText: academicTerm.institution,
+                              ),
+                            if (occurrenceCompleted &&
+                                workSession == null &&
+                                overtimeAdjustment?.completedAt != null)
+                              _DetailRow(
+                                icon: Icons.task_alt_rounded,
+                                text:
+                                    'Finished at ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(overtimeAdjustment!.completedAt!.toLocal()), alwaysUse24HourFormat: use24Hour)}',
+                                trailing:
+                                    detailItem.kind == ScheduleKind.work &&
+                                        (detailItem.workCategory ==
+                                                WorkCategory.shift ||
+                                            detailItem.workCategory ==
+                                                WorkCategory.callOut) &&
+                                        !showShiftActionBar
+                                    ? IconButton(
+                                        key: const ValueKey(
+                                          'edit-shift-finish-time',
+                                        ),
+                                        tooltip: 'Edit finish time',
+                                        onPressed: () => _correctWorkFinishTime(
+                                          context,
+                                          ref,
+                                          detailItem,
+                                          occurrenceDate ??
+                                              detailItem.startDate,
+                                          overtimeAdjustment!.completedAt!,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          size: 20,
+                                        ),
+                                      )
+                                    : null,
+                              ),
+                            if (detailItem.kind == ScheduleKind.work &&
+                                (detailItem.code?.isNotEmpty ?? false))
+                              _DetailRow(
+                                icon: Icons.sell_outlined,
+                                text: 'Roster code: ${detailItem.code!}',
+                              ),
+                            if (detailItem.hasNoTime)
+                              _DetailRow(
+                                icon: Icons.weekend_outlined,
+                                text: 'All day',
+                              )
+                            else if (detailItem.intervals.isNotEmpty)
+                              _DetailRow(
+                                icon: Icons.schedule_rounded,
+                                text: detailItem.intervals
+                                    .map(
+                                      (interval) => formatInterval(
+                                        interval,
+                                        use24Hour: use24Hour,
+                                      ),
+                                    )
+                                    .join(' / '),
+                                secondaryText:
+                                    detailItem.kind == ScheduleKind.work &&
+                                        (detailItem.timeZoneId?.isNotEmpty ??
+                                            false)
+                                    ? 'Time zone · ${detailItem.timeZoneId}'
+                                    : null,
+                              ),
+                            if (detailItem.kind == ScheduleKind.work &&
+                                detailItem.workCategory ==
+                                    WorkCategory.callOut &&
+                                callOutWorkedMinutes > 0)
+                              _DetailRow(
+                                icon: Icons.timelapse_rounded,
+                                text: callOutHasTrackedTime
+                                    ? 'Time worked'
+                                    : 'Scheduled time',
+                                secondaryText: callOutHoursLabel,
+                              ),
+                            if (detailItem.kind == ScheduleKind.work &&
+                                !detailItem.hasNoTime &&
+                                detailItem.intervals.isEmpty &&
+                                (detailItem.timeZoneId?.isNotEmpty ?? false))
+                              _DetailRow(
+                                icon: Icons.public_rounded,
+                                text: 'Time zone: ${detailItem.timeZoneId!}',
+                              ),
+                            if (detailItem.kind == ScheduleKind.work &&
+                                detailItem.timeZoneId == null)
+                              const _DetailRow(
+                                icon: Icons.public_off_outlined,
+                                text: 'Time zone not saved. Edit this event to review or set one.',
+                              ),
+                            if (detailItem.kind == ScheduleKind.work &&
+                                detailItem.reminderMinutesBefore != null)
+                              _DetailRow(
+                                icon: Icons.notifications_active_outlined,
+                                text: reminderOffsetLabel(
+                                  detailItem.reminderMinutesBefore!,
+                                ),
+                              ),
+                            if (occurrenceCompleted &&
+                                actualFinish != null &&
+                                detailItem.kind == ScheduleKind.work)
+                              _DetailRow(
+                                icon: Icons.more_time_rounded,
+                                text:
+                                    'Actual finish: ${formatMinute(actualFinish.endMinute, use24Hour: use24Hour)}$actualFinishDateLabel',
+                              ),
+                            if (detailItem.kind != ScheduleKind.work &&
+                                (detailItem.code?.isNotEmpty ?? false))
+                              _DetailRow(
+                                icon: Icons.sell_outlined,
+                                text: switch (detailItem.kind) {
+                                  ScheduleKind.work =>
+                                    'Roster code: ${detailItem.code!}',
+                                  ScheduleKind.classSession ||
+                                  ScheduleKind.deadline =>
+                                    'Course code: ${detailItem.code!}',
+                                  ScheduleKind.personal =>
+                                    'Code: ${detailItem.code!}',
+                                },
+                              ),
+                            if (detailItem.kind != ScheduleKind.work &&
+                                (detailItem.location?.isNotEmpty ?? false))
+                              _DetailRow(
+                                icon: Icons.place_outlined,
+                                text: detailItem.location!,
+                              ),
+                            if (detailItem.kind != ScheduleKind.work &&
+                                (detailItem.timeZoneId?.isNotEmpty ?? false))
+                              _DetailRow(
+                                icon: Icons.public_rounded,
+                                text: detailItem.timeZoneId!,
+                              ),
+                            if (detailItem.kind != ScheduleKind.work &&
+                                detailItem.timeZoneId == null)
+                              const _DetailRow(
+                                icon: Icons.public_off_outlined,
+                                text: 'Time zone not saved. Edit this event to review or set one.',
+                              ),
+                            if (detailItem.kind != ScheduleKind.work &&
+                                detailItem.reminderMinutesBefore != null)
+                              _DetailRow(
+                                icon: Icons.notifications_active_outlined,
+                                text: reminderOffsetLabel(
+                                  detailItem.reminderMinutesBefore!,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                      icon: const Icon(Icons.event_available_outlined),
-                      label: Text(
-                        'Restore ${localizations.formatShortDate(DateTime(cancelledDate.year, cancelledDate.month, cancelledDate.day))}',
-                      ),
                     ),
-                  ),
-              ],
-              if (detailItem.notes?.isNotEmpty ?? false) ...[
-                const SizedBox(height: 12),
-                const Divider(),
-                Text(
-                  'Notes',
-                  style: Theme.of(context).textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 4),
-                Text(detailItem.notes!),
-              ],
-              if (detailItem.codeMeaning?.isNotEmpty ?? false) ...[
-                const SizedBox(height: 12),
-                const Divider(),
-                Text(
-                  'Code assignment / flights',
-                  style: Theme.of(context).textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 4),
-                Text(detailItem.codeMeaning!),
-              ],
-              if (detailItem.reportingInstruction?.isNotEmpty ?? false) ...[
-                const SizedBox(height: 12),
-                const Divider(),
-                Text(
-                  'Reporting instructions',
-                  style: Theme.of(context).textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 4),
-                Text(detailItem.reportingInstruction!),
-              ],
-              if (detailItem.departmentName?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.apartment_outlined,
-                  text: 'Department or team: ${detailItem.departmentName}',
-                ),
-              if (detailItem.jobRole?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.work_outline_rounded,
-                  text: 'Job role: ${detailItem.jobRole}',
-                ),
-              if (detailItem.supervisorName?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.badge_outlined,
-                  text: 'Supervisor: ${detailItem.supervisorName}',
-                ),
-              if (detailItem.supervisorPhone?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.phone_outlined,
-                  text: 'Supervisor phone: ${detailItem.supervisorPhone}',
-                ),
-              if (detailItem.contactName?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.support_agent_outlined,
-                  text: 'Shift contact: ${detailItem.contactName}',
-                ),
-              if (detailItem.contactPhone?.isNotEmpty ?? false)
-                _DetailRow(
-                  icon: Icons.phone_outlined,
-                  text: 'Contact phone: ${detailItem.contactPhone}',
-                ),
-              if (displayedCoworkers.isNotEmpty)
-                _DetailRow(
-                  icon: Icons.groups_outlined,
-                  text: 'Working with: ${displayedCoworkers.join(', ')}',
-                ),
-              if (detailItem.importProvenance case final provenance?) ...[
-                const SizedBox(height: 12),
-                const Divider(),
-                _DetailRow(
-                  icon: Icons.file_open_outlined,
-                  text: 'Imported from ${provenance.sourceName}',
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () => showDialog<void>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('Original calendar entry'),
-                        content: SizedBox(
-                          width: 520,
-                          child: SingleChildScrollView(
-                            child: SelectableText(provenance.sourceText),
+                    const SizedBox(height: StudyShiftSpacing.x3),
+                    if (activeInterval != null ||
+                        trackedProgressSession != null) ...[
+                      Card(
+                        key: const ValueKey('schedule-details-progress'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            children: [
+                              SizedBox.square(
+                                dimension: 52,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    CircularProgressIndicator(
+                                      value: shiftProgress,
+                                      strokeWidth: 4,
+                                      backgroundColor: Theme.of(context)
+                                          .colorScheme
+                                          .surfaceContainerHighest,
+                                    ),
+                                    Text(
+                                      overRosteredDuration
+                                          ? '100%+'
+                                          : '${(shiftProgress * 100).round()}%',
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      trackedProgressSession?.isPaused == true
+                                          ? 'Shift paused'
+                                          : trackedProgressSession != null
+                                          ? 'Working'
+                                          : 'Scheduled now',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleSmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      actualElapsedDuration == null
+                                          ? '${_hoursText(elapsedScheduledDuration.inMinutes)} of ${_hoursText(totalScheduledDuration.inMinutes)} rostered time elapsed'
+                                          : '${_hoursText(actualElapsedDuration.inMinutes)} worked · ${_hoursText(totalScheduledDuration.inMinutes)} rostered',
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Close'),
-                          ),
-                        ],
                       ),
-                    ),
-                    icon: const Icon(Icons.visibility_outlined),
-                    label: const Text('View original source'),
-                  ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if (timeIssues.isNotEmpty) ...[
+                      Card(
+                        color: Theme.of(context).colorScheme.errorContainer,
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.warning_amber_rounded,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onErrorContainer,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Time needs review',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleSmall
+                                          ?.copyWith(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onErrorContainer,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              for (final issue in timeIssues)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 5),
+                                  child: Text(
+                                    _timeIssueMessage(issue),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onErrorContainer,
+                                        ),
+                                  ),
+                                ),
+                              if (recurrence != null &&
+                                  occurrenceDate != null) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Change the series time for every week, or skip this date to leave the other occurrences unchanged.',
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onErrorContainer,
+                                      ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if (hoursSummary != null) ...[
+                      Card(
+                        key: const ValueKey('schedule-details-hours'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: InkWell(
+                            key: const ValueKey('open-work-hours'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) => WorkHoursPage(
+                                  shiftTitle: displayTitle,
+                                  date: detailDate,
+                                  rosteredMinutes: rosteredMinutes,
+                                  extraMinutes: hoursSummary.overtimeMinutes,
+                                  totalMinutes: hoursSummary.totalMinutes,
+                                  trainingMinutes: trainingMinutes,
+                                  dailySummary: dailyHoursSummary,
+                                  overtimeMultiplier: overtimeMultiplier,
+                                ),
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 4,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          'Hours',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleSmall
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: StudyShiftSpacing.x2),
+                                LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final metrics = [
+                                      _HoursMetric(
+                                        label: 'Rostered',
+                                        value: _hoursText(rosteredMinutes),
+                                      ),
+                                      _HoursMetric(
+                                        label: 'Extra',
+                                        value: _hoursText(
+                                          hoursSummary.overtimeMinutes,
+                                        ),
+                                      ),
+                                      _HoursMetric(
+                                        label: 'Total',
+                                        value: _hoursText(
+                                          hoursSummary.totalMinutes,
+                                        ),
+                                      ),
+                                    ];
+                                    if (constraints.maxWidth < 280) {
+                                      return Column(
+                                        children: [
+                                          for (
+                                            var i = 0;
+                                            i < metrics.length;
+                                            i++
+                                          ) ...[
+                                            metrics[i],
+                                            if (i < metrics.length - 1)
+                                              const Divider(
+                                                height: StudyShiftSpacing.x4,
+                                              ),
+                                          ],
+                                        ],
+                                      );
+                                    }
+                                    return Row(
+                                      children: [
+                                        for (
+                                          var i = 0;
+                                          i < metrics.length;
+                                          i++
+                                        ) ...[
+                                          Expanded(child: metrics[i]),
+                                          if (i < metrics.length - 1)
+                                            Container(
+                                              width: 1,
+                                              height: 44,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .outlineVariant,
+                                            ),
+                                        ],
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if (overtimeAdjustment != null &&
+                        overtimeAdjustment.minutes > 0) ...[
+                      Card(
+                        key: const ValueKey('overtime-details'),
+                        clipBehavior: Clip.antiAlias,
+                        child: ExpansionTile(
+                          leading: const Icon(Icons.receipt_long_outlined),
+                          title: const Text('Overtime details'),
+                          subtitle: Text(
+                            '${_hoursText(overtimeAdjustment.minutes)} extra',
+                          ),
+                          childrenPadding: const EdgeInsets.fromLTRB(
+                            16,
+                            0,
+                            16,
+                            16,
+                          ),
+                          children: [
+                            if (hoursSummary != null) ...[
+                              _OvertimeDetailLine(
+                                label: 'Additional hours credited',
+                                value: _hoursText(
+                                  hoursSummary.creditedAdditionalMinutes,
+                                ),
+                              ),
+                              if (hoursSummary.standardDayMinutes != null) ...[
+                                _OvertimeDetailLine(
+                                  label: 'Standard-rate top-up',
+                                  value: _hoursText(
+                                    hoursSummary.standardRateTopUpMinutes,
+                                  ),
+                                ),
+                                _OvertimeDetailLine(
+                                  label: overtimeRateHoursLabel(
+                                    overtimeMultiplier,
+                                  ),
+                                  value: _hoursText(
+                                    hoursSummary.premiumEligibleMinutes,
+                                  ),
+                                ),
+                                _OvertimeDetailLine(
+                                  label: 'Total credited working hours',
+                                  value: _hoursText(
+                                    hoursSummary.totalCreditedMinutes,
+                                  ),
+                                ),
+                              ],
+                            ],
+                            _OvertimeDetailLine(
+                              label: 'Supervisor',
+                              value: overtimeAdjustment.supervisorName,
+                            ),
+                            _OvertimeDetailLine(
+                              label: 'Notes',
+                              value: overtimeAdjustment.notes,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if (detailItem.kind == ScheduleKind.work &&
+                        hasWorkDetails) ...[
+                      Card(
+                        key: const ValueKey('schedule-details-work-info'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isTrackedShift
+                                    ? 'Shift details'
+                                    : 'Work details',
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              if (isTrackedShift) ...[
+                                const SizedBox(height: StudyShiftSpacing.x1),
+                                if (assignmentText != null)
+                                  _DetailInfoRow(
+                                    icon: Icons.sell_outlined,
+                                    title: 'Work details',
+                                    value: assignmentText,
+                                  ),
+                                if (detailItem.supervisorName?.isNotEmpty ==
+                                    true)
+                                  _DetailInfoRow(
+                                    icon: Icons.badge_outlined,
+                                    title: 'Assigned supervisor',
+                                    value: [
+                                      detailItem.supervisorName!,
+                                      if (savedAssignedSupervisor != null)
+                                        _supervisorRoleLabel(
+                                          savedAssignedSupervisor,
+                                        ),
+                                      if (detailItem
+                                              .supervisorPhone
+                                              ?.isNotEmpty ==
+                                          true)
+                                        detailItem.supervisorPhone!,
+                                    ].join(' · '),
+                                  ),
+                                if (detailItem.supervisorName?.isNotEmpty !=
+                                        true &&
+                                    matchedSupervisors.isNotEmpty)
+                                  _DetailInfoRow(
+                                    icon: Icons.star_rounded,
+                                    title: matchedSupervisors.length == 1
+                                        ? 'Matched supervisor'
+                                        : 'Matched supervisors',
+                                    value: matchedSupervisors
+                                        .map(
+                                          (profile) =>
+                                              '${profile.name} · ${_supervisorRoleLabel(profile)}',
+                                        )
+                                        .join(', '),
+                                  ),
+                                if (displayedCoworkers.isNotEmpty)
+                                  _DetailInfoRow(
+                                    icon: Icons.groups_outlined,
+                                    title: 'Matching coworkers',
+                                    value:
+                                        '${displayedCoworkers.length} ${displayedCoworkers.length == 1 ? 'coworker' : 'coworkers'}',
+                                    onTap: () => showDialog<void>(
+                                      context: context,
+                                      builder: (context) => AlertDialog(
+                                        title: const Text('Matching coworkers'),
+                                        content: SizedBox(
+                                          width: 420,
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              for (final coworker
+                                                  in displayedCoworkers)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                        bottom:
+                                                            StudyShiftSpacing
+                                                                .x2,
+                                                      ),
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(coworker),
+                                                      if (matchedSupervisorFor(
+                                                            coworker,
+                                                          )
+                                                          case final profile?)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                top:
+                                                                    StudyShiftSpacing
+                                                                        .x1,
+                                                              ),
+                                                          child: Row(
+                                                            mainAxisSize:
+                                                                MainAxisSize
+                                                                    .min,
+                                                            children: [
+                                                              const Icon(
+                                                                Icons
+                                                                    .star_rounded,
+                                                                size: 16,
+                                                              ),
+                                                              const SizedBox(
+                                                                width:
+                                                                    StudyShiftSpacing
+                                                                        .x1,
+                                                              ),
+                                                              Flexible(
+                                                                child: Text(
+                                                                  _supervisorRoleLabel(
+                                                                    profile,
+                                                                  ),
+                                                                  softWrap:
+                                                                      true,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.pop(context),
+                                            child: const Text('Close'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                if ((detailItem.location?.isNotEmpty ??
+                                        false) ||
+                                    workNotes != null)
+                                  _DetailInfoRow(
+                                    icon: Icons.place_outlined,
+                                    title:
+                                        detailItem.location?.isNotEmpty == true
+                                        ? 'Location / notes'
+                                        : 'Notes',
+                                    value: [
+                                      if (detailItem.location?.isNotEmpty ??
+                                          false)
+                                        detailItem.location!,
+                                      ?workNotes,
+                                    ].join(' · '),
+                                  ),
+                                if ((detailItem.employerName?.isNotEmpty ??
+                                        false) ||
+                                    (detailItem.departmentName?.isNotEmpty ??
+                                        false) ||
+                                    (detailItem.jobRole?.isNotEmpty ?? false))
+                                  _DetailInfoRow(
+                                    icon: Icons.business_outlined,
+                                    title: 'Employer / team',
+                                    value: [
+                                      if (detailItem.employerName?.isNotEmpty ??
+                                          false)
+                                        detailItem.employerName!,
+                                      if (detailItem
+                                              .departmentName
+                                              ?.isNotEmpty ??
+                                          false)
+                                        detailItem.departmentName!,
+                                      if (detailItem.jobRole?.isNotEmpty ??
+                                          false)
+                                        detailItem.jobRole!,
+                                    ].join(' · '),
+                                  ),
+                                if (detailItem
+                                        .reportingInstruction
+                                        ?.isNotEmpty ??
+                                    false)
+                                  _DetailInfoRow(
+                                    icon: Icons.info_outline_rounded,
+                                    title: 'Reporting instructions',
+                                    value: detailItem.reportingInstruction!,
+                                  ),
+                                if ((detailItem.contactName?.isNotEmpty ??
+                                        false) ||
+                                    (detailItem.contactPhone?.isNotEmpty ??
+                                        false))
+                                  _DetailInfoRow(
+                                    icon: Icons.support_agent_outlined,
+                                    title: 'Shift contact',
+                                    value: [
+                                      if (detailItem.contactName?.isNotEmpty ??
+                                          false)
+                                        detailItem.contactName!,
+                                      if (detailItem.contactPhone?.isNotEmpty ??
+                                          false)
+                                        detailItem.contactPhone!,
+                                    ].join(' · '),
+                                  ),
+                              ] else ...[
+                                if (detailItem.kind != ScheduleKind.work &&
+                                    detailItem.workCategory != null)
+                                  _DetailRow(
+                                    icon: Icons.badge_outlined,
+                                    text: workCategoryName(
+                                      detailItem.workCategory!,
+                                    ),
+                                  ),
+                                if (detailItem.employerName?.isNotEmpty ??
+                                    false)
+                                  _DetailRow(
+                                    icon: Icons.business_outlined,
+                                    text: detailItem.employerName!,
+                                  ),
+                                if (detailItem.kind != ScheduleKind.work &&
+                                    (detailItem.code?.isNotEmpty ?? false))
+                                  _DetailRow(
+                                    icon: Icons.sell_outlined,
+                                    text: 'Roster code: ${detailItem.code!}',
+                                  ),
+                                if (detailItem.location?.isNotEmpty ?? false)
+                                  _DetailRow(
+                                    icon: Icons.place_outlined,
+                                    text: detailItem.location!,
+                                  ),
+                                if (effectiveCodeMeaning?.isNotEmpty ?? false)
+                                  _DetailRow(
+                                    icon: Icons.assignment_outlined,
+                                    text:
+                                        'Work details: ${generalizeWorkDetails(effectiveCodeMeaning!)}',
+                                  ),
+                                if (detailItem
+                                        .reportingInstruction
+                                        ?.isNotEmpty ??
+                                    false)
+                                  _DetailRow(
+                                    icon: Icons.info_outline_rounded,
+                                    text:
+                                        'Reporting instructions: ${detailItem.reportingInstruction!}',
+                                  ),
+                                if (detailItem.departmentName?.isNotEmpty ??
+                                    false)
+                                  _DetailRow(
+                                    icon: Icons.apartment_outlined,
+                                    text:
+                                        'Department or team: ${detailItem.departmentName}',
+                                  ),
+                                if (detailItem.jobRole?.isNotEmpty ?? false)
+                                  _DetailRow(
+                                    icon: Icons.work_outline_rounded,
+                                    text: 'Job role: ${detailItem.jobRole}',
+                                  ),
+                                if (detailItem.supervisorName?.isNotEmpty ??
+                                    false)
+                                  _DetailRow(
+                                    icon: Icons.badge_outlined,
+                                    text:
+                                        'Supervisor: ${detailItem.supervisorName}',
+                                  ),
+                                if (detailItem.supervisorPhone?.isNotEmpty ??
+                                    false)
+                                  _DetailRow(
+                                    icon: Icons.phone_outlined,
+                                    text:
+                                        'Supervisor phone: ${detailItem.supervisorPhone}',
+                                  ),
+                                if (detailItem.contactName?.isNotEmpty ?? false)
+                                  _DetailRow(
+                                    icon: Icons.support_agent_outlined,
+                                    text:
+                                        'Shift contact: ${detailItem.contactName}',
+                                  ),
+                                if (detailItem.contactPhone?.isNotEmpty ??
+                                    false)
+                                  _DetailRow(
+                                    icon: Icons.phone_outlined,
+                                    text:
+                                        'Contact phone: ${detailItem.contactPhone}',
+                                  ),
+                                if (displayedCoworkers.isNotEmpty)
+                                  _DetailRow(
+                                    icon: Icons.groups_outlined,
+                                    text:
+                                        'Working with: ${displayedCoworkers.join(', ')}',
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if ((detailItem.notes?.isNotEmpty ?? false) &&
+                        !isTrackedShift) ...[
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Notes',
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(detailItem.notes!),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if (recurrence != null) ...[
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Repeat schedule',
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              _DetailRow(
+                                icon: Icons.repeat_rounded,
+                                text:
+                                    'Repeats ${weekdays!.map((day) => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day - 1]).join(', ')}${recurrence.until == null ? '' : ' until ${localizations.formatMediumDate(DateTime(recurrence.until!.year, recurrence.until!.month, recurrence.until!.day))}'}',
+                              ),
+                              if (recurrence.exceptionDates.isNotEmpty)
+                                _DetailRow(
+                                  icon: Icons.event_busy_outlined,
+                                  text:
+                                      '${recurrence.exceptionDates.length} cancelled ${recurrence.exceptionDates.length == 1 ? 'date' : 'dates'}',
+                                ),
+                              if (recurrence.exceptionDates.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 32,
+                                    top: 4,
+                                  ),
+                                  child: Text(
+                                    (recurrence.exceptionDates.toList()..sort())
+                                        .map(
+                                          (date) =>
+                                              localizations.formatShortDate(
+                                                DateTime(
+                                                  date.year,
+                                                  date.month,
+                                                  date.day,
+                                                ),
+                                              ),
+                                        )
+                                        .join(' · '),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ),
+                              for (final cancelledDate
+                                  in (recurrence.exceptionDates.toList()
+                                    ..sort()))
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    onPressed: () => _setOccurrenceCancelled(
+                                      context,
+                                      ref,
+                                      detailItem,
+                                      cancelledDate,
+                                      false,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.event_available_outlined,
+                                    ),
+                                    label: Text(
+                                      'Restore ${localizations.formatShortDate(DateTime(cancelledDate.year, cancelledDate.month, cancelledDate.day))}',
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (detailItem.importProvenance case final provenance?) ...[
+                      const SizedBox(height: 12),
+                      Card(
+                        child: ExpansionTile(
+                          leading: const Icon(Icons.file_open_outlined),
+                          title: const Text('Import source'),
+                          childrenPadding: const EdgeInsets.fromLTRB(
+                            16,
+                            0,
+                            16,
+                            12,
+                          ),
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(provenance.sourceName),
+                            ),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                onPressed: () => showDialog<void>(
+                                  context: context,
+                                  builder: (context) => AlertDialog(
+                                    title: const Text(
+                                      'Original calendar entry',
+                                    ),
+                                    content: SizedBox(
+                                      width: 520,
+                                      child: SingleChildScrollView(
+                                        child: SelectableText(
+                                          provenance.sourceText,
+                                        ),
+                                      ),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(context),
+                                        child: const Text('Close'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                icon: const Icon(Icons.visibility_outlined),
+                                label: const Text('View original source'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-              const SizedBox(height: 12),
-              if (recurrence != null && occurrenceDate != null) ...[
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () =>
-                        _toggleOccurrence(context, ref, detailItem),
-                    icon: Icon(
-                      occurrenceSkipped
-                          ? Icons.event_available_outlined
-                          : Icons.event_busy_outlined,
-                    ),
-                    label: Text(
-                      occurrenceSkipped
-                          ? 'Restore this occurrence'
-                          : 'Skip this occurrence',
-                    ),
+              ),
+            ),
+            if (showShiftActionBar)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    StudyShiftSpacing.pageMargin,
+                    0,
+                    StudyShiftSpacing.pageMargin,
+                    StudyShiftSpacing.x2,
                   ),
+                  child: actionsCard,
                 ),
-                const SizedBox(height: 12),
-              ],
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -991,106 +2625,971 @@ String _timeIssueMessage(ScheduleTimeIssue issue) {
 }
 
 class _DetailRow extends StatelessWidget {
-  const _DetailRow({required this.icon, required this.text});
+  const _DetailRow({
+    required this.icon,
+    required this.text,
+    this.trailing,
+    this.secondaryText,
+  });
   final IconData icon;
   final String text;
+  final Widget? trailing;
+  final String? secondaryText;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 7),
+    padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x1),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Icon(icon, size: 20, color: Theme.of(context).colorScheme.primary),
-        const SizedBox(width: 12),
+        const SizedBox(width: StudyShiftSpacing.x3),
         Expanded(
-          child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(text, style: Theme.of(context).textTheme.bodyMedium),
+              if (secondaryText != null) ...[
+                const SizedBox(height: StudyShiftSpacing.x1),
+                Text(
+                  secondaryText!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
+        if (trailing != null) ...[
+          const SizedBox(width: StudyShiftSpacing.x2),
+          trailing!,
+        ],
       ],
     ),
   );
 }
 
-class _OvertimeHoursDialog extends StatefulWidget {
-  const _OvertimeHoursDialog({required this.initialMinutes});
+class _DetailInfoRow extends StatelessWidget {
+  const _DetailInfoRow({
+    required this.icon,
+    required this.title,
+    required this.value,
+    this.onTap,
+  });
 
-  final int initialMinutes;
+  final IconData icon;
+  final String title;
+  final String value;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final largeText = MediaQuery.textScalerOf(context).scale(14) > 17;
+      final stacked = constraints.maxWidth < 360 || largeText;
+      final valueStyle = Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+      return InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(StudyShiftSpacing.x2),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x2),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: StudyShiftSpacing.x3),
+              Expanded(
+                child: stacked
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                          const SizedBox(height: StudyShiftSpacing.x1),
+                          Text(value, style: valueStyle),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                          ),
+                          const SizedBox(width: StudyShiftSpacing.x2),
+                          Flexible(
+                            child: Text(
+                              value,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.end,
+                              style: valueStyle,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              if (onTap != null) ...[
+                const SizedBox(width: StudyShiftSpacing.x1),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _HoursMetric extends StatelessWidget {
+  const _HoursMetric({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: StudyShiftSpacing.x1),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DetailActionButton extends StatelessWidget {
+  const _DetailActionButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final Widget icon;
+  final String label;
+  final VoidCallback onPressed;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: label,
+      child: OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size.fromHeight(48),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.max,
+          children: [
+            IconTheme(
+              key: label == 'Edit' || label == 'Edit series'
+                  ? const ValueKey('schedule-details-edit-icon-theme')
+                  : null,
+              data: IconThemeData(size: 20, color: theme.colorScheme.primary),
+              child: icon,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.start,
+                style: theme.textTheme.labelMedium,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ShiftContextualActionBar extends StatelessWidget {
+  const _ShiftContextualActionBar({
+    required this.item,
+    required this.workSession,
+    required this.anotherShiftIsActive,
+    required this.sessionStateKnown,
+    required this.sessionStateFailed,
+    required this.onRetrySessionState,
+    required this.occurrenceCompleted,
+    required this.canFinishShift,
+    required this.finishActionLabel,
+    required this.correctedFinish,
+    required this.onStart,
+    required this.onPauseOrResume,
+    required this.onFinish,
+    required this.onCorrectFinish,
+    required this.onCorrectStart,
+    required this.onEdit,
+  });
+
+  final ScheduleItem item;
+  final WorkSession? workSession;
+  final bool anotherShiftIsActive;
+  final bool sessionStateKnown;
+  final bool sessionStateFailed;
+  final VoidCallback onRetrySessionState;
+  final bool occurrenceCompleted;
+  final bool canFinishShift;
+  final String finishActionLabel;
+  final DateTime? correctedFinish;
+  final VoidCallback onStart;
+  final VoidCallback? onPauseOrResume;
+  final VoidCallback onFinish;
+  final ValueChanged<DateTime> onCorrectFinish;
+  final VoidCallback? onCorrectStart;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = workSession;
+    final isActive = session?.isActive == true;
+    final isPaused = session?.isPaused == true;
+    final isCompleted = occurrenceCompleted || session?.isCompleted == true;
+    final canCorrectFinish =
+        correctedFinish != null &&
+        (item.workCategory == WorkCategory.shift ||
+            item.workCategory == WorkCategory.callOut);
+
+    Widget primary;
+    Widget? secondary;
+    if (!sessionStateKnown && sessionStateFailed) {
+      primary = OutlinedButton.icon(
+        onPressed: onRetrySessionState,
+        icon: const Icon(Icons.refresh_rounded),
+        label: const Text('Retry shift status'),
+      );
+    } else if (!sessionStateKnown) {
+      primary = FilledButton.icon(
+        onPressed: null,
+        icon: SizedBox.square(
+          dimension: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        label: Text('Checking shift status'),
+      );
+    } else if (isPaused || isActive) {
+      primary = FilledButton.icon(
+        key: ValueKey(isPaused ? 'work-session-resume' : 'work-session-pause'),
+        onPressed: onPauseOrResume,
+        icon: Icon(isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+        label: Text(isPaused ? 'Resume shift' : 'Pause shift'),
+      );
+      if (canFinishShift) {
+        secondary = OutlinedButton.icon(
+          key: const ValueKey('schedule-details-fixed-finish'),
+          onPressed: onFinish,
+          icon: const Icon(Icons.check_rounded),
+          label: Text(finishActionLabel),
+        );
+      }
+    } else if (isCompleted && canCorrectFinish) {
+      primary = FilledButton.icon(
+        key: const ValueKey('schedule-details-edit'),
+        onPressed: () => _openEditOptions(context),
+        icon: const Icon(Icons.edit_outlined),
+        label: const Text('Edit'),
+      );
+    } else if (isCompleted) {
+      primary = FilledButton.icon(
+        key: const ValueKey('schedule-details-edit'),
+        onPressed: onEdit,
+        icon: const Icon(Icons.edit_calendar_outlined),
+        label: const Text('Edit shift'),
+      );
+    } else if (anotherShiftIsActive) {
+      primary = Tooltip(
+        message: 'Finish or pause your active shift before starting another.',
+        child: FilledButton.icon(
+          key: const ValueKey('schedule-details-other-shift-active'),
+          onPressed: null,
+          icon: const Icon(Icons.work_history_outlined),
+          label: const Text('Shift in progress'),
+        ),
+      );
+      secondary = OutlinedButton.icon(
+        key: const ValueKey('schedule-details-edit'),
+        onPressed: onEdit,
+        icon: const Icon(Icons.edit_outlined),
+        label: const Text('Edit'),
+      );
+    } else {
+      primary = FilledButton.icon(
+        key: const ValueKey('work-session-start'),
+        onPressed: onStart,
+        icon: const Icon(Icons.play_circle_outline_rounded),
+        label: const Text('Start shift'),
+      );
+      secondary = OutlinedButton.icon(
+        key: const ValueKey('schedule-details-edit'),
+        onPressed: onEdit,
+        icon: const Icon(Icons.edit_outlined),
+        label: const Text('Edit'),
+      );
+    }
+
+    return Row(
+      children: [
+        if (secondary != null) ...[
+          Expanded(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: secondary,
+            ),
+          ),
+          const SizedBox(width: StudyShiftSpacing.x1),
+        ],
+        Expanded(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: primary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openEditOptions(BuildContext context) =>
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        useSafeArea: true,
+        builder: (sheetContext) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.edit_calendar_outlined),
+                title: const Text('Edit shift'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  onEdit();
+                },
+              ),
+              if (correctedFinish != null && onCorrectStart != null)
+                ListTile(
+                  leading: const Icon(Icons.access_time_outlined),
+                  title: const Text('Edit start time'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    onCorrectStart!();
+                  },
+                ),
+              if (correctedFinish != null)
+                ListTile(
+                  leading: const Icon(Icons.schedule_outlined),
+                  title: const Text('Edit finish time'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    onCorrectFinish(correctedFinish!);
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _DetailMoreActionButton extends StatelessWidget {
+  const _DetailMoreActionButton({
+    required this.occurrenceCompleted,
+    required this.extraActions,
+    required this.editFromOverflow,
+    required this.finishBeforeTracking,
+    required this.finishActionLabel,
+    required this.undoDescription,
+    required this.deleteLabel,
+    required this.onUndo,
+    required this.onDelete,
+  });
+
+  final bool occurrenceCompleted;
+  final List<Widget> extraActions;
+  final VoidCallback? editFromOverflow;
+  final VoidCallback? finishBeforeTracking;
+  final String finishActionLabel;
+  final String undoDescription;
+  final String deleteLabel;
+  final VoidCallback onUndo;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    Future<void> openActions() => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * .8,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: Text(
+                    'More actions',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                ),
+                ...extraActions,
+                if (finishBeforeTracking != null)
+                  ListTile(
+                    key: const ValueKey('finish-without-tracking'),
+                    leading: const Icon(Icons.check_rounded),
+                    title: Text(finishActionLabel),
+                    subtitle: const Text(
+                      'Mark this scheduled shift finished without a tracked start.',
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      finishBeforeTracking?.call();
+                    },
+                  ),
+                if (editFromOverflow != null)
+                  ListTile(
+                    leading: const Icon(Icons.edit_outlined),
+                    title: const Text('Edit shift'),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      editFromOverflow?.call();
+                    },
+                  ),
+                if (occurrenceCompleted)
+                  ListTile(
+                    leading: const Icon(Icons.undo_rounded),
+                    title: const Text('Undo completion'),
+                    subtitle: Text(undoDescription),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      onUndo();
+                    },
+                  ),
+                ListTile(
+                  leading: Icon(
+                    Icons.delete_outline_rounded,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: Text(
+                    deleteLabel,
+                    style: TextStyle(
+                      color: Theme.of(sheetContext).colorScheme.error,
+                    ),
+                  ),
+                  subtitle: const Text('Remove this item from your schedule'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    onDelete();
+                  },
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return OutlinedButton.icon(
+      key: const ValueKey('schedule-details-more-actions'),
+      onPressed: openActions,
+      icon: const Icon(Icons.more_horiz_rounded, size: 20),
+      label: const Text(
+        'More actions',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.fromHeight(48),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      ),
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({required this.label, required this.icon});
+
+  final String label;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16),
+          const SizedBox(width: 5),
+          Text(label, style: Theme.of(context).textTheme.labelMedium),
+        ],
+      ),
+    ),
+  );
+}
+
+class _OvertimeSubmissionDraft {
+  const _OvertimeSubmissionDraft({
+    required this.minutes,
+    required this.actualWorkingTimes,
+    required this.flightAssignment,
+    required this.supervisorName,
+    required this.submissionStatus,
+    required this.notes,
+  });
+
+  final int minutes;
+  final String? actualWorkingTimes;
+  final String? flightAssignment;
+  final String? supervisorName;
+  final WorkOvertimeSubmissionStatus submissionStatus;
+  final String? notes;
+}
+
+class _OvertimeDetailLine extends StatelessWidget {
+  const _OvertimeDetailLine({required this.label, required this.value});
+
+  final String label;
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = value?.trim();
+    if (text == null || text.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: Theme.of(context).textTheme.labelMedium),
+          const SizedBox(height: 2),
+          Text(text, style: Theme.of(context).textTheme.bodyMedium),
+        ],
+      ),
+    );
+  }
+}
+
+class _OvertimeSummaryRow extends StatelessWidget {
+  const _OvertimeSummaryRow({
+    required this.label,
+    required this.value,
+    this.emphasized = false,
+  });
+
+  final String label;
+  final String value;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final style = emphasized
+        ? textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)
+        : textTheme.bodySmall;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: style)),
+          const SizedBox(width: 12),
+          Text(
+            value,
+            textAlign: TextAlign.end,
+            style: emphasized
+                ? textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)
+                : textTheme.bodyMedium,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OvertimeHoursDialog extends StatefulWidget {
+  const _OvertimeHoursDialog({
+    required this.shift,
+    required this.date,
+    required this.current,
+    required this.standardDayMinutes,
+    required this.overtimeMultiplier,
+    required this.dailyScheduledMinutes,
+    required this.otherDailyOvertimeMinutes,
+  });
+
+  final ScheduleItem shift;
+  final CivilDate date;
+  final WorkOvertimeAdjustment? current;
+  final int? standardDayMinutes;
+  final double overtimeMultiplier;
+  final int dailyScheduledMinutes;
+  final int otherDailyOvertimeMinutes;
 
   @override
   State<_OvertimeHoursDialog> createState() => _OvertimeHoursDialogState();
 }
 
 class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
-  late final _controller = TextEditingController(
-    text: widget.initialMinutes == 0
+  late final _hoursController = TextEditingController(
+    text: widget.current == null || widget.current!.minutes == 0
         ? ''
-        : (widget.initialMinutes / 60).toStringAsFixed(
-            widget.initialMinutes % 60 == 0 ? 0 : 2,
-          ),
+        : '${widget.current!.minutes ~/ 60}',
+  );
+  late final _minutesController = TextEditingController(
+    text: widget.current == null || widget.current!.minutes == 0
+        ? ''
+        : '${widget.current!.minutes % 60}',
+  );
+  late final _supervisorController = TextEditingController(
+    text: widget.current?.supervisorName ?? widget.shift.supervisorName ?? '',
   );
   String? _error;
 
   @override
   void dispose() {
-    _controller.dispose();
+    _hoursController.dispose();
+    _minutesController.dispose();
+    _supervisorController.dispose();
     super.dispose();
   }
 
-  void _save() {
-    final parsed = double.tryParse(_controller.text.trim());
-    if (parsed == null || parsed <= 0 || parsed > 24) {
-      setState(() => _error = 'Enter a total from 0.01 to 24 hours.');
-      return;
-    }
-    final minutes = (parsed * 60).round();
-    if (minutes < 1 || minutes > 24 * 60) {
-      setState(() => _error = 'Enter a total from 0.01 to 24 hours.');
-      return;
-    }
-    Navigator.pop(context, minutes);
+  int? get _actualExtraMinutes {
+    return parseAdditionalDurationMinutes(
+      hoursText: _hoursController.text,
+      minutesText: _minutesController.text,
+    );
   }
 
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Log overtime hours'),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('Total extra hours for this shift'),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _controller,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            suffixText: 'hours',
-            hintText: 'e.g. 1.5',
-            errorText: _error,
-          ),
-          onSubmitted: (_) => _save(),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'Count all extra time for the shift, including time worked during a split gap. This does not change the shift times.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-      ],
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+  void _save() {
+    final minutes = _actualExtraMinutes;
+    if (minutes == null) {
+      setState(() => _error = 'Enter a duration from 1 minute to 24 hours.');
+      return;
+    }
+    Navigator.pop(
+      context,
+      _OvertimeSubmissionDraft(
+        minutes: minutes,
+        // Keep legacy values on edits without exposing employer-specific
+        // fields in the current overtime flow.
+        actualWorkingTimes: widget.current?.actualWorkingTimes,
+        flightAssignment: widget.current?.flightAssignment,
+        supervisorName: _supervisorController.text,
+        submissionStatus:
+            widget.current?.submissionStatus ??
+            WorkOvertimeSubmissionStatus.draft,
+        // Notes remain part of the saved record for backward compatibility,
+        // but this quick overtime entry flow no longer asks for one. Keep an
+        // existing note intact when the user edits only the worked duration.
+        notes: widget.current?.notes,
       ),
-      if (widget.initialMinutes > 0)
-        TextButton(
-          onPressed: () => Navigator.pop(context, 0),
-          child: const Text('Clear'),
-        ),
-      FilledButton(onPressed: _save, child: const Text('Save hours')),
-    ],
+    );
+  }
+
+  void _clear() => Navigator.pop(
+    context,
+    const _OvertimeSubmissionDraft(
+      minutes: 0,
+      actualWorkingTimes: null,
+      flightAssignment: null,
+      supervisorName: null,
+      submissionStatus: WorkOvertimeSubmissionStatus.draft,
+      notes: null,
+    ),
   );
+
+  String _timeLabel(BuildContext context, int minute) =>
+      MaterialLocalizations.of(context).formatTimeOfDay(
+        TimeOfDay(hour: (minute % 1440) ~/ 60, minute: minute % 60),
+      );
+
+  String _scheduledTimes(BuildContext context) => widget.shift.intervals
+      .map((interval) {
+        final overnight = interval.endDayOffset > interval.startDayOffset;
+        final end = _timeLabel(context, interval.endMinute);
+        return '${_timeLabel(context, interval.startMinute)} – $end${overnight ? ' (+1 day)' : ''}';
+      })
+      .join('  ·  ');
+
+  @override
+  Widget build(BuildContext context) {
+    final mediaQuery = MediaQuery.of(context);
+    final isCallOut = widget.shift.workCategory == WorkCategory.callOut;
+    final maxContentHeight =
+        (mediaQuery.size.height - mediaQuery.viewInsets.bottom - 190)
+            .clamp(180.0, mediaQuery.size.height * .58)
+            .toDouble();
+    final parsedMinutes = _actualExtraMinutes;
+    final scheduledMinutes = widget.dailyScheduledMinutes;
+    final combinedDailyOvertimeMinutes =
+        widget.otherDailyOvertimeMinutes + (parsedMinutes ?? 0);
+    final preview = parsedMinutes == null
+        ? null
+        : WorkHoursSummary.fromMinutes(
+            scheduledMinutes: scheduledMinutes,
+            overtimeMinutes: combinedDailyOvertimeMinutes,
+            standardDayMinutes: widget.standardDayMinutes,
+          );
+    final dateLabel = MaterialLocalizations.of(context).formatMediumDate(
+      DateTime(widget.date.year, widget.date.month, widget.date.day),
+    );
+
+    return AlertDialog(
+      title: Text(isCallOut ? 'Log extra call-out time' : 'Log overtime hours'),
+      content: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 400, maxHeight: maxContentHeight),
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isCallOut
+                    ? 'Call-out this extra time is for'
+                    : 'Shift this overtime is for',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  title: Text(widget.shift.title),
+                  subtitle: Text(
+                    [
+                      if (widget.shift.code?.isNotEmpty == true)
+                        widget.shift.code!,
+                      dateLabel,
+                      _scheduledTimes(context),
+                      '${_hoursText(WorkHoursSummary.sumIntervalMinutes(widget.shift.intervals))} rostered',
+                    ].join(' · '),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Extra time worked',
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Enter the extra time you worked. Add the details below only if they help with your record.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _hoursController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Hours',
+                        hintText: '0',
+                        errorText: _error,
+                      ),
+                      onChanged: (_) => setState(() => _error = null),
+                      onSubmitted: (_) => _save(),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: _minutesController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Minutes',
+                        hintText: '0–59',
+                      ),
+                      onChanged: (_) => setState(() => _error = null),
+                      onSubmitted: (_) => _save(),
+                    ),
+                  ),
+                ],
+              ),
+              if (preview == null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Hours breakdown',
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Enter any extra time that is not already in your tracked work time.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Hours breakdown',
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 8),
+                      _OvertimeSummaryRow(
+                        label: isCallOut
+                            ? 'Scheduled call-out hours'
+                            : 'Rostered hours today',
+                        value: _hoursText(scheduledMinutes),
+                      ),
+                      _OvertimeSummaryRow(
+                        label: isCallOut
+                            ? 'Extra time logged'
+                            : 'Actual extra time today',
+                        value: _hoursText(combinedDailyOvertimeMinutes),
+                      ),
+                      if (!isCallOut) ...[
+                        _OvertimeSummaryRow(
+                          label: 'Extra hours credited today',
+                          value: _hoursText(preview.creditedAdditionalMinutes),
+                        ),
+                        if (widget.standardDayMinutes != null) ...[
+                          _OvertimeSummaryRow(
+                            label: 'Standard-rate top-up',
+                            value: _hoursText(preview.standardRateTopUpMinutes),
+                          ),
+                          _OvertimeSummaryRow(
+                            label:
+                                '${overtimeRateName(widget.overtimeMultiplier)} overtime',
+                            value: _hoursText(preview.premiumEligibleMinutes),
+                          ),
+                          const Divider(height: 16),
+                          _OvertimeSummaryRow(
+                            label: 'Total hours credited',
+                            value: _hoursText(preview.totalCreditedMinutes),
+                            emphasized: true,
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                initiallyExpanded: false,
+                title: const Text('Optional details'),
+                subtitle: const Text('Supervisor, if needed'),
+                children: [
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _supervisorController,
+                    decoration: const InputDecoration(labelText: 'Supervisor'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        if (widget.current != null)
+          TextButton(onPressed: _clear, child: const Text('Clear')),
+        FilledButton(onPressed: _save, child: const Text('Save overtime')),
+      ],
+    );
+  }
 }
 
-String _hoursText(int minutes) =>
-    '${(minutes / 60).toStringAsFixed(minutes % 60 == 0 ? 0 : 1)}h';
+String _hoursText(int minutes) {
+  final hours = minutes ~/ 60;
+  final remainingMinutes = minutes % 60;
+  if (remainingMinutes == 0) return '${hours}h';
+  if (hours == 0) return '${remainingMinutes}m';
+  return '${hours}h ${remainingMinutes}m';
+}

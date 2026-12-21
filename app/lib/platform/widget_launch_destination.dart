@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -10,9 +12,9 @@ class WidgetLaunchDestinationBridge {
   Future<String?> getInitialDestination() async {
     if (defaultTargetPlatform != TargetPlatform.android) return null;
     try {
-      final destination = await _channel.invokeMethod<String>(
-        'initialDestination',
-      );
+      final destination = await _channel
+          .invokeMethod<String>('initialDestination')
+          .timeout(const Duration(seconds: 1));
       return switch (destination) {
         'today' || 'week' || 'work' || 'study' => destination,
         _ => null,
@@ -20,6 +22,10 @@ class WidgetLaunchDestinationBridge {
     } on MissingPluginException {
       return null;
     } on PlatformException {
+      return null;
+    } on TimeoutException {
+      // A widget deep-link hint must never keep the main app behind its
+      // startup gate. Open Today when Android does not answer promptly.
       return null;
     }
   }

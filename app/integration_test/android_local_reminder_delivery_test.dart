@@ -51,7 +51,7 @@ void main() {
     final item = ScheduleItem(
       id: 'synthetic-reminder-delivery',
       kind: ScheduleKind.work,
-      title: 'Synthetic reminder check',
+      title: 'DA',
       startDate: CivilDate.fromDateTime(now),
       timeZoneId: 'America/Barbados',
       intervals: [
@@ -63,6 +63,8 @@ void main() {
         ),
       ],
       reminderMinutesBefore: 0,
+      code: 'DA',
+      employerName: 'DEMO',
     );
     final payloadPrefix = 'shift-study-reminder:';
 
@@ -90,10 +92,11 @@ void main() {
       deliveredNotifications.any(
         (notification) =>
             notification.tag == plannedPayload &&
-            notification.title == 'Synthetic reminder check',
+            notification.title == 'DEMO DA' &&
+            (notification.body?.startsWith('Starts now · ') ?? false),
       ),
       isTrue,
-      reason: 'The delivered notification must identify the scheduled event.',
+      reason: 'The delivered notification must show the workplace, code and local start time.',
     );
 
     await service.reconcile(const [], now: DateTime.now());

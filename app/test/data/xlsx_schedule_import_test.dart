@@ -3,7 +3,11 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/data/csv_schedule_import.dart';
+import 'package:shift_study/data/roster_legend_import.dart';
 import 'package:shift_study/data/xlsx_schedule_import.dart';
+import 'package:shift_study/domain/supervisor_profile.dart';
+import 'package:shift_study/domain/supervisor_roster_parser.dart';
 
 void main() {
   const parser = XlsxScheduleImportParser();
@@ -26,6 +30,128 @@ void main() {
       'Synthetic owner',
       'Synthetic coworker',
     ]);
+  });
+
+  test('finds a timetable sheet alongside a roster worksheet', () async {
+    final detection = parser.detectRosterGrid(
+      Uint8List.fromList(
+        _workbookWithSheets({
+          'Roster': [
+            ['Employee', 'Nov 23 2026', 'Nov 24 2026', 'Nov 25 2026'],
+            ['Synthetic owner', 'AA', '', ''],
+          ],
+          'Classes': [
+            ['date', 'title', 'category', 'start', 'end', 'time_zone'],
+            [
+              '2026-11-24',
+              'Synthetic class',
+              'class',
+              '09:00',
+              '10:00',
+              'America/Barbados',
+            ],
+          ],
+        }),
+      ),
+    );
+    final preview = await const CsvScheduleImportParser()
+        .parseSupplementalTimetableTables(
+          detection.sourceMatrix,
+          sourceName: 'synthetic-mixed.xlsx',
+        );
+
+    expect(detection.candidates, hasLength(1));
+    expect(preview.proposals, hasLength(1));
+    expect(preview.proposals.single.item.title, 'Synthetic class');
+  });
+
+  test('aggregates roster metadata from other visible worksheets', () {
+    final detection = parser.detectRosterGrid(
+      Uint8List.fromList(
+        _workbookWithSheets({
+          'Roster': [
+            ['Employee', 'Nov 23 2026', 'Nov 24 2026', 'Nov 25 2026'],
+            ['Synthetic owner', 'A1', 'OFF', 'VC'],
+            ['Synthetic coworker', 'A1', 'VC', 'A1'],
+          ],
+          'Roster continuation': [
+            ['Employee', 'Nov 26 2026', 'Nov 27 2026', 'Nov 28 2026'],
+            ['Synthetic owner', 'PM', 'OFF', 'VC'],
+            ['Synthetic coworker', 'PM', 'VC', 'A1'],
+          ],
+          'Shift Codes': [
+            ['SHIFT LEGEND'],
+            [
+              'A1',
+              '6:00 AM-9:00 AM / 12:00 PM-4:00 PM',
+              'Split shift',
+              'B6361',
+            ],
+          ],
+          'Supervisors': [
+            ['Unclassified roster staff'],
+            ['Permanent Supervisors'],
+            ['Synthetic Permanent Supervisor'],
+            ['Acting Supervisors'],
+            ['Synthetic Acting Supervisor'],
+          ],
+        }),
+      ),
+    );
+
+    expect(detection.candidates, hasLength(2));
+    expect(detection.candidates.map((candidate) => candidate.page), [0, 1]);
+    expect(
+      detection.sourceMatrix.expand((row) => row),
+      contains('SHIFT LEGEND'),
+    );
+    expect(detection.sourceText, contains('Synthetic Acting Supervisor'));
+    expect(
+      const RosterLegendImportParser()
+          .detect(detection.sourceTokens)
+          .definitions
+          .map((definition) => definition.code),
+      contains('A1'),
+    );
+    expect(
+      const SupervisorRosterParser()
+          .parse(detection.sourceText)
+          .map((entry) => (entry.name, entry.type)),
+      [
+        ('Synthetic Permanent Supervisor', SupervisorType.permanent),
+        ('Synthetic Acting Supervisor', SupervisorType.acting),
+      ],
+    );
+  });
+
+  test('uses labeled supervisor worksheet names as section headings', () {
+    final detection = parser.detectRosterGrid(
+      Uint8List.fromList(
+        _workbookWithSheets({
+          'Roster': [
+            ['Employee', 'Nov 23 2026', 'Nov 24 2026', 'Nov 25 2026'],
+            ['Synthetic owner', 'A1', 'OFF', 'VC'],
+            ['Synthetic coworker', 'A1', 'VC', 'A1'],
+          ],
+          'Permanent Supervisors': [
+            ['Synthetic Permanent Supervisor'],
+          ],
+          'Acting Supervisors': [
+            ['Synthetic Acting Supervisor'],
+          ],
+        }),
+      ),
+    );
+
+    expect(
+      const SupervisorRosterParser()
+          .parse(detection.sourceText)
+          .map((entry) => (entry.name, entry.type)),
+      [
+        ('Synthetic Permanent Supervisor', SupervisorType.permanent),
+        ('Synthetic Acting Supervisor', SupervisorType.acting),
+      ],
+    );
   });
 
   test('parses documented inline-string schedule rows for review', () async {
@@ -225,6 +351,207 @@ void main() {
   });
 
   test(
+    'employee identity filters XLSX staff rows and keeps mixed study rows',
+    () async {
+      final bytes = Uint8List.fromList(
+        _workbook(
+          matrixRows: [
+            [
+              'date',
+              'title',
+              'category',
+              'start',
+              'end',
+              'time_zone',
+              'employee',
+            ],
+            [
+              '2026-11-24',
+              'Synthetic shift',
+              'shift',
+              '09:00',
+              '17:00',
+              'America/Barbados',
+              'Synthetic Owner',
+            ],
+            [
+              '2026-11-25',
+              'Synthetic exam',
+              'examination',
+              '13:00',
+              '15:00',
+              'America/Barbados',
+              'Synthetic Owner',
+            ],
+            [
+              '2026-11-24',
+              'Other staff shift',
+              'shift',
+              '10:00',
+              '18:00',
+              'America/Barbados',
+              'Synthetic Coworker',
+            ],
+          ],
+        ),
+      );
+      expect(parser.inspectEmployeeNames(bytes, employeeColumn: 'employee'), [
+        'Synthetic Coworker',
+        'Synthetic Owner',
+      ]);
+      await expectLater(
+        parser.parse(bytes, sourceName: 'synthetic-mixed.xlsx'),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('Choose an employee'),
+          ),
+        ),
+      );
+      final preview = await parser.parse(
+        bytes,
+        sourceName: 'synthetic-mixed.xlsx',
+        selectedEmployeeName: 'Synthetic Owner',
+      );
+      expect(preview.proposals.map((row) => row.item.title), [
+        'Synthetic shift',
+        'Synthetic exam',
+      ]);
+    },
+  );
+
+  test('employee ID keeps duplicate-name XLSX staff rows separate', () async {
+    final bytes = Uint8List.fromList(
+      _workbook(
+        matrixRows: [
+          [
+            'date',
+            'title',
+            'category',
+            'start',
+            'end',
+            'time_zone',
+            'employee',
+            'employee_identity',
+            'code',
+          ],
+          [
+            '2026-11-24',
+            'Owner shift',
+            'shift',
+            '09:00',
+            '17:00',
+            'America/Barbados',
+            'Alex Lee',
+            'STAFF-1',
+            'A1',
+          ],
+          [
+            '2026-11-24',
+            'Same-name coworker',
+            'shift',
+            '09:00',
+            '17:00',
+            'America/Barbados',
+            'Alex Lee',
+            'STAFF-2',
+            'A1',
+          ],
+        ],
+      ),
+    );
+    final choices = parser.inspectEmployees(
+      bytes,
+      employeeColumn: 'employee',
+      identityColumn: 'employee_identity',
+    );
+
+    expect(choices, hasLength(2));
+    expect(choices.map((choice) => choice.identityValue), [
+      'STAFF-1',
+      'STAFF-2',
+    ]);
+    expect(choices.map((choice) => choice.sourceRows), [
+      ['Roster · row 2'],
+      ['Roster · row 3'],
+    ]);
+
+    final preview = await parser.parse(
+      bytes,
+      sourceName: 'synthetic-duplicate-names.xlsx',
+      selectedEmployeeName: 'Alex Lee',
+      selectedEmployeeIdentity: 'STAFF-1',
+    );
+    expect(preview.proposals.map((row) => row.item.title), ['Owner shift']);
+    expect(preview.coworkerLinks, hasLength(1));
+    expect(preview.coworkerLinks.single.coworkerNames, ['Alex Lee']);
+  });
+
+  test(
+    'employee-row XLSX derives same-code coworkers without their events',
+    () async {
+      final bytes = Uint8List.fromList(
+        _workbook(
+          matrixRows: [
+            [
+              'date',
+              'title',
+              'category',
+              'start',
+              'end',
+              'time_zone',
+              'code',
+              'employee',
+            ],
+            [
+              '2026-11-24',
+              'Owner A1',
+              'shift',
+              '09:00',
+              '17:00',
+              'America/Barbados',
+              'A1',
+              'Synthetic Owner',
+            ],
+            [
+              '2026-11-24',
+              'Coworker A1',
+              'shift',
+              '09:00',
+              '17:00',
+              'America/Barbados',
+              'A1',
+              'Synthetic Coworker',
+            ],
+            [
+              '2026-11-24',
+              'Other code PM',
+              'shift',
+              '12:00',
+              '20:00',
+              'America/Barbados',
+              'PM',
+              'Synthetic Other Code',
+            ],
+          ],
+        ),
+      );
+      final preview = await parser.parse(
+        bytes,
+        sourceName: 'synthetic-staff-rows.xlsx',
+        selectedEmployeeName: 'Synthetic Owner',
+      );
+
+      expect(preview.proposals.map((row) => row.item.title), ['Owner A1']);
+      expect(preview.coworkerLinks, hasLength(1));
+      expect(preview.coworkerLinks.single.coworkerNames, [
+        'Synthetic Coworker',
+      ]);
+    },
+  );
+
+  test(
     'rejects formulas instead of accepting cached spreadsheet values',
     () async {
       await expectLater(
@@ -357,5 +684,60 @@ List<int> _workbook({
     '''<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows.join()}</sheetData></worksheet>''',
   );
+  return ZipEncoder().encode(archive)!;
+}
+
+List<int> _workbookWithSheets(Map<String, List<List<String>>> worksheets) {
+  final archive = Archive();
+  void add(String name, String contents) {
+    final bytes = utf8.encode(contents);
+    archive.addFile(ArchiveFile(name, bytes.length, bytes));
+  }
+
+  final sheetEntries = worksheets.entries.toList(growable: false);
+  final sheetNodes = <String>[];
+  final relationshipNodes = <String>[];
+  for (var index = 0; index < sheetEntries.length; index++) {
+    final name = sheetEntries[index].key;
+    final id = index + 1;
+    sheetNodes.add('<sheet name="$name" sheetId="$id" r:id="rId$id"/>');
+    relationshipNodes.add(
+      '<Relationship Id="rId$id" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$id.xml"/>',
+    );
+  }
+  add(
+    'xl/workbook.xml',
+    '''<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheetNodes.join()}</sheets></workbook>''',
+  );
+  add(
+    'xl/_rels/workbook.xml.rels',
+    '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationshipNodes.join()}</Relationships>''',
+  );
+  for (var sheetIndex = 0; sheetIndex < sheetEntries.length; sheetIndex++) {
+    final rows = <String>[];
+    final matrix = sheetEntries[sheetIndex].value;
+    for (var rowIndex = 0; rowIndex < matrix.length; rowIndex++) {
+      final cells = <String>[];
+      for (
+        var columnIndex = 0;
+        columnIndex < matrix[rowIndex].length;
+        columnIndex++
+      ) {
+        final reference =
+            '${String.fromCharCode(65 + columnIndex)}${rowIndex + 1}';
+        final value = matrix[rowIndex][columnIndex];
+        cells.add('<c r="$reference" t="inlineStr"><is><t>$value</t></is></c>');
+      }
+      rows.add('<row r="${rowIndex + 1}">${cells.join()}</row>');
+    }
+    final id = sheetIndex + 1;
+    add(
+      'xl/worksheets/sheet$id.xml',
+      '''<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows.join()}</sheetData></worksheet>''',
+    );
+  }
   return ZipEncoder().encode(archive)!;
 }

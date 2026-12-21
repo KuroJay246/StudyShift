@@ -4,6 +4,622 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  test(
+    'retains a selectable PDF legend when combined observations lose it',
+    () {
+      const heading = OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .6,
+        top: .10,
+        right: .9,
+        bottom: .11,
+      );
+      const code = OcrTextToken(
+        text: 'DA',
+        left: .6,
+        top: .20,
+        right: .63,
+        bottom: .21,
+      );
+      const hours = OcrTextToken(
+        text: '1400-1800',
+        left: .67,
+        top: .20,
+        right: .76,
+        bottom: .21,
+      );
+      const parser = RosterLegendImportParser();
+
+      final recovered = parser.detectWithSelectableFallback(
+        mergedTokens: const [code, hours],
+        selectableTokens: const [heading, code, hours],
+      );
+      expect(recovered.hasLegendHeading, isTrue);
+      expect(recovered.definitions.single.code, 'DA');
+      expect(recovered.definitions.single.timeWindows.single.startMinute, 840);
+
+      final combined = parser.detectWithSelectableFallback(
+        mergedTokens: const [heading, code, hours],
+        selectableTokens: const [heading],
+      );
+      expect(combined.definitions.single.code, 'DA');
+    },
+  );
+
+  test('adjacent schedule cells cannot split a timed legend row', () {
+    OcrTextToken token(String text, double left, double top, double right) =>
+        OcrTextToken(
+          text: text,
+          left: left,
+          top: top,
+          right: right,
+          bottom: top + .008,
+        );
+    final result = const RosterLegendImportParser().detect([
+      token('SHIFT LEGEND', .6, .10, .9),
+      token('TR', .60, .20, .62),
+      token('1030-1430', .67, .20, .72),
+      token('X', .4, .201, .42),
+      token('TRAINING', .76, .202, .9),
+      token('GT', .60, .23, .62),
+      token('0830-1630', .67, .23, .72),
+      token('X', .4, .231, .42),
+      token('TRAINING', .76, .232, .9),
+    ]);
+    expect(result.definitions.map((entry) => entry.code), ['TR', 'GT']);
+    expect(result.definitions.first.timeWindows.single.startMinute, 630);
+    expect(result.definitions.last.timeWindows.single.endMinute, 990);
+  });
+
+  test('keeps a side-by-side roster header and legend in separate columns', () {
+    final tokens = <OcrTextToken>[
+      OcrTextToken(text: 'Staff', left: .05, top: .10, right: .09, bottom: .11),
+      for (var day = 1; day <= 15; day++)
+        OcrTextToken(
+          text: '$day',
+          left: .18 + (day - 1) * .037,
+          top: .10,
+          right: .195 + (day - 1) * .037,
+          bottom: .11,
+        ),
+      const OcrTextToken(
+        text: 'SHIFT',
+        left: .784,
+        top: .10,
+        right: .808,
+        bottom: .11,
+      ),
+      const OcrTextToken(
+        text: 'LEGEND',
+        left: .818,
+        top: .10,
+        right: .86,
+        bottom: .11,
+      ),
+      const OcrTextToken(
+        text: 'Jordan',
+        left: .05,
+        top: .177,
+        right: .10,
+        bottom: .188,
+      ),
+      for (final entry in [
+        ('.190', 'X'),
+        ('.226', 'X'),
+        ('.263', 'A'),
+        ('.299', 'X'),
+        ('.336', 'AA'),
+        ('.373', 'A'),
+        ('.409', 'AV'),
+        ('.447', 'PM'),
+        ('.483', 'X'),
+        ('.520', 'PM'),
+        ('.556', 'X'),
+        ('.593', 'DL'),
+        ('.630', 'BC'),
+        ('.666', 'BA'),
+        ('.702', 'VA'),
+      ])
+        OcrTextToken(
+          text: entry.$2,
+          left: double.parse(entry.$1),
+          top: .177,
+          right: double.parse(entry.$1) + .015,
+          bottom: .188,
+        ),
+      const OcrTextToken(
+        text: 'PM',
+        left: .759,
+        top: .184,
+        right: .774,
+        bottom: .192,
+      ),
+      const OcrTextToken(
+        text: '1600-0100',
+        left: .809,
+        top: .184,
+        right: .862,
+        bottom: .192,
+      ),
+    ];
+
+    final result = const RosterLegendImportParser().detect(tokens);
+
+    expect(result.hasLegendHeading, isTrue);
+    expect(result.definitions.map((definition) => definition.code), ['PM']);
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 960, endMinute: 60, endDayOffset: 1),
+    ]);
+    expect(result.definitions.single.assignmentDetails, isEmpty);
+  });
+
+  test('recognizes the common F-to-E OCR error in the legend heading', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'SHIET LEGEND',
+        left: .50,
+        top: .10,
+        right: .60,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'VA', left: .502, top: .13, right: .522, bottom: .14),
+      OcrTextToken(
+        text: '1200-1900',
+        left: .532,
+        top: .13,
+        right: .60,
+        bottom: .14,
+      ),
+    ]);
+
+    expect(result.hasLegendHeading, isTrue);
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'VA');
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 720, endMinute: 1140),
+    ]);
+  });
+
+  test('recognizes an independent shift definitions section', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'Shift definitions',
+        left: .05,
+        top: .10,
+        right: .32,
+        bottom: .12,
+      ),
+      OcrTextToken(text: 'PM', left: .06, top: .14, right: .09, bottom: .16),
+      OcrTextToken(
+        text: '14:00–22:00',
+        left: .12,
+        top: .14,
+        right: .25,
+        bottom: .16,
+      ),
+      OcrTextToken(
+        text: 'Evening shift',
+        left: .28,
+        top: .14,
+        right: .48,
+        bottom: .16,
+      ),
+    ]);
+
+    expect(result.hasLegendHeading, isTrue);
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'PM');
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 840, endMinute: 1320),
+    ]);
+    expect(result.definitions.single.assignmentDetails, contains('Evening'));
+  });
+
+  test('uses the code column instead of a short English description word', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .25,
+        bottom: .12,
+      ),
+      OcrTextToken(text: 'DA', left: .06, top: .189, right: .09, bottom: .201),
+      OcrTextToken(text: 'Day', left: .13, top: .178, right: .16, bottom: .190),
+      OcrTextToken(
+        text: 'assignment',
+        left: .17,
+        top: .178,
+        right: .31,
+        bottom: .190,
+      ),
+      OcrTextToken(
+        text: '14:00–18:00',
+        left: .35,
+        top: .176,
+        right: .49,
+        bottom: .188,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'DA');
+    expect(result.definitions.single.assignmentDetails, 'Day assignment');
+  });
+
+  test('keeps multiple legend-like sections separate', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .25,
+        bottom: .12,
+      ),
+      OcrTextToken(
+        text: 'unreadable 1200-1300',
+        left: .06,
+        top: .14,
+        right: .30,
+        bottom: .16,
+      ),
+      OcrTextToken(
+        text: 'SHIFT CODE LEGEND',
+        left: .05,
+        top: .40,
+        right: .30,
+        bottom: .42,
+      ),
+      OcrTextToken(
+        text: 'unreadable 1500-1600',
+        left: .06,
+        top: .44,
+        right: .30,
+        bottom: .46,
+      ),
+    ]);
+
+    expect(result.hasLegendHeading, isTrue);
+    expect(result.definitions, isEmpty);
+    expect(result.ignoredRows, 2);
+  });
+
+  test('does not import visual color-key labels as shift codes', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'SHIFT DEFINITIONS',
+        left: .05,
+        top: .10,
+        right: .30,
+        bottom: .12,
+      ),
+      OcrTextToken(text: 'AM', left: .06, top: .14, right: .09, bottom: .16),
+      OcrTextToken(
+        text: '06:00-14:00',
+        left: .12,
+        top: .14,
+        right: .24,
+        bottom: .16,
+      ),
+      OcrTextToken(
+        text: 'Morning shift',
+        left: .28,
+        top: .14,
+        right: .46,
+        bottom: .16,
+      ),
+      OcrTextToken(
+        text: 'COLOUR KEY',
+        left: .05,
+        top: .30,
+        right: .25,
+        bottom: .32,
+      ),
+      OcrTextToken(text: 'BLACK', left: .06, top: .34, right: .12, bottom: .36),
+      OcrTextToken(
+        text: 'fill means contract break',
+        left: .15,
+        top: .34,
+        right: .42,
+        bottom: .36,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'AM');
+    expect(result.ignoredRows, 0);
+  });
+
+  test('joins adjacent OCR fragments for one split roster code', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'V', left: .06, top: .13, right: .067, bottom: .14),
+      OcrTextToken(text: 'A', left: .069, top: .13, right: .076, bottom: .14),
+      OcrTextToken(
+        text: '1400-2000',
+        left: .10,
+        top: .13,
+        right: .16,
+        bottom: .14,
+      ),
+      OcrTextToken(
+        text: 'ZX123; Shared service',
+        left: .20,
+        top: .13,
+        right: .42,
+        bottom: .14,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'VA');
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 840, endMinute: 1200),
+    ]);
+  });
+
+  test('deduplicates repeated PDF and OCR readings of a split time window', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .25,
+        bottom: .12,
+      ),
+      OcrTextToken(text: 'FS', left: .06, top: .14, right: .08, bottom: .16),
+      OcrTextToken(
+        text: '06:30-09:30',
+        left: .12,
+        top: .14,
+        right: .24,
+        bottom: .16,
+      ),
+      OcrTextToken(
+        text: '06:30-09:30',
+        left: .121,
+        top: .14,
+        right: .241,
+        bottom: .16,
+      ),
+      OcrTextToken(text: '/', left: .25, top: .14, right: .26, bottom: .16),
+      OcrTextToken(
+        text: '13:30-16:30',
+        left: .28,
+        top: .14,
+        right: .40,
+        bottom: .16,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 390, endMinute: 570),
+      WorkCodeTimeWindow(startMinute: 810, endMinute: 990),
+    ]);
+  });
+
+  test(
+    'does not duplicate legend assignment wording from overlapping reads',
+    () {
+      final result = const RosterLegendImportParser().detect(const [
+        OcrTextToken(
+          text: 'SHIFT LEGEND',
+          left: .05,
+          top: .10,
+          right: .25,
+          bottom: .12,
+        ),
+        OcrTextToken(text: 'PM', left: .06, top: .14, right: .08, bottom: .16),
+        OcrTextToken(
+          text: '16:00-01:00',
+          left: .12,
+          top: .14,
+          right: .24,
+          bottom: .16,
+        ),
+        OcrTextToken(
+          text: 'next',
+          left: .27,
+          top: .14,
+          right: .31,
+          bottom: .16,
+        ),
+        OcrTextToken(
+          text: 'next',
+          left: .271,
+          top: .14,
+          right: .311,
+          bottom: .16,
+        ),
+        OcrTextToken(text: 'day', left: .33, top: .14, right: .36, bottom: .16),
+        OcrTextToken(
+          text: 'day',
+          left: .331,
+          top: .14,
+          right: .361,
+          bottom: .16,
+        ),
+      ]);
+
+      expect(result.definitions, hasLength(1));
+      expect(result.definitions.single.assignmentDetails, 'next day');
+    },
+  );
+
+  test(
+    'recognizes no-time leave, training, and personal-day legend entries',
+    () {
+      final result = const RosterLegendImportParser().detect(const [
+        OcrTextToken(
+          text: 'SHIFT LEGEND',
+          left: .05,
+          top: .08,
+          right: .25,
+          bottom: .10,
+        ),
+        OcrTextToken(text: 'DL', left: .06, top: .14, right: .08, bottom: .16),
+        OcrTextToken(
+          text: 'Leave',
+          left: .12,
+          top: .14,
+          right: .20,
+          bottom: .16,
+        ),
+        OcrTextToken(text: 'BC', left: .06, top: .22, right: .08, bottom: .24),
+        OcrTextToken(
+          text: 'Training',
+          left: .12,
+          top: .22,
+          right: .24,
+          bottom: .24,
+        ),
+        OcrTextToken(text: 'BA', left: .06, top: .30, right: .08, bottom: .32),
+        OcrTextToken(
+          text: 'Personal day',
+          left: .12,
+          top: .30,
+          right: .28,
+          bottom: .32,
+        ),
+      ]);
+
+      expect(result.definitions.map((entry) => entry.code), ['DL', 'BC', 'BA']);
+      expect(
+        result.definitions.every((entry) => entry.timeWindows.isEmpty),
+        isTrue,
+      );
+      expect(result.definitions.map((entry) => entry.assignmentDetails), [
+        'Leave',
+        'Training',
+        'Personal day',
+      ]);
+    },
+  );
+
+  test('keeps closely spaced legend rows assigned to their own codes', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'VA', left: .06, top: .90, right: .08, bottom: .91),
+      OcrTextToken(
+        text: '1400-2000',
+        left: .10,
+        top: .90,
+        right: .16,
+        bottom: .91,
+      ),
+      OcrTextToken(text: 'VT', left: .06, top: .908, right: .08, bottom: .918),
+      OcrTextToken(
+        text: '1200-1900',
+        left: .10,
+        top: .908,
+        right: .16,
+        bottom: .918,
+      ),
+    ]);
+
+    expect(result.definitions.map((definition) => definition.code).toList(), [
+      'VA',
+      'VT',
+    ]);
+    expect(result.definitions[0].timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 840, endMinute: 1200),
+    ]);
+    expect(result.definitions[1].timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 720, endMinute: 1140),
+    ]);
+  });
+
+  test('splits a code from its time when OCR combines them in one box', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      OcrTextToken(
+        text: 'VA 1400-2000 QQ847',
+        left: .06,
+        top: .13,
+        right: .30,
+        bottom: .14,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'VA');
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 840, endMinute: 1200),
+    ]);
+  });
+  test('reads legend rows near the bottom of a roster page', () {
+    final result = const RosterLegendImportParser().detect([
+      const OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      const OcrTextToken(
+        text: 'VA',
+        left: .06,
+        top: .90,
+        right: .08,
+        bottom: .91,
+      ),
+      const OcrTextToken(
+        text: '1400-2000',
+        left: .10,
+        top: .90,
+        right: .16,
+        bottom: .91,
+      ),
+    ]);
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'VA');
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 840, endMinute: 1200),
+    ]);
+  });
+
+  test('does not treat a different word as the shift legend heading', () {
+    final result = const RosterLegendImportParser().detect([
+      OcrTextToken(
+        text: 'SHIRT LEGEND',
+        left: .50,
+        top: .10,
+        right: .60,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'VA', left: .502, top: .13, right: .522, bottom: .14),
+      OcrTextToken(
+        text: '1200-1900',
+        left: .532,
+        top: .13,
+        right: .60,
+        bottom: .14,
+      ),
+    ]);
+
+    expect(result.hasLegendHeading, isFalse);
+    expect(result.definitions, isEmpty);
+  });
+
   test('parses colon and AM/PM legend windows from OCR text', () {
     final result = const RosterLegendImportParser().detect([
       OcrTextToken(
@@ -195,6 +811,88 @@ void main() {
     expect(result.ignoredRows, 0);
   });
 
+  test('joins OCR-spaced digits in a split shift time window', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT',
+        left: .50,
+        top: .10,
+        right: .535,
+        bottom: .11,
+      ),
+      OcrTextToken(
+        text: 'LEGEND',
+        left: .54,
+        top: .10,
+        right: .59,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'A1', left: .502, top: .13, right: .522, bottom: .14),
+      OcrTextToken(
+        text: '0630-0930/1200-1 600',
+        left: .532,
+        top: .13,
+        right: .635,
+        bottom: .14,
+      ),
+      OcrTextToken(
+        text: 'QQ2725',
+        left: .645,
+        top: .13,
+        right: .685,
+        bottom: .14,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.timeWindows, [
+      const WorkCodeTimeWindow(startMinute: 390, endMinute: 570),
+      const WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+    ]);
+    expect(result.definitions.single.flightIds, ['QQ2725']);
+    expect(result.definitions.single.assignmentDetails, 'QQ2725');
+  });
+
+  test('finds a split shift with nearby assignments in a wide legend row', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .08,
+        top: .10,
+        right: .22,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'AS', left: .10, top: .13, right: .12, bottom: .14),
+      OcrTextToken(
+        text: '06:00–09:00 / 13:30–16:30',
+        left: .40,
+        top: .13,
+        right: .60,
+        bottom: .14,
+      ),
+      OcrTextToken(
+        text: 'ZX1020',
+        left: .63,
+        top: .13,
+        right: .68,
+        bottom: .14,
+      ),
+      OcrTextToken(text: 'QW333', left: .70, top: .13, right: .74, bottom: .14),
+    ]);
+
+    expect(result.hasLegendHeading, isTrue);
+    expect(result.ignoredRows, 0);
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'AS');
+    expect(result.definitions.single.timeWindows, const [
+      WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
+      WorkCodeTimeWindow(startMinute: 810, endMinute: 990),
+    ]);
+    expect(result.definitions.single.flightIds, ['ZX1020', 'QW333']);
+    expect(result.definitions.single.assignmentDetails, 'ZX1020 QW333');
+    expect(result.ignoredRows, 0);
+  });
+
   test(
     'does not infer definitions from time rows without a legend heading',
     () {
@@ -211,6 +909,155 @@ void main() {
 
       expect(result.definitions, isEmpty);
       expect(result.hasLegendHeading, isFalse);
+    },
+  );
+
+  test('stops reading legend rows at the next roster section heading', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'A1', left: .06, top: .13, right: .08, bottom: .14),
+      OcrTextToken(
+        text: '0600-1400',
+        left: .10,
+        top: .13,
+        right: .16,
+        bottom: .14,
+      ),
+      OcrTextToken(
+        text: 'SUPERVISORS',
+        left: .05,
+        top: .20,
+        right: .18,
+        bottom: .21,
+      ),
+      // The supervisor directory happens to contain a code-like ID and a
+      // time range; it must not become another shift definition.
+      OcrTextToken(text: 'B2', left: .06, top: .23, right: .08, bottom: .24),
+      OcrTextToken(
+        text: '0900-1700',
+        left: .10,
+        top: .23,
+        right: .16,
+        bottom: .24,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(1));
+    expect(result.definitions.single.code, 'A1');
+  });
+
+  test('does not collapse punctuation into a different code', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'A-S', left: .06, top: .13, right: .08, bottom: .14),
+      OcrTextToken(
+        text: '0600-1400',
+        left: .10,
+        top: .13,
+        right: .16,
+        bottom: .14,
+      ),
+    ]);
+
+    expect(result.definitions, isEmpty);
+    expect(result.ignoredRows, 1);
+  });
+
+  test('recognizes explicit nonworking legend descriptions without times', () {
+    final result = const RosterLegendImportParser().detect(const [
+      OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        top: .10,
+        right: .20,
+        bottom: .11,
+      ),
+      OcrTextToken(text: 'Z', left: .06, top: .13, right: .07, bottom: .14),
+      OcrTextToken(
+        text: 'Day off',
+        left: .10,
+        top: .13,
+        right: .16,
+        bottom: .14,
+      ),
+      OcrTextToken(text: 'LV', left: .06, top: .16, right: .08, bottom: .17),
+      OcrTextToken(
+        text: 'Annual leave',
+        left: .10,
+        top: .16,
+        right: .20,
+        bottom: .17,
+      ),
+      OcrTextToken(text: 'SL', left: .06, top: .19, right: .08, bottom: .20),
+      OcrTextToken(
+        text: 'Sick leave',
+        left: .10,
+        top: .19,
+        right: .18,
+        bottom: .20,
+      ),
+      OcrTextToken(text: 'CB', left: .06, top: .22, right: .08, bottom: .23),
+      OcrTextToken(
+        text: 'Contract break',
+        left: .10,
+        top: .22,
+        right: .21,
+        bottom: .23,
+      ),
+    ]);
+
+    expect(result.definitions, hasLength(4));
+    expect(result.definitions.map((definition) => definition.code), [
+      'Z',
+      'LV',
+      'SL',
+      'CB',
+    ]);
+    expect(
+      result.definitions.map((definition) => definition.assignmentDetails),
+      ['Day off', 'Annual leave', 'Sick leave', 'Contract break'],
+    );
+    expect(
+      result.definitions.every((definition) => definition.timeWindows.isEmpty),
+      isTrue,
+    );
+  });
+
+  test(
+    'does not turn an unexplained code row into a nonworking definition',
+    () {
+      final result = const RosterLegendImportParser().detect(const [
+        OcrTextToken(
+          text: 'SHIFT LEGEND',
+          left: .05,
+          top: .10,
+          right: .20,
+          bottom: .11,
+        ),
+        OcrTextToken(text: 'Q9', left: .06, top: .13, right: .08, bottom: .14),
+        OcrTextToken(
+          text: 'Special coverage',
+          left: .10,
+          top: .13,
+          right: .20,
+          bottom: .14,
+        ),
+      ]);
+
+      expect(result.definitions, isEmpty);
+      expect(result.ignoredRows, 0);
     },
   );
 
@@ -237,4 +1084,33 @@ void main() {
       expect(const RosterLegendImportParser().isSafeToPreselect(clear), isTrue);
     },
   );
+
+  test('does not preselect incomplete or invalid detected code patterns', () {
+    const parser = RosterLegendImportParser();
+    const threeBlocks = WorkCodeLegend(
+      id: 'three-blocks',
+      code: 'Q7',
+      timeWindows: [
+        WorkCodeTimeWindow(startMinute: 360, endMinute: 480),
+        WorkCodeTimeWindow(startMinute: 600, endMinute: 720),
+        WorkCodeTimeWindow(startMinute: 840, endMinute: 960),
+      ],
+    );
+    const invalidTime = WorkCodeLegend(
+      id: 'invalid-time',
+      code: 'DA',
+      timeWindows: [WorkCodeTimeWindow(startMinute: 540, endMinute: 540)],
+    );
+    const unexplained = WorkCodeLegend(id: 'unexplained', code: 'ZX');
+    const dayOff = WorkCodeLegend(
+      id: 'day-off',
+      code: 'OFF',
+      assignmentDetails: 'Day off',
+    );
+
+    expect(parser.isSafeToPreselect(threeBlocks), isFalse);
+    expect(parser.isSafeToPreselect(invalidTime), isFalse);
+    expect(parser.isSafeToPreselect(unexplained), isFalse);
+    expect(parser.isSafeToPreselect(dayOff), isTrue);
+  });
 }

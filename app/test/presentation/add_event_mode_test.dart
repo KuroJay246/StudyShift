@@ -65,15 +65,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(
-        find.byTooltip(switch (mode) {
-          ScheduleMode.workOnly => 'Add shift',
-          ScheduleMode.schoolOnly => 'Add class',
-          ScheduleMode.personalPlanner => 'Add plan',
-          ScheduleMode.workAndSchool => 'Add event',
-        }),
-      );
+      expect(find.byTooltip('Add event'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('schedule-tab-1')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add event'));
+      await tester.pumpAndSettle();
+      if (mode == ScheduleMode.workOnly) {
+        await tester.tap(find.text('Shift'));
+        await tester.pumpAndSettle();
+      }
       expect(find.byType(EventEditorPage), findsOneWidget);
       expect(
         tester.widget<EventEditorPage>(find.byType(EventEditorPage)).kind,
@@ -83,12 +83,12 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
 
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationBar),
-          matching: find.text('Calendar'),
-        ),
-      );
+      if (mode == ScheduleMode.workOnly) {
+        // The Work-only picker remains underneath the editor.
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const ValueKey('schedule-tab-1')));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Add event'));
       await tester.pumpAndSettle();
@@ -128,6 +128,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Add event'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('schedule-tab-1')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add event'));
     await tester.pumpAndSettle();
     expect(find.text('Work shift'), findsOneWidget);
@@ -141,12 +144,7 @@ void main() {
     );
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Calendar'),
-      ),
-    );
+    await tester.tap(find.byKey(const ValueKey('schedule-tab-1')));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add event'));
     await tester.pumpAndSettle();
@@ -201,12 +199,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Study'),
-      ),
-    );
+    await tester.tap(find.byKey(const ValueKey('schedule-tab-3')));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add a class, assignment, or exam'));
     await tester.pumpAndSettle();

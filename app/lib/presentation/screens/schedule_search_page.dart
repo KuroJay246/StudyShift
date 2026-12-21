@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/dependencies.dart';
 import '../../domain/schedule.dart';
+import '../../domain/work_occurrence_coworkers.dart';
 import '../schedule_format.dart';
 import '../widgets/schedule_details_sheet.dart';
 import '../widgets/schedule_event_tile.dart';
@@ -19,6 +20,7 @@ class ScheduleSearchPage extends ConsumerStatefulWidget {
 class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
   final _query = TextEditingController();
   _SearchScope _scope = _SearchScope.all;
+  String? _selectedCode;
 
   @override
   void dispose() {
@@ -30,6 +32,9 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
   Widget build(BuildContext context) {
     final preferences = ref.watch(appPreferencesProvider).value;
     final items = ref.watch(scheduleItemsProvider);
+    final occurrenceCoworkers =
+        ref.watch(workOccurrenceCoworkersProvider).asData?.value ??
+        const <WorkOccurrenceCoworkers>[];
     final use24Hour = preferenceUses24Hour(preferences, context);
     return Scaffold(
       appBar: AppBar(title: const Text('Find an event')),
@@ -48,11 +53,34 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
           ),
         ),
         data: (allItems) {
-          final matches = allItems.where(_matches).toList()
-            ..sort((a, b) {
-              final dateOrder = a.startDate.compareTo(b.startDate);
-              return dateOrder == 0 ? a.title.compareTo(b.title) : dateOrder;
-            });
+          final shiftCodes =
+              allItems
+                  .where((item) => item.kind == ScheduleKind.work)
+                  .map((item) => item.code?.trim() ?? '')
+                  .where((code) => code.isNotEmpty)
+                  .toSet()
+                  .toList()
+                ..sort();
+          final normalizedQuery = _query.text.trim().toLowerCase();
+          String? codeSuggestion;
+          if (normalizedQuery.isNotEmpty) {
+            for (final code in shiftCodes) {
+              if (code.toLowerCase() == normalizedQuery) {
+                codeSuggestion = code;
+                break;
+              }
+            }
+          }
+          final matches =
+              allItems
+                  .where((item) => _matches(item, occurrenceCoworkers))
+                  .toList()
+                ..sort((a, b) {
+                  final dateOrder = a.startDate.compareTo(b.startDate);
+                  return dateOrder == 0
+                      ? a.title.compareTo(b.title)
+                      : dateOrder;
+                });
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
@@ -63,7 +91,7 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
                   labelText: 'Search your schedule',
-                  hintText: 'Name, course code, location or note',
+                  hintText: 'Title, code, coworker, note or date',
                   prefixIcon: const Icon(Icons.search_rounded),
                   suffixIcon: _query.text.isEmpty
                       ? null
@@ -93,6 +121,30 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
                   ],
                 ),
               ),
+              if (_scope == _SearchScope.work && shiftCodes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('workCodeFilter'),
+                  initialValue: _selectedCode ?? '',
+                  decoration: const InputDecoration(
+                    labelText: 'Filter by shift code',
+                    prefixIcon: Icon(Icons.filter_list_rounded),
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text('All shift codes'),
+                    ),
+                    for (final code in shiftCodes)
+                      DropdownMenuItem(value: code, child: Text(code)),
+                  ],
+                  onChanged: (value) => setState(() {
+                    _selectedCode = value == null || value.isEmpty
+                        ? null
+                        : value;
+                  }),
+                ),
+              ],
               const SizedBox(height: 12),
               if (matches.isEmpty)
                 Padding(
@@ -149,6 +201,27 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
                   if (index < matches.length - 1) const SizedBox(height: 10),
                 ],
               ],
+              if (matches.isEmpty && codeSuggestion != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '$codeSuggestion is a saved shift code. Use the code filter to find shifts.',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 8),
+                Center(
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('find-code-filter-suggestion'),
+                    onPressed: () => setState(() {
+                      _scope = _SearchScope.work;
+                      _selectedCode = codeSuggestion;
+                      _query.clear();
+                    }),
+                    icon: const Icon(Icons.filter_list_rounded),
+                    label: Text('Filter by $codeSuggestion'),
+                  ),
+                ),
+              ],
             ],
           );
         },
@@ -156,7 +229,10 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
     );
   }
 
-  bool _matches(ScheduleItem item) {
+  bool _matches(
+    ScheduleItem item,
+    List<WorkOccurrenceCoworkers> occurrenceCoworkers,
+  ) {
     final inScope = switch (_scope) {
       _SearchScope.all => true,
       _SearchScope.work => item.kind == ScheduleKind.work,
@@ -166,12 +242,28 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
       _SearchScope.personal => item.kind == ScheduleKind.personal,
     };
     if (!inScope) return false;
+    if (_scope == _SearchScope.work &&
+        _selectedCode != null &&
+        item.code?.trim() != _selectedCode) {
+      return false;
+    }
     final query = _query.text.trim().toLowerCase();
     if (query.isEmpty) return true;
+    final linkedCoworkers = occurrenceCoworkers
+        .where((assignment) => assignment.shiftItemId == item.id)
+        .expand((assignment) => assignment.coworkers);
+    final code = item.code?.trim().toLowerCase() ?? '';
+    final codeMeaning = item.codeMeaning?.toLowerCase() ?? '';
+    final codeMatches = query.length >= 2 && code.startsWith(query);
+    final codeMeaningMatches = query.length >= 3 && codeMeaning.contains(query);
     final fields = [
       item.title,
-      item.code ?? '',
-      item.codeMeaning ?? '',
+      item.employerName ?? '',
+      item.departmentName ?? '',
+      item.jobRole ?? '',
+      item.supervisorName ?? '',
+      ...item.coworkers,
+      ...linkedCoworkers,
       item.location ?? '',
       item.notes ?? '',
       item.reportingInstruction ?? '',
@@ -180,7 +272,9 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
       if (item.workCategory != null) workCategoryName(item.workCategory!),
       if (item.deadlineType != null) deadlineTypeName(item.deadlineType!),
     ];
-    return fields.any((value) => value.toLowerCase().contains(query));
+    return codeMatches ||
+        codeMeaningMatches ||
+        fields.any((value) => value.toLowerCase().contains(query));
   }
 
   String _scopeLabel(_SearchScope scope) => switch (scope) {

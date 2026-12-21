@@ -1,6 +1,15 @@
 import 'package:flutter/services.dart';
 
-enum WidgetFamily { nextEvent, today, week, nextClass, upcomingDeadline }
+enum WidgetFamily {
+  nextEvent,
+  today,
+  expandedToday,
+  week,
+  monthCalendar,
+  workSummary,
+  nextClass,
+  upcomingDeadline,
+}
 
 /// Requests that the current Android launcher pin the schedule widget.
 /// `true` means the launcher accepted the request; the user may still decline.

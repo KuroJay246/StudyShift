@@ -1,35 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">StudyShift</string>
-    <string name="schedule_widget_name">StudyShift schedule</string>
-    <string name="schedule_widget_description">A local schedule view for today, the next event, or this week.</string>
-    <string name="today_widget_name">StudyShift · Today</string>
+    <string name="schedule_widget_name">StudyShift · Next event</string>
+    <string name="schedule_widget_description">Show the next timed event or today’s day off.</string>
+    <string name="today_widget_description">Show today’s schedule, including all-day plans.</string>
+    <string name="expanded_today_widget_description">Show more of today’s schedule.</string>
+    <string name="week_widget_description">See your schedule for the current week.</string>
+    <string name="next_class_widget_description">Show your next class.</string>
+    <string name="deadline_widget_description">Show your next assignment or exam deadline.</string>
+    <string name="month_widget_description">See daily schedule counts for the month.</string>
+    <string name="work_summary_widget_description">See scheduled, actual and extra work hours.</string>
+    <string name="today_widget_name">StudyShift · Today’s schedule</string>
+    <string name="expanded_today_widget_name">StudyShift · Today’s schedule, expanded</string>
     <string name="week_widget_name">StudyShift · This week</string>
     <string name="next_class_widget_name">StudyShift · Next class</string>
     <string name="upcoming_deadline_widget_name">StudyShift · Upcoming deadline</string>
+    <string name="month_widget_name">StudyShift · Month</string>
+    <string name="work_summary_widget_name">StudyShift · Work summary</string>
     <string name="schedule_widget_unavailable">Schedule unavailable</string>
     <string name="schedule_widget_open_app">Open StudyShift to refresh</string>
     <string name="schedule_widget_empty_work">No upcoming work shifts</string>
     <string name="schedule_widget_empty_study">No upcoming classes or deadlines</string>
     <string name="schedule_widget_empty_classes">No upcoming classes</string>
     <string name="schedule_widget_empty_deadlines">No upcoming deadlines</string>
-    <string name="schedule_widget_empty_work_compact">No shifts yet</string>
-    <string name="schedule_widget_empty_study_compact">No study events</string>
+    <string name="schedule_widget_empty_work_compact">No shifts</string>
+    <string name="schedule_widget_empty_study_compact">No study plans</string>
     <string name="schedule_widget_empty_classes_compact">No classes yet</string>
     <string name="schedule_widget_empty_deadlines_compact">No deadlines</string>
-    <string name="schedule_widget_empty_hint_compact">Open StudyShift to add</string>
+    <string name="schedule_widget_empty_hint_compact">Add in app</string>
+    <string name="schedule_widget_empty_hint_work">Add or import a shift</string>
+    <string name="schedule_widget_empty_hint_study">Add a class or deadline</string>
+    <string name="schedule_widget_empty_hint_classes">Add a class</string>
+    <string name="schedule_widget_empty_hint_deadlines">Add a deadline</string>
+    <string name="schedule_widget_empty_hint_all">Add an event in StudyShift</string>
     <string name="schedule_widget_configure_title">Set up your StudyShift widget</string>
-    <string name="schedule_widget_content_label">Show</string>
+    <string name="schedule_widget_content_label">Schedule content</string>
     <string name="schedule_widget_type_label">Widget style</string>
     <string name="schedule_widget_appearance_label">Appearance</string>
     <string name="schedule_widget_configure_hint">Each widget keeps its own settings. Your schedule stays on this device.</string>
     <string name="schedule_widget_save">Save widget</string>
     <string name="schedule_widget_cancel">Cancel</string>
     <string name="schedule_widget_stale">Schedule may be out of date</string>
-    <string name="schedule_widget_no_events">Nothing scheduled today</string>
-    <string name="schedule_widget_empty_compact">Nothing today</string>
-    <string name="schedule_widget_no_upcoming">No upcoming timed event</string>
-    <string name="schedule_widget_no_upcoming_compact">No upcoming events</string>
+    <string name="schedule_widget_no_events">No upcoming events today</string>
+    <string name="schedule_widget_empty_compact">No events</string>
+    <string name="schedule_widget_no_upcoming">Next event is on another day</string>
+    <string name="schedule_widget_no_upcoming_compact">Add a plan</string>
+    <string name="schedule_widget_no_upcoming_today">Nothing else is coming up today.</string>
+    <string name="schedule_widget_no_upcoming_today_compact">Nothing more today</string>
     <string name="schedule_widget_more_events">+%1$d more</string>
     <string name="schedule_widget_event">Upcoming event</string>
     <string name="schedule_widget_next_up_in">Next up · in %1$s</string>
@@ -44,27 +61,55 @@
     <string name="schedule_widget_all_day">All day</string>
     <string name="schedule_widget_all_day_deadline">All-day deadline</string>
     <string name="schedule_widget_due_on">Due %1$s</string>
+    <string name="schedule_widget_work_week">This week</string>
+    <string name="schedule_widget_worked">Worked · %1$s</string>
+    <string name="schedule_widget_extra_hours">Regular %1$s · extra %2$s actual / %3$s credited</string>
+    <string name="schedule_widget_actual_time_tracked">Actual time tracked</string>
+    <string name="schedule_widget_actual_only">Actual time tracked · %1$s</string>
+    <string name="schedule_widget_actual_session_time">Time tracked in work sessions</string>
+    <string name="schedule_widget_unscheduled_actual">Unscheduled · %1$s</string>
+    <string name="schedule_widget_standard_top_up">Standard top-up · %1$s</string>
+    <string name="schedule_widget_premium_hours">Time-and-a-half · %1$s</string>
+    <string name="schedule_widget_work_summary_empty_count">0 shifts completed</string>
+    <string name="schedule_widget_work_summary_empty_value">0h</string>
+    <string name="schedule_widget_work_summary_empty_detail">worked this week</string>
     <string-array name="schedule_widget_content_options">
-        <item>Next event</item>
+        <item>All schedules</item>
         <item>Work shifts</item>
-        <item>Study</item>
+        <item>Study schedule</item>
         <item>Classes</item>
         <item>Deadlines</item>
     </string-array>
     <string-array name="schedule_widget_type_options">
         <item>Next event · 2 × 2</item>
-        <item>Today · 4 × 2</item>
-        <item>This week · 4 × 1</item>
+        <item>Today’s schedule · 4 × 2</item>
+        <item>This week · 4 × 2, expands to 4 × 4</item>
+        <item>Month calendar · 4 × 4</item>
+        <item>Work summary · 4 × 2</item>
+        <item>Today’s schedule · expanded</item>
     </string-array>
     <string-array name="schedule_widget_appearance_options">
-        <item>System</item>
+        <item>Match device</item>
         <item>Light</item>
         <item>Dark</item>
         <item>Glass</item>
         <item>Transparent</item>
     </string-array>
+    <string-array name="schedule_widget_background_options">
+        <item>Theme</item>
+        <item>White</item>
+        <item>Navy</item>
+        <item>Blue</item>
+        <item>Teal</item>
+        <item>Violet</item>
+        <item>Amber</item>
+    </string-array>
     <plurals name="schedule_widget_today_count">
-        <item quantity="one">%1$d event today</item>
-        <item quantity="other">%1$d events today</item>
+        <item quantity="one">%1$d schedule item today</item>
+        <item quantity="other">%1$d schedule items today</item>
+    </plurals>
+    <plurals name="schedule_widget_worked_shifts">
+        <item quantity="one">%1$d shift counted</item>
+        <item quantity="other">%1$d shifts counted</item>
     </plurals>
 </resources>

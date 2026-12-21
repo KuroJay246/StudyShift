@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart';
 
@@ -12,16 +13,19 @@ import '../data/supervisor_repository.dart';
 import '../data/work_code_legend_repository.dart';
 import '../data/work_overtime_repository.dart';
 import '../data/work_occurrence_coworker_repository.dart';
+import '../data/work_session_repository.dart';
 import '../data/weather_repository.dart';
 import '../data/open_meteo_weather_service.dart';
 import '../domain/schedule.dart';
 import '../domain/work_overtime.dart';
 import '../domain/work_occurrence_coworkers.dart';
+import '../domain/work_session.dart';
 import '../domain/supervisor_profile.dart';
 import '../domain/academic_term.dart';
 import '../domain/schedule_engine.dart';
 import '../platform/widget_snapshot_publisher.dart';
 import '../platform/widget_snapshot_store.dart';
+import '../platform/secure_screen_bridge.dart';
 import '../platform/widget_launch_destination.dart';
 import '../platform/device_time_zone.dart';
 import '../platform/approximate_location_bridge.dart';
@@ -47,6 +51,14 @@ final workOvertimeAdjustmentsProvider =
     StreamProvider<List<WorkOvertimeAdjustment>>(
       (ref) => ref.watch(workOvertimeRepositoryProvider).watchAll(),
     );
+
+final workSessionRepositoryProvider = Provider<WorkSessionRepository>(
+  (ref) => WorkSessionRepository(ref.watch(scheduleDatabaseProvider)),
+);
+
+final workSessionsProvider = StreamProvider<List<WorkSession>>(
+  (ref) => ref.watch(workSessionRepositoryProvider).watchAll(),
+);
 
 final workOccurrenceCoworkerRepositoryProvider =
     Provider<WorkOccurrenceCoworkerRepository>(
@@ -99,6 +111,10 @@ final preferencesRepositoryProvider = Provider<PreferencesRepository>(
   (ref) => PreferencesRepository(ref.watch(scheduleDatabaseProvider)),
 );
 
+final secureScreenBridgeProvider = Provider<SecureScreenBridge>(
+  (ref) => const SecureScreenBridge(),
+);
+
 final openMeteoWeatherServiceProvider = Provider<OpenMeteoWeatherService>(
   (ref) => OpenMeteoWeatherService(),
 );
@@ -123,12 +139,28 @@ final appPreferencesProvider = FutureProvider<AppPreferences>(
   (ref) => ref.watch(preferencesRepositoryProvider).load(),
 );
 
+final scheduleModeTransitionProvider =
+    NotifierProvider<ScheduleModeTransitionNotifier, ScheduleMode?>(
+      ScheduleModeTransitionNotifier.new,
+    );
+
+class ScheduleModeTransitionNotifier extends Notifier<ScheduleMode?> {
+  @override
+  ScheduleMode? build() => null;
+
+  void begin(ScheduleMode mode) => state = mode;
+
+  void finishIfMatches(ScheduleMode mode) {
+    if (state == mode) state = null;
+  }
+}
+
 final widgetLaunchDestinationProvider = FutureProvider<String?>(
   (ref) => const WidgetLaunchDestinationBridge().getInitialDestination(),
 );
 
 final deviceTimeZoneProvider = Provider<DeviceTimeZone>(
-  (ref) => const AndroidDeviceTimeZone(),
+  (ref) => localDeviceTimeZone(),
 );
 
 final scheduleQueriesProvider = Provider<ScheduleQueries>(
@@ -162,34 +194,95 @@ final widgetSnapshotPublisherProvider = Provider<WidgetSnapshotPublisher>(
   ),
 );
 
+/// Publishes a fresh snapshot from persisted records before a completion flow
+/// returns to the launcher. The ordinary provider below remains the passive
+/// synchronization path while the app is open.
+Future<void> refreshWidgetSnapshot(WidgetRef ref) async {
+  if (kIsWeb) return;
+  final repository = ref.read(scheduleRepositoryProvider);
+  final overtimeRepository = ref.read(workOvertimeRepositoryProvider);
+  final items = await repository.getItems();
+  final overtimeAdjustments = await overtimeRepository.getAll();
+  final workSessions = await ref.read(workSessionRepositoryProvider).getAll();
+  final preferences = await ref.read(preferencesRepositoryProvider).load();
+  await _publishWidgetSnapshot(
+    publisher: ref.read(widgetSnapshotPublisherProvider),
+    items: items,
+    now: DateTime.now(),
+    overtimeAdjustments: overtimeAdjustments,
+    workSessions: workSessions,
+    preferences: preferences,
+  );
+}
+
+Future<void> _publishWidgetSnapshot({
+  required WidgetSnapshotPublisher publisher,
+  required Iterable<ScheduleItem> items,
+  required DateTime now,
+  required List<WorkOvertimeAdjustment> overtimeAdjustments,
+  required List<WorkSession> workSessions,
+  required AppPreferences? preferences,
+}) => publisher.publish(
+  items,
+  now,
+  overtimeAdjustments: overtimeAdjustments,
+  workSessions: workSessions,
+  overtimeEmployerForItem: (item) => preferences?.overtimeEmployerFor(
+    employer: item.employerName,
+    title: item.title,
+  ),
+  overtimeThresholdForItem: (item) {
+    final employer = preferences?.overtimeEmployerFor(
+      employer: item.employerName,
+      title: item.title,
+    );
+    return preferences?.overtimeThresholdForEmployer(employer);
+  },
+);
+
 /// Keep the native widget projection current while the application is open.
 /// The native widget's supported refresh cycle handles later time-based changes.
 final widgetSnapshotSyncProvider = Provider<void>((ref) {
+  if (kIsWeb) return;
   final publisher = ref.watch(widgetSnapshotPublisherProvider);
-  final subscription = ref
-      .watch(scheduleRepositoryProvider)
-      .watchItems()
-      .listen((items) {
-        unawaited(
-          publisher.publish(items, DateTime.now()).catchError((
-            Object error,
-            StackTrace stackTrace,
-          ) {
-            FlutterError.reportError(
-              FlutterErrorDetails(
-                exception: error,
-                stack: stackTrace,
-                library: 'widget snapshot synchronization',
-              ),
-            );
-          }),
-        );
-      });
-  ref.onDispose(() => unawaited(subscription.cancel()));
+  final items = ref.watch(scheduleItemsProvider).asData?.value;
+  final overtimeAdjustments =
+      ref.watch(workOvertimeAdjustmentsProvider).asData?.value;
+  final workSessions = ref.watch(workSessionsProvider).asData?.value;
+  final preferences = ref.watch(appPreferencesProvider).asData?.value;
+  // Keep the last complete native snapshot while independent local sources
+  // hydrate. Publishing an empty session list can briefly revive completed
+  // work or omit actual hours on the launcher after a cold start.
+  if (items == null ||
+      overtimeAdjustments == null ||
+      workSessions == null ||
+      preferences == null) {
+    return;
+  }
+  unawaited(
+    _publishWidgetSnapshot(
+      publisher: publisher,
+      items: items,
+      now: DateTime.now(),
+      overtimeAdjustments: overtimeAdjustments,
+      workSessions: workSessions,
+      preferences: preferences,
+    ).catchError((Object error, StackTrace stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'widget snapshot synchronization',
+        ),
+      );
+    }),
+  );
 });
 
 final localReminderServiceProvider = Provider<LocalReminderService>(
-  (ref) => LocalReminderService(),
+  // Start redacted until persisted preferences load to avoid briefly queuing
+  // sensitive alert text during startup.
+  (ref) => LocalReminderService(hideSensitiveContent: true),
 );
 
 final reminderDestinationsProvider = StreamProvider<ReminderDestination>(
@@ -199,8 +292,34 @@ final reminderDestinationsProvider = StreamProvider<ReminderDestination>(
 /// Reconciles Android's scheduled notifications with the local event database.
 /// It also refreshes after returning from system notification settings.
 final localReminderSyncProvider = Provider<void>((ref) {
+  if (kIsWeb) return;
   final service = ref.watch(localReminderServiceProvider);
   final repository = ref.watch(scheduleRepositoryProvider);
+  ref.listen<AsyncValue<AppPreferences>>(appPreferencesProvider, (
+    previous,
+    next,
+  ) {
+    final preferences = next.asData?.value;
+    if (preferences == null) return;
+    service.hideSensitiveContent =
+        preferences.hideSensitiveNotificationContent ?? false;
+    service.use24HourTime = preferences.use24HourTime;
+    service.defaultEmployerName = preferences.personalization.work.workplace;
+    unawaited(
+      repository.getItems().then(service.reconcile).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'notification privacy synchronization',
+          ),
+        );
+      }),
+    );
+  }, fireImmediately: true);
   final subscription = repository.watchItems().listen((items) {
     unawaited(
       service.reconcile(items).catchError((Object error, StackTrace stack) {

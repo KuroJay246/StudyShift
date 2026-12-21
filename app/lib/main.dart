@@ -1,13 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'application/dependencies.dart';
 import 'data/preferences_repository.dart';
 import 'platform/startup_appearance_bridge.dart';
+import 'platform/secure_screen_bridge.dart';
 import 'presentation/app.dart';
 import 'presentation/app_theme.dart';
+import 'presentation/app_update_launch_check.dart';
 import 'presentation/startup_launch_gate.dart';
 
 void main(List<String> args) {
@@ -23,9 +26,19 @@ class MainApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.listen(appPreferencesProvider, (previous, next) {
+      final transitioningMode = ref.read(scheduleModeTransitionProvider);
+      if (transitioningMode != null &&
+          next.value?.scheduleMode == transitioningMode) {
+        ref
+            .read(scheduleModeTransitionProvider.notifier)
+            .finishIfMatches(transitioningMode);
+      }
+    });
     ref.watch(widgetSnapshotSyncProvider);
     ref.watch(localReminderSyncProvider);
     final preferences = ref.watch(appPreferencesProvider);
+    final transitioningMode = ref.watch(scheduleModeTransitionProvider);
     final scheduleItems = ref.watch(scheduleItemsProvider);
     final widgetLaunchDestination = ref.watch(widgetLaunchDestinationProvider);
     final startupError = preferences.hasError
@@ -34,8 +47,12 @@ class MainApp extends ConsumerWidget {
         ? scheduleItems.error
         : null;
     final loadedPreferences = preferences.value;
+    final scheduleMode = transitioningMode ?? loadedPreferences?.scheduleMode;
     if (loadedPreferences != null) {
       unawaited(StartupAppearanceBridge.sync(loadedPreferences));
+      unawaited(
+        SecureScreenBridge.sync(loadedPreferences.secureScreenEnabled ?? false),
+      );
     }
     final accentTheme = loadedPreferences == null
         ? startupAppearance?.accentTheme ?? AccentTheme.studyShiftBlue
@@ -43,10 +60,20 @@ class MainApp extends ConsumerWidget {
     final themePreference = loadedPreferences == null
         ? startupAppearance?.theme
         : loadedPreferences.theme;
+    final lightTheme = AppTheme.light(
+      accentTheme: accentTheme,
+      preferences: loadedPreferences,
+    );
+    final darkTheme = AppTheme.dark(
+      accentTheme: accentTheme,
+      preferences: loadedPreferences,
+    );
     // Schedule pages render their own loading and retry states. Keep their
     // first frame responsive instead of making the splash wait for the entire
     // local schedule stream to emit.
-    final ready = loadedPreferences != null && widgetLaunchDestination.hasValue;
+    final ready =
+        (loadedPreferences != null || transitioningMode != null) &&
+        widgetLaunchDestination.hasValue;
     final destination = startupError != null
         ? StartupFailureScreen(
             message: startupError.toString(),
@@ -57,33 +84,47 @@ class MainApp extends ConsumerWidget {
           )
         : !ready
         ? const StartupLoadingScreen()
-        : loadedPreferences.scheduleMode == null
+        : scheduleMode == null
         ? const ModeSetupPage()
         : ScheduleShell(
-            mode: loadedPreferences.scheduleMode!,
+            mode: scheduleMode,
             initialDestination: widgetLaunchDestination.value ?? 'today',
           );
+    final updateCheckedDestination =
+        startupError == null && scheduleMode != null
+        ? AppUpdateLaunchCheck(child: destination)
+        : destination;
     return MaterialApp(
       title: 'StudyShift',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(
-        accentTheme: accentTheme,
-        preferences: loadedPreferences,
-      ),
-      darkTheme: AppTheme.dark(
-        accentTheme: accentTheme,
-        preferences: loadedPreferences,
-      ),
+      theme: lightTheme,
+      darkTheme: darkTheme,
       themeMode: switch (themePreference) {
         ThemePreference.light => ThemeMode.light,
         ThemePreference.dark => ThemeMode.dark,
         _ => ThemeMode.system,
       },
+      themeAnimationDuration: Duration.zero,
+      builder: (context, child) {
+        final brightness = switch (themePreference) {
+          ThemePreference.light => Brightness.light,
+          ThemePreference.dark => Brightness.dark,
+          _ => MediaQuery.platformBrightnessOf(context),
+        };
+        final systemOverlayStyle =
+            (brightness == Brightness.dark ? darkTheme : lightTheme)
+                .appBarTheme
+                .systemOverlayStyle!;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: systemOverlayStyle,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: StartupLaunchGate(
         ready: ready,
         finished: ready || startupError != null,
         accentTheme: accentTheme,
-        child: destination,
+        child: updateCheckedDestination,
       ),
     );
   }

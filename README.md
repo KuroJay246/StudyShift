@@ -1,22 +1,13 @@
 # StudyShift
 
-An offline-first personal planner that brings work shifts, education, and everyday plans into one user-controlled schedule.
+StudyShift is an offline-first Android planner for work, study and personal schedules. Import a roster, review changes before saving, track time worked and see upcoming commitments in home-screen widgets.
 
-## Project status
+[Download StudyShift for Android](https://kurojay246.github.io/StudyShift/) · [Release information](https://kurojay246.github.io/StudyShift/release.json)
 
-Phase 1 Android implementation is active. The app now has Today, Week, Work, Study and More screens, schedule details, manual work/class entry, local SQLite/Drift persistence, DST validation, recurrence handling and a native Android widget. The owner-selected StudyShift navy/blue/cyan identity and timetable composition are recorded in `DESIGN.md`. See [the implementation roadmap](docs/ROADMAP.md) for build identity, verified evidence and remaining acceptance work.
+## Development
 
-## Documents
+- [Flutter application](app/README.md) includes the Android integrations and synthetic tests.
+- [Distribution site](distribution-site/) serves the download page and the release manifest used by the in-app updater.
+- [Design tokens](docs/design-tokens.json) define shared visual values.
 
-- [Research and environment report](docs/RESEARCH.md)
-- [Product specification](docs/PRODUCT_SPEC.md)
-- [Architecture proposal](docs/ARCHITECTURE.md)
-- [Implementation roadmap](docs/ROADMAP.md)
-- [Owner decision register](docs/DECISIONS.md)
-- [Product record](PRODUCT.md)
-- [Android design system](DESIGN.md)
-- [Project instructions](AGENTS.md)
-
-## Boundary
-
-Standalone project. Source control uses the owner-authorized public repository [KuroJay246/StudyShift](https://github.com/KuroJay246/StudyShift). No backend, cloud account, public app release, paid service, or production integration is configured. No personal roster or timetable data belongs in this repository.
+The download page identifies the latest published version. Development changes on main may be ahead of that release. Keep signing keys, device logs, backups and personal rosters out of version control.
