@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.6",
-  "releaseDate": "2026-12-16",
+  "version": "0.4.7",
+  "releaseDate": "2026-12-21",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62205,
+  "versionCode": 62214,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1QH5S9vTlfoL7vajHcNExFo3DIBne655t&export=download&confirm=t",
-  "apkSha256": "82F26BDC1B1A990C3531A2440847B33C264AA61F1FAD7753020A232265A07171",
-  "apkSizeBytes": 60430115,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1DjxU-ULy0TrnN5RHJ4CMsZp0usXCuFb5&export=download&confirm=t",
+  "apkSha256": "F5A24F3EAA78D48F7042D8217F2949F7F42AB309FE5CC65FF0D9941E120EDBFA",
+  "apkSizeBytes": 60445723,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Fixes completed-shift finish-time corrections while preserving rostered hours and separate overtime.",
-    "Protects paused work intervals and encrypted backup recovery from ambiguous finish times.",
-    "Improves Smart Import review for saved shift codes and coworker changes.",
-    "Clarifies selected-shift overtime labels and actual-work totals.",
-    "Improves Today and schedule widget state after shift changes."
+    "Work Directory shows updated roster times while older shifts keep their original hours.",
+    "Work summaries separate scheduled hours from time worked and include call-outs.",
+    "Shift details open in a read-only view with a separate Edit action.",
+    "Schedule widgets refresh after roster imports and shift completion."
   ]
 }
