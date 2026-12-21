@@ -1,0 +1,58 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/data/preferences_repository.dart';
+import 'package:shift_study/presentation/screens/quick_guide.dart';
+
+void main() {
+  for (final mode in ScheduleMode.values) {
+    testWidgets(
+      'quick guide follows ${mode.name} and supports Back and completion',
+      (tester) async {
+        tester.view.physicalSize = mode == ScheduleMode.workOnly
+            ? const Size(640, 320)
+            : const Size(320, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        var closed = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: mode.index.isEven ? ThemeData.dark() : ThemeData.light(),
+            home: MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(1.5)),
+              child: QuickGuide(mode: mode, onClose: () => closed++),
+            ),
+          ),
+        );
+        Future<void> advance(String label) async {
+          final action = find.text(label);
+          expect(action.hitTestable(), findsOneWidget);
+          await tester.tap(action);
+          await tester.pumpAndSettle();
+        }
+
+        await advance('Next');
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.text('Welcome to StudyShift'), findsOneWidget);
+        for (final heading in [
+          'Plan a day',
+          if (mode == ScheduleMode.workOnly ||
+              mode == ScheduleMode.workAndSchool)
+            'Track your shifts',
+          if (mode == ScheduleMode.schoolOnly ||
+              mode == ScheduleMode.workAndSchool)
+            'Keep up with classes',
+          'Review before saving',
+          'Make it yours',
+        ]) {
+          await advance('Next');
+          expect(find.text(heading), findsOneWidget);
+        }
+        await advance('Get started');
+        expect(closed, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+}

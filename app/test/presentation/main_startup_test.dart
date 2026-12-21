@@ -96,6 +96,9 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
+      expect(find.text('Welcome to StudyShift'), findsOneWidget);
+      await tester.tap(find.text('Skip'));
+      await tester.pump();
       expect(find.byType(ScheduleShell), findsOneWidget);
       expect(find.byType(StartupLoadingScreen), findsNothing);
 

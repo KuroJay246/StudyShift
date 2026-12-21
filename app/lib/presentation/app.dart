@@ -26,7 +26,9 @@ enum _ScheduleAddSelection {
 }
 
 class ModeSetupPage extends ConsumerStatefulWidget {
-  const ModeSetupPage({super.key});
+  const ModeSetupPage({super.key, this.onConfigured});
+
+  final ValueChanged<ScheduleMode>? onConfigured;
 
   @override
   ConsumerState<ModeSetupPage> createState() => _ModeSetupPageState();
@@ -41,6 +43,7 @@ class _ModeSetupPageState extends ConsumerState<ModeSetupPage> {
     try {
       await ref.read(preferencesRepositoryProvider).setScheduleMode(mode);
       if (!mounted) return;
+      widget.onConfigured?.call(mode);
       ref.read(scheduleModeTransitionProvider.notifier).begin(mode);
       ref.invalidate(appPreferencesProvider);
       if (mounted) setState(() => _savingMode = null);

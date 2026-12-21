@@ -11,12 +11,14 @@ import 'data/preferences_repository.dart';
 import 'platform/startup_appearance_bridge.dart';
 import 'platform/secure_screen_bridge.dart';
 import 'presentation/app.dart';
+import 'presentation/screens/quick_guide.dart';
 import 'presentation/app_theme.dart';
 import 'presentation/app_update_launch_check.dart';
 import 'presentation/startup_launch_gate.dart';
 
 @pragma('vm:entry-point')
-Future<void> downloadStudyShiftUpdate(List<String> args) => runUpdateWorker(args);
+Future<void> downloadStudyShiftUpdate(List<String> args) =>
+    runUpdateWorker(args);
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -39,13 +41,21 @@ void main(List<String> args) {
   runApp(ProviderScope(child: MainApp(startupAppearance: startupAppearance)));
 }
 
-class MainApp extends ConsumerWidget {
+class MainApp extends ConsumerStatefulWidget {
   const MainApp({super.key, this.startupAppearance});
 
   final StartupAppearance? startupAppearance;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MainApp> createState() => _MainAppState();
+}
+
+class _MainAppState extends ConsumerState<MainApp> {
+  ScheduleMode? _firstSetup;
+
+  @override
+  Widget build(BuildContext context) {
+    final startupAppearance = widget.startupAppearance;
     ref.listen(appPreferencesProvider, (previous, next) {
       final transitioningMode = ref.read(scheduleModeTransitionProvider);
       if (transitioningMode != null &&
@@ -105,13 +115,21 @@ class MainApp extends ConsumerWidget {
         : !ready
         ? const StartupLoadingScreen()
         : scheduleMode == null
-        ? const ModeSetupPage()
+        ? ModeSetupPage(
+            onConfigured: (mode) => setState(() => _firstSetup = mode),
+          )
         : ScheduleShell(
             mode: scheduleMode,
             initialDestination: widgetLaunchDestination.value ?? 'today',
           );
-    final updateCheckedDestination =
-        startupError == null && scheduleMode != null
+    // Only the first successful setup opens the tour. Persisted modes
+    // (including upgrades) go straight to the planner on later launches.
+    final updateCheckedDestination = startupError == null && _firstSetup != null
+        ? QuickGuide(
+            mode: _firstSetup!,
+            onClose: () => setState(() => _firstSetup = null),
+          )
+        : startupError == null && scheduleMode != null
         ? AppUpdateLaunchCheck(child: destination)
         : destination;
     return MaterialApp(

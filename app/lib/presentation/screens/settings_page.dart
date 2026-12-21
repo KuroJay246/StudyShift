@@ -12,6 +12,7 @@ import 'app_settings_page.dart';
 import 'backup_restore_page.dart';
 import 'calendar_export_page.dart';
 import 'planner_setup_page.dart';
+import 'quick_guide.dart';
 import 'schedule_import_page.dart';
 import 'schedule_search_page.dart';
 import 'web_preview_diagnostics_page.dart';
@@ -119,6 +120,18 @@ class SettingsPage extends ConsumerWidget {
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => AppSettingsPage(mode: mode),
+                ),
+              ),
+            ),
+            SettingsNavigationRow(
+              icon: Icons.help_outline_rounded,
+              title: 'Quick guide',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (context) => QuickGuide(
+                    mode: mode,
+                    onClose: () => Navigator.of(context).pop(),
+                  ),
                 ),
               ),
             ),
