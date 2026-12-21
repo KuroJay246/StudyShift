@@ -68,16 +68,30 @@ void main() {
         sessions.undoScheduledStart(shift, date, expectedSessionId: second.id),
         throwsFormatException,
       );
-      await sessions.resume(
+      final resumed = await sessions.resume(
         second.id,
         resumedAt: start.add(const Duration(minutes: 2)),
       );
+      // A confirmation opened before pause/resume still has the same ID.
+      // Reject it after reopening the session, even if the UI is stale.
+      final reopened = WorkSessionRepository(database);
+      expect(resumed.canUndoScheduledStart, isFalse);
+      await expectLater(
+        reopened.undoScheduledStart(shift, date, expectedSessionId: second.id),
+        throwsFormatException,
+      );
+      expect(await reopened.getById(second.id), resumed);
+      expect(await overtime.getForOccurrence(shift.id, date), originalOvertime);
       await sessions.finishScheduledOccurrence(
         shift,
         date,
         finishedAt: start.add(const Duration(hours: 2)),
       );
       final completed = await sessions.getById(second.id);
+      expect(
+        completed!.workedDurationAt(start.add(const Duration(hours: 2))),
+        const Duration(minutes: 119),
+      );
       final completion = await overtime.getForOccurrence(shift.id, date);
       await expectLater(
         sessions.undoScheduledStart(shift, date, expectedSessionId: second.id),

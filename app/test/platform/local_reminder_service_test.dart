@@ -249,6 +249,34 @@ void main() {
     expect(scheduled.single['title'], item.title);
     expect(scheduled.single['payload'], startsWith('shift-study-reminder:'));
     expect(pending.any((request) => request['id'] == 82), isTrue);
+
+    // A class at exactly the same time must survive as a separate destination.
+    final lesson = ScheduleItem(
+      id: 'synthetic-class-recovery',
+      kind: ScheduleKind.classSession,
+      title: 'Synthetic class',
+      startDate: startDate,
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 660)],
+      timeZoneId: 'America/Barbados',
+      reminderMinutesBefore: 30,
+    );
+    final shiftId = scheduled.single['id'];
+    await service.reconcile([item, lesson], now: now);
+    await service.reconcile([lesson, item], now: now);
+    expect(scheduled, hasLength(2));
+    final classId = scheduled.last['id'];
+    expect(classId, isNot(shiftId));
+    final destination = ReminderDestination.parse(
+      scheduled.last['payload'] as String?,
+    );
+    expect(destination?.itemId, lesson.id);
+    expect(destination?.occurrenceDate, startDate);
+    await service.reconcile([item], now: now);
+    expect(cancelled, [81, classId]);
+    expect(
+      pending.map((request) => request['id']),
+      unorderedEquals([82, shiftId]),
+    );
   });
 
   test(

@@ -138,6 +138,10 @@ class WorkSession {
 
   bool get isCompleted => completedAt != null;
   bool get isActive => !isCompleted && intervals.last.endedAt == null;
+  // A resumed session already has recorded work. Undoing its initial start
+  // would also erase every completed interval.
+  bool get canUndoScheduledStart =>
+      scheduleItemId != null && isActive && intervals.length == 1;
   bool get isPaused => !isCompleted && intervals.last.endedAt != null;
   DateTime get startedAt => intervals.first.startedAt;
 

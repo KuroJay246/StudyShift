@@ -471,7 +471,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                       const SizedBox(height: 16),
                       const LinearProgressIndicator(),
                       const SizedBox(height: 8),
-                      const Text('Checking for updatesâ€¦'),
+                      const Text('Checking for updates…'),
                     ] else ...[
                       const SizedBox(height: 12),
                       if (_release == null || _skippedAnnouncement)
@@ -589,7 +589,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.install_mobile_rounded),
-                      label: const Text('Download complete Â· Install'),
+                      label: const Text('Download complete · Install'),
                     ),
                     TextButton(
                       onPressed: _notNow,
@@ -603,7 +603,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
                     _error ??
-                        'The previous download canâ€™t be used for this update.',
+                        'The previous download can’t be used for this update.',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: _error == null
                           ? theme.colorScheme.onSurfaceVariant
@@ -732,7 +732,7 @@ class _ReleaseAnnouncement extends StatelessWidget {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('â€¢  '),
+                        const Text('•  '),
                         Expanded(child: Text(note)),
                       ],
                     ),

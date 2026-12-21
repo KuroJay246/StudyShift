@@ -104,7 +104,7 @@ class WorkSessionRepository {
           .getForOccurrence(shift.id, date);
       if (current == null ||
           current.id != expectedSessionId ||
-          !current.isActive ||
+          !current.canUndoScheduledStart ||
           completion?.completedAt != null) {
         throw const FormatException(
           'This work session changed. Review its current status before undoing the start.',

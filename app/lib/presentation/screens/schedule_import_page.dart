@@ -12,6 +12,7 @@ import '../../data/csv_schedule_import.dart';
 import '../../data/ics_schedule_import.dart';
 import '../../data/ocr_schedule_import.dart';
 import '../../data/roster_grid_import.dart';
+import '../../data/roster_review_snapshot.dart';
 import '../../data/roster_grid_selection_resolver.dart';
 import '../../data/roster_legend_import.dart';
 import '../../data/roster_supervisor_import.dart';
@@ -412,6 +413,7 @@ class _ImportRow {
     this.coworkerOnly = false,
     this.requiresCoworkerReplacementConfirmation = false,
     this.rosterOccurrenceDate,
+    this.reviewedCoworkers,
     this.sourceName,
   });
 
@@ -422,6 +424,7 @@ class _ImportRow {
   final bool coworkerOnly;
   final bool requiresCoworkerReplacementConfirmation;
   final CivilDate? rosterOccurrenceDate;
+  final List<String>? reviewedCoworkers;
   final String? sourceName;
 
   String? get effectiveSourceName =>
@@ -444,6 +447,7 @@ class _ImportRow {
         requiresCoworkerReplacementConfirmation ??
         this.requiresCoworkerReplacementConfirmation,
     rosterOccurrenceDate: rosterOccurrenceDate ?? this.rosterOccurrenceDate,
+    reviewedCoworkers: reviewedCoworkers,
     sourceName: sourceName ?? this.sourceName,
   );
 }
@@ -2625,6 +2629,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           coworkerOnly: true,
           requiresCoworkerReplacementConfirmation: removesSavedName,
           rosterOccurrenceDate: occurrenceDate,
+          reviewedCoworkers: coworkersByOccurrence[occurrenceKey],
           sourceName: sourceName,
         );
       }
@@ -4208,6 +4213,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       ambiguousMatch: match.ambiguous,
       coworkerOnly: coworkerOnly,
       rosterOccurrenceDate: rosterOccurrenceDate,
+      reviewedCoworkers: occurrenceCoworkersByKey['${existing?.id}|$rosterOccurrenceDate']?.coworkers,
       sourceName: sourceName ?? proposal.item.importProvenance?.sourceName,
     );
   }
@@ -4560,6 +4566,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .read(scheduleRepositoryProvider)
           .applyRosterImport(
             eventItems: eventItems,
+            reviewedItems: {
+              for (final row in selected) row.proposal.item.id: row.existing,
+            },
+            reviewedOccurrenceNames: {
+              for (final row in selected)
+                if (row.coworkerOnly && row.rosterOccurrenceDate != null)
+                  (row.proposal.item.id, row.rosterOccurrenceDate!):
+                      row.reviewedCoworkers,
+            },
             coworkerUpdates: coworkerUpdates,
             occurrenceCoworkerUpdates: occurrenceCoworkerUpdates,
             codeDefinitions: selectedCodeDefinitions,
@@ -7131,17 +7146,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
 Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   'proposal': {
-    'item': _encodeScheduleItem(row.proposal.item),
+    'item': encodeReviewedItem(row.proposal.item),
     'sourceText': row.proposal.sourceText,
     'seriesId': row.proposal.studyShiftSeriesId,
     'expandedThrough': row.proposal.studyShiftExpandedThrough?.toString(),
   },
   'included': row.included,
-  'existing': row.existing == null ? null : _encodeScheduleItem(row.existing!),
+  'existing': row.existing == null ? null : encodeReviewedItem(row.existing!),
   'ambiguous': row.ambiguousMatch,
   'coworkerOnly': row.coworkerOnly,
   'confirmCoworkerReplacement': row.requiresCoworkerReplacementConfirmation,
   'occurrenceDate': row.rosterOccurrenceDate?.toString(),
+  'reviewedCoworkers': row.reviewedCoworkers,
   'sourceName': row.sourceName,
 };
 
@@ -7164,56 +7180,12 @@ _ImportRow _decodeImportRow(Object? value) {
     requiresCoworkerReplacementConfirmation:
         row['confirmCoworkerReplacement'] == true,
     rosterOccurrenceDate: _draftCivilDate(row['occurrenceDate']),
+    reviewedCoworkers: row['reviewedCoworkers'] == null
+        ? null
+        : _draftList(row['reviewedCoworkers']).cast<String>(),
     sourceName: _draftString(row['sourceName']),
   );
 }
-
-Map<String, Object?> _encodeScheduleItem(ScheduleItem item) => {
-  'id': item.id,
-  'kind': item.kind.name,
-  'title': item.title,
-  'startDate': item.startDate.toString(),
-  'intervals': item.intervals.map(_encodeInterval).toList(),
-  'timeZoneId': item.timeZoneId,
-  'code': item.code,
-  'codeMeaning': item.codeMeaning,
-  'coworkers': item.coworkers,
-  'employerName': item.employerName,
-  'departmentName': item.departmentName,
-  'jobRole': item.jobRole,
-  'location': item.location,
-  'notes': item.notes,
-  'reportingInstruction': item.reportingInstruction,
-  'supervisorName': item.supervisorName,
-  'supervisorPhone': item.supervisorPhone,
-  'contactName': item.contactName,
-  'contactPhone': item.contactPhone,
-  'academicTermId': item.academicTermId,
-  'recurrence': item.recurrence == null
-      ? null
-      : {
-          'weekdays': item.recurrence!.weekdays.toList(),
-          'until': item.recurrence!.until?.toString(),
-          'exceptions': item.recurrence!.exceptionDates
-              .map((date) => date.toString())
-              .toList(),
-        },
-  'workCategory': item.workCategory?.name,
-  'deadlineType': item.deadlineType?.name,
-  'allDay': item.allDay,
-  'isCompleted': item.isCompleted,
-  'actualIntervals': item.actualIntervals?.map(_encodeInterval).toList(),
-  'importProvenance': item.importProvenance == null
-      ? null
-      : {
-          'format': item.importProvenance!.format,
-          'uid': item.importProvenance!.uid,
-          'sourceName': item.importProvenance!.sourceName,
-          'sourceText': item.importProvenance!.sourceText,
-          'importedAt': item.importProvenance!.importedAt.toIso8601String(),
-        },
-  'reminderMinutesBefore': item.reminderMinutesBefore,
-};
 
 ScheduleItem _decodeScheduleItem(Object? value) {
   final map = _draftMap(value);
@@ -7285,15 +7257,6 @@ ScheduleItem _decodeScheduleItem(Object? value) {
     reminderMinutesBefore: _draftInt(map['reminderMinutesBefore']),
   );
 }
-
-Map<String, Object?> _encodeInterval(EventInterval interval) => {
-  'startDayOffset': interval.startDayOffset,
-  'startMinute': interval.startMinute,
-  'endDayOffset': interval.endDayOffset,
-  'endMinute': interval.endMinute,
-  'startFoldChoice': interval.startFoldChoice?.name,
-  'endFoldChoice': interval.endFoldChoice?.name,
-};
 
 EventInterval _decodeInterval(Object? value) {
   final map = _draftMap(value);
@@ -7577,7 +7540,7 @@ Map<String, Object?> _encodePreview(ScheduleImportPreview preview) => {
   'proposals': [
     for (final proposal in preview.proposals)
       {
-        'item': _encodeScheduleItem(proposal.item),
+        'item': encodeReviewedItem(proposal.item),
         'sourceText': proposal.sourceText,
         'seriesId': proposal.studyShiftSeriesId,
         'expandedThrough': proposal.studyShiftExpandedThrough?.toString(),
@@ -7595,7 +7558,7 @@ Map<String, Object?> _encodePreview(ScheduleImportPreview preview) => {
         'names': link.coworkerNames,
         'interval': link.interval == null
             ? null
-            : _encodeInterval(link.interval!),
+            : encodeReviewedInterval(link.interval!),
       },
   ],
 };

@@ -7,6 +7,7 @@ import '../domain/schedule.dart';
 import '../domain/work_occurrence_coworkers.dart';
 import '../domain/work_code_legend.dart';
 import '../domain/supervisor_profile.dart';
+import 'roster_review_snapshot.dart';
 import 'schedule_database.dart';
 import 'schedule_import_history_repository.dart';
 import 'work_code_legend_repository.dart';
@@ -432,6 +433,8 @@ class ScheduleRepository {
   /// together, without turning coworker rows into new calendar entries.
   Future<ScheduleImportResult> applyRosterImport({
     required List<ScheduleItem> eventItems,
+    Map<String, ScheduleItem?>? reviewedItems,
+    Map<(String, CivilDate), List<String>?>? reviewedOccurrenceNames,
     required List<ScheduleItem> coworkerUpdates,
     List<WorkOccurrenceCoworkers> occurrenceCoworkerUpdates = const [],
     List<WorkCodeLegend> codeDefinitions = const [],
@@ -497,6 +500,44 @@ class ScheduleRepository {
     await database.transaction(() async {
       final savedItems = await getItems();
       final byId = {for (final item in savedItems) item.id: item};
+      // Resuming a draft can race edits, deletions and another import.
+      // Check both shift snapshots and independent dated links before writes.
+      if (reviewedItems != null) {
+        for (final id in {
+          ...eventIds,
+          ...coworkerIds,
+          for (final update in occurrenceCoworkerUpdates) update.shiftItemId,
+        }) {
+          final seen = reviewedItems[id];
+          final current = byId[id];
+          if (!reviewedItems.containsKey(id) ||
+              (seen == null) != (current == null) ||
+              (seen != null &&
+                  current != null &&
+                  jsonEncode(encodeReviewedItem(seen)) !=
+                      jsonEncode(encodeReviewedItem(current)))) {
+            throw const FormatException(
+              'Your schedule changed after review. Preview the file again before saving.',
+            );
+          }
+        }
+        final links = database.workOccurrenceCoworkerRows;
+        for (final update in occurrenceCoworkerUpdates) {
+          final key = (update.shiftItemId, update.occurrenceDate);
+          final current = await (database.select(links)..where(
+            (row) => row.shiftItemId.equals(key.$1) &
+                row.occurrenceDate.equals(key.$2.toString()),
+          )).getSingleOrNull();
+          if (reviewedOccurrenceNames == null ||
+              !reviewedOccurrenceNames.containsKey(key) ||
+              jsonEncode(current == null ? null : jsonDecode(current.coworkersJson)) !=
+                  jsonEncode(reviewedOccurrenceNames[key])) {
+            throw const FormatException(
+              'Coworkers changed after review. Preview the roster again before saving.',
+            );
+          }
+        }
+      }
       final coworkerTargets = <ScheduleItem>[];
       final legendRepository = WorkCodeLegendRepository(database);
       final supervisorRepository = SupervisorRepository(database);

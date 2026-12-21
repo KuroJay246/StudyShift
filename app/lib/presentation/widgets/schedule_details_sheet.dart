@@ -1256,7 +1256,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                     occurrenceCompleted: occurrenceCompleted,
                     extraActions: showShiftActionBar
                         ? [
-                            if (workSession?.isActive == true) ...[
+                            if (workSession?.canUndoScheduledStart == true) ...[
                               ListTile(
                                 leading: const Icon(Icons.undo_rounded),
                                 title: const Text('Undo start'),
