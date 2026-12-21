@@ -1,11 +1,39 @@
 package app.shiftstudy.mobile
 
 import android.content.Intent
+import java.time.Instant
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WidgetRefreshScheduleTest {
+    private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
+
+    @Test
+    fun bootReschedulesDayOffEvenWithoutTimedEvents() {
+        assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_BOOT_COMPLETED))
+        val zone = ZoneId.of("America/Barbados")
+        val now = epoch("2026-12-22T03:10:00Z")
+        val midnight = epoch("2026-12-22T04:00:00Z")
+        assertEquals(midnight, nextWidgetProjectionRefreshAt(emptyList(), now, true, zone))
+        assertEquals(
+            midnight,
+            nextWidgetProjectionRefreshAt(listOf((midnight + 60000) to (midnight + 120000)), now, false, zone),
+        )
+    }
+
+    @Test
+    fun civilRolloverAccountsForOffsetChangesAndRetainsEarlierShiftEnd() {
+        val zone = ZoneId.of("America/New_York")
+        val now = epoch("2026-03-08T05:00:00Z")
+        val tomorrow = epoch("2026-03-09T04:00:00Z")
+        assertEquals(tomorrow, nextWidgetProjectionRefreshAt(emptyList(), now, false, zone))
+        val end = now + 30000
+        assertEquals(end, nextWidgetProjectionRefreshAt(listOf((now - 1) to end), now, false, zone))
+    }
+
+
     @Test
     fun countdownRefreshRequirementTracksWidgetLayoutChanges() {
         assertEquals(false, hasCountdownWidget(emptyList()))

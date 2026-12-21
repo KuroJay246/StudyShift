@@ -63,7 +63,7 @@ internal object ScheduleWidgetRefreshScheduler {
         val boundary = snapshot
             ?.let(::projectedWidgetIntervals)
             ?.let {
-                nextWidgetRefreshAt(
+                nextWidgetProjectionRefreshAt(
                     intervals = it,
                     nowMillis = System.currentTimeMillis(),
                     refreshCountdown = hasCountdownWidget,
@@ -75,7 +75,7 @@ internal object ScheduleWidgetRefreshScheduler {
             return
         }
 
-        // Request a minute-aligned refresh for visible countdown widgets.
+        // Refresh at the next timed edge, countdown tick or local day boundary.
         // Android can defer inexact alarms while idle; the provider's
         // 30-minute update remains the fallback on battery-restricted devices.
         manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation)
