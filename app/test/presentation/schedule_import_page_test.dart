@@ -1461,8 +1461,9 @@ Synthetic Acting Lead
               (ref) async => 'America/Barbados',
             ),
           ],
-          child: const MaterialApp(
-            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          child: MaterialApp(
+            darkTheme: ThemeData.dark(),
+            home: const SettingsPage(mode: ScheduleMode.workAndSchool),
           ),
         ),
       );
@@ -1484,6 +1485,41 @@ Synthetic Acting Lead
         find.textContaining('Synthetic different-code coworker'),
         findsNothing,
       );
+      final platform = tester.platformDispatcher;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(platform.clearTextScaleFactorTestValue);
+      addTearDown(platform.clearPlatformBrightnessTestValue);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 740);
+      for (final brightness in Brightness.values) {
+        platform.platformBrightnessTestValue = brightness;
+        platform.textScaleFactorTestValue = 1.75;
+        await tester.pumpAndSettle();
+        final list = find.byKey(const ValueKey('smart-import-list'));
+        final scrollable = find.descendant(
+          of: list,
+          matching: find.byType(Scrollable),
+        ).first;
+        tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+        await tester.pumpAndSettle();
+        for (final name in ['codes', 'supervisors', 'coworkers']) {
+          final tile = find.byKey(ValueKey('smart-import-group-$name'));
+          await tester.scrollUntilVisible(tile, 300, scrollable: scrollable);
+          await tester.pumpAndSettle();
+          final card = tester.widget<Card>(
+            find.ancestor(of: tile, matching: find.byType(Card)).first,
+          );
+          expect(card.margin, const EdgeInsets.symmetric(vertical: 6));
+          expect(tester.takeException(), isNull);
+        }
+      }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      platform.clearTextScaleFactorTestValue();
+      platform.clearPlatformBrightnessTestValue();
+      await tester.pumpAndSettle();
+
       expect(await ScheduleRepository(database).getItems(), isEmpty);
       expect(await WorkCodeLegendRepository(database).getItems(), isEmpty);
       expect(await SupervisorRepository(database).getItems(), isEmpty);

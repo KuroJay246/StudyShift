@@ -5994,9 +5994,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   for (final definition in _rosterLegendProposals)
                     CheckboxListTile(
                       key: ValueKey('roster-legend-${definition.id}'),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                      ),
+                      contentPadding: EdgeInsets.zero,
                       value: _selectedRosterLegendIds.contains(definition.id),
                       onChanged: _saving || _loading
                           ? null
@@ -6010,7 +6008,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                               _selectedRosterLegendIds = ids;
                             }),
                       title: Text(
-                        '${definition.code} · ${definition.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
+                        definition.timeWindows.isEmpty
+                            ? definition.code
+                            : '${definition.code} · ${definition.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
                       ),
                       subtitle: Text(
                         [
@@ -6082,9 +6082,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       ))
                         CheckboxListTile(
                           key: ValueKey('supervisor-profile-${profile.id}'),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                          ),
+                          contentPadding: EdgeInsets.zero,
                           value: _selectedSupervisorIds.contains(profile.id),
                           onChanged: _saving || _loading
                               ? null
@@ -6313,6 +6311,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     required List<Widget> children,
   }) => Card(
     key: anchorKey,
+    margin: const EdgeInsets.symmetric(vertical: 6),
     clipBehavior: Clip.antiAlias,
     child: ExpansionTile(
       key: key,
