@@ -18,7 +18,7 @@
     <string name="month_widget_name">StudyShift · Month</string>
     <string name="work_summary_widget_name">StudyShift · Work summary</string>
     <string name="schedule_widget_unavailable">Schedule unavailable</string>
-    <string name="schedule_widget_open_app">Open StudyShift to refresh</string>
+    <string name="schedule_widget_open_app">Open StudyShift</string>
     <string name="schedule_widget_empty_work">No upcoming work shifts</string>
     <string name="schedule_widget_empty_study">No upcoming classes or deadlines</string>
     <string name="schedule_widget_empty_classes">No upcoming classes</string>

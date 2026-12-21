@@ -11,6 +11,14 @@ import kotlin.math.pow
 
 class WidgetFamilyConfigurationTest {
     @Test
+    fun previewStaysVisibleOnlyWhenSettingsRemainReachable() {
+        assertTrue(pinWidgetPreview(832, 1f, 179))
+        assertFalse(pinWidgetPreview(384, 1f, 179))
+        assertFalse(pinWidgetPreview(832, 1.75f, 179))
+        assertFalse(pinWidgetPreview(832, 1f, 520))
+    }
+
+    @Test
     fun launcherWorkSummaryPreviewDoesNotShowInventedHours() {
         val preview = File("src/main/res/layout/work_summary_widget_preview.xml").readText()
 

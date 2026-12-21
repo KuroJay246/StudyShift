@@ -109,3 +109,7 @@ internal fun widgetFixedFamilyPreviewDetail(content: Int, hasEvent: Boolean): St
         if (hasEvent) "Upcoming deadline" else "Add a deadline to see it here."
     else -> if (hasEvent) "Your next schedule event" else "Nothing scheduled yet"
 }
+
+// Reserve space for system bars, actions and at least three settings rows.
+internal fun pinWidgetPreview(heightDp: Int, fontScale: Float, allocatedHeightDp: Int): Boolean =
+    fontScale <= 1.3f && heightDp >= 680 && allocatedHeightDp.coerceAtLeast(240) <= heightDp - 420
