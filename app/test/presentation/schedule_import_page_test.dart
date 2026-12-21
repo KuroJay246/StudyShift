@@ -843,7 +843,7 @@ END:VCALENDAR''';
     final issues = find.byKey(const ValueKey('smart-import-group-issues'));
     expect(issues, findsOneWidget);
     expect(
-      find.textContaining('Choose one shift code for each unclear cell'),
+      find.textContaining('Correct each code or exclude the date'),
       findsOneWidget,
     );
     final top = tester.getTopLeft(issues).dy;
@@ -953,7 +953,7 @@ END:VCALENDAR''';
         await tester.tap(find.text('Review'));
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('Choose one shift code for each unclear cell'),
+          find.textContaining('Correct each code or exclude the date'),
           findsOneWidget,
         );
         await openImportSection(tester, 'smart-import-group-issues');
@@ -961,15 +961,16 @@ END:VCALENDAR''';
         await ensureImportListVisible(tester, correction);
 
         expect(
-          find.textContaining('1 roster cell needs review'),
+          find.textContaining('1 shift needs review'),
           findsOneWidget,
         );
         expect(
-          find.textContaining('Choose one shift code for each unclear cell'),
+          find.textContaining('Correct each code or exclude the date'),
           findsOneWidget,
         );
         expect(find.text('Save changes'), findsNothing);
         expect(find.text('Scanned code: A1'), findsOneWidget);
+        expect(find.text('Needs your decision'), findsNothing);
         expect(
           find.textContaining('roster date need a decision'),
           findsNothing,
@@ -7589,6 +7590,11 @@ Synthetic Agent Golf,A1,A1,VA
 
     expect(find.text('Reading your document'), findsOneWidget);
     expect(find.text('Reading image regions'), findsOneWidget);
+    expect(find.text('Opening file'), findsNothing);
+    expect(find.text('Preparing review'), findsNothing);
+    expect(find.textContaining('review the results before saving'), findsOneWidget);
+    await tester.tap(find.text('Show steps'));
+    await tester.pump();
     expect(find.text('Opening file'), findsOneWidget);
     expect(find.text('Complete'), findsOneWidget);
     expect(find.text('Not needed'), findsOneWidget);
@@ -7604,6 +7610,10 @@ Synthetic Agent Golf,A1,A1,VA
     expect(heading.style?.fontSize, lessThanOrEqualTo(20));
     expect(tester.takeException(), isNull);
 
+    await tester.tap(find.text('Hide steps'));
+    await tester.pump();
+    expect(find.text('Reading image regions'), findsOneWidget);
+    expect(find.text('Opening file'), findsNothing);
     await tester.tap(find.text('Cancel processing'));
     await tester.pump();
     expect(

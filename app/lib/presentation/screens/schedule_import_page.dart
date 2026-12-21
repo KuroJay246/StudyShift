@@ -484,6 +484,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   bool _loading = false;
   final Stopwatch _processingStopwatch = Stopwatch();
   Timer? _processingTimer;
+  final _elapsedLabel = ValueNotifier<String>('00:00 elapsed');
+  bool _showProcessingSteps = false;
   int _processingStepIndex = 0;
   bool _processingCancelRequested = false;
   final Set<int> _completedProcessingSteps = {};
@@ -1127,7 +1129,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           selected.bytes != null) {
         _setProcessingStage('Reading selectable text and page positions');
         final textLayer = await extractPdfTextLayer(selected.bytes!);
-        if (_processingCancelRequested) return;
+        if (!mounted || _processingCancelRequested) {
+          await _fileBridge.discardSelectedOcr();
+          return;
+        }
         selectablePdfTokens = textLayer?.tokens ?? const [];
         final completeTextOnlyRoster =
             textLayer != null &&
@@ -1207,9 +1212,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
       _setProcessingStage('Finding tables, rows and date columns');
       final sourceName = _batchSourceName(selected.name, append: append);
-      final zone = await ref.read(deviceTimeZoneIdProvider.future);
+      if (!mounted || _processingCancelRequested) return;
       final fileName = selected.name.toLowerCase();
       if (selected.extractedText case final extractedText?) {
+        final zone = await ref.read(deviceTimeZoneIdProvider.future);
+        if (!mounted || _processingCancelRequested) return;
         final isNamedRoster = fileName.contains('roster');
         final sourceType =
             !isNamedRoster && _isExamTimetable(selected.name, extractedText)
@@ -1314,6 +1321,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             .read(scheduleRepositoryProvider)
             .getItems();
         final byId = {for (final item in existingItems) item.id: item};
+        if (!mounted || _processingCancelRequested) return;
         final unusedExistingOcrItems = existingItems
             .where(_hasOcrProvenance)
             .toList();
@@ -1371,6 +1379,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final ScheduleImportSourceType sourceType;
       if (fileName.endsWith('.ics')) {
         sourceType = ScheduleImportSourceType.ics;
+        final zone = await ref.read(deviceTimeZoneIdProvider.future);
+        if (!mounted || _processingCancelRequested) return;
         final text = utf8.decode(selected.bytes!, allowMalformed: false);
         preview = await _parser.parse(
           text,
@@ -1391,6 +1401,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             await _newSupervisorProfiles(text),
             append: append,
           );
+          if (!mounted || _processingCancelRequested) return;
           _stageRosterGrid(
             matrix,
             sourceName: sourceName,
@@ -1446,6 +1457,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             await _newSupervisorProfiles(matrix.sourceText),
             append: append,
           );
+          if (!mounted || _processingCancelRequested) return;
           _stageRosterGrid(
             matrix,
             sourceName: sourceName,
@@ -1502,6 +1514,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final localLegends = await ref
           .read(workCodeLegendRepositoryProvider)
           .getItems();
+      if (!mounted || _processingCancelRequested) return;
       final reviewedProposals = [
         for (final proposal in preview.proposals)
           _withLocalLegendMeaning(proposal, localLegends),
@@ -1536,6 +1549,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _processingStopwatch
       ..reset()
       ..start();
+    _elapsedLabel.value = _processingElapsed;
+    _showProcessingSteps = false;
     _processingStepIndex = _processingStepFor(stage);
     _processingCancelRequested = false;
     _completedProcessingSteps.clear();
@@ -1547,8 +1562,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
     }
     if (mounted) setState(() => _loading = true);
+    // Ticking the clock must not rebuild the staged roster behind the overlay.
     _processingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (_processingStopwatch.isRunning) {
+        _elapsedLabel.value = _processingElapsed;
+      }
     });
   }
 
@@ -1699,28 +1717,41 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                           ],
                         ),
                         const SizedBox(height: 18),
-                        for (
-                          var index = 0;
-                          index < _processingSteps.length;
-                          index++
-                        )
-                          _processingStepRow(context, index),
+                        if (_showProcessingSteps)
+                          for (
+                            var index = 0;
+                            index < _processingSteps.length;
+                            index++
+                          )
+                            _processingStepRow(context, index)
+                        else
+                          _processingStepRow(context, _processingStepIndex),
                         const SizedBox(height: 16),
                         const LinearProgressIndicator(),
                         const SizedBox(height: 10),
                         Text(
                           _processingCancelRequested
                               ? 'Stopping after the current document read.'
-                              : 'Processing stays on this device. Larger files can take longer.',
+                              : 'Your file stays on this device. You can review the results before saving.',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         const SizedBox(height: 6),
-                        Row(
+                        ValueListenableBuilder<String>(
+                          valueListenable: _elapsedLabel,
+                          builder: (context, elapsed, _) => Text(
+                            elapsed,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
                           children: [
-                            Expanded(
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _showProcessingSteps = !_showProcessingSteps;
+                              }),
                               child: Text(
-                                _processingElapsed,
-                                style: Theme.of(context).textTheme.bodySmall,
+                                _showProcessingSteps ? 'Hide steps' : 'Show steps',
                               ),
                             ),
                             TextButton(
@@ -5773,7 +5804,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (target != null) {
       Scrollable.ensureVisible(
         target,
-        alignment: .1,
+        alignment: 0,
         duration: const Duration(milliseconds: 180),
       );
     } else if (_reviewScrollController.hasClients) {
@@ -5788,7 +5819,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (visible != null) {
           Scrollable.ensureVisible(
             visible,
-            alignment: .1,
+            alignment: 0,
             duration: const Duration(milliseconds: 180),
           );
         }
@@ -5895,7 +5926,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .length;
     final issueSummary = <String>[
       if (pendingRosterReviewCount > 0)
-        '$pendingRosterReviewCount roster cell${pendingRosterReviewCount == 1 ? '' : 's'} '
+        '$pendingRosterReviewCount shift${pendingRosterReviewCount == 1 ? '' : 's'} '
             '${pendingRosterReviewCount == 1 ? 'needs' : 'need'} review',
       if (_rows.any((row) => row.ambiguousMatch)) 'Ambiguous saved matches',
       if (_rosterLegendConflicts.isNotEmpty)
@@ -6272,16 +6303,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       title: Text('Ambiguous saved matches need a decision.'),
                     ),
                   if (_unresolvedRosterCells.isNotEmpty) ...[
-                    ListTile(
-                      leading: const Icon(Icons.help_outline_rounded),
-                      title: Text(
-                        '$pendingRosterReviewCount roster cell${pendingRosterReviewCount == 1 ? '' : 's'} '
-                        '${pendingRosterReviewCount == 1 ? 'needs' : 'need'} a decision',
+                    if (pendingRosterReviewCount > 0)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: Text('Correct each code or exclude the date to leave it out.'),
                       ),
-                      subtitle: const Text(
-                        'Choose one shift code for each unclear cell, or exclude it. The scan will not guess.',
-                      ),
-                    ),
                     for (
                       var index = 0;
                       index < _unresolvedRosterCells.length;
@@ -6414,7 +6440,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               : 'Code corrected; colour still needs your decision'
         : review.correctedCode != null
         ? 'Corrected to ${review.correctedCode}'
-        : 'Needs your decision';
+        : null;
     return Padding(
       key: ValueKey('roster-cell-review-$index'),
       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -6447,7 +6473,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       const Text(
                         'The code is recognized, but this colour has no confirmed meaning. If you cannot confirm it from the roster legend, exclude this cell.',
                       ),
-                    Text(stateLabel),
+                    if (stateLabel != null) Text(stateLabel),
                   ],
                 ),
               ),
@@ -7180,6 +7206,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   @override
   void dispose() {
     _draftSaveTimer?.cancel();
+    _elapsedLabel.dispose();
     _processingTimer?.cancel();
     if (_draftReady && _hasStagedImport) unawaited(_persistDraft());
     _rosterStaffSearchController.dispose();
