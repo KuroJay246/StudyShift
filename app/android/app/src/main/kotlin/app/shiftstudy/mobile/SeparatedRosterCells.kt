@@ -45,6 +45,17 @@ internal fun LocalScheduleRecognizer.readSeparatedCells(bitmap: Bitmap, first: L
         val rowChanges = mutableMapOf<LocalWord, List<LocalWord>>()
         for (word in cells) {
             val b = word.boundingBox
+            // OCR may emit punctuation in an entirely white gutter. Never
+            // strip punctuation from a printed code or a colored marker.
+            if (b.width() in 1..pitch && b.height() in 1..4 * h &&
+                b.left >= 0 && b.right <= bitmap.width && b.top >= 0 && b.bottom <= bitmap.height &&
+                isBlankGutter(word.text, b.width(), b.height()) { x, y ->
+                    bitmap.getPixel(b.left + x, b.top + y)
+                }
+            ) {
+                rowChanges[word] = emptyList()
+                continue
+            }
             if (b.height() !in h / 2..h * 2 || b.width() !in 1..pitch * 4 ||
                 b.left < 0 || b.right > bitmap.width || b.top < 0 || b.bottom > bitmap.height
             ) continue
@@ -222,4 +233,17 @@ private fun LocalScheduleRecognizer.legendWords(
         aligned[original] = listOf(word.copy(boundingBox = original.boundingBox))
     }
     return aligned
+}
+
+internal inline fun isBlankGutter(
+    text: String,
+    width: Int,
+    height: Int,
+    pixel: (Int, Int) -> Int,
+): Boolean {
+    if (text.isEmpty() || text.any { it != '~' } || width <= 0 || height <= 0) return false
+    for (y in 0 until height) for (x in 0 until width) {
+        if (pixel(x, y) != Color.WHITE) return false
+    }
+    return true
 }

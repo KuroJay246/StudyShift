@@ -20,4 +20,11 @@ class SeparatedRosterCellsTest {
         }
         assertFalse(isOrderedDateRow((1..15).filter { it != 10 }))
     }
+
+    @Test fun ignoreOnlyEmptyGutters() {
+        assertTrue(isBlankGutter("~~", 11, 42) { _, _ -> -1 })
+        assertFalse(isBlankGutter("X~", 11, 42) { _, _ -> -1 })
+        assertFalse(isBlankGutter("~~", 11, 42) { x, y -> if (x == 10 && y == 41) -2 else -1 })
+        assertFalse(isBlankGutter("~", 11, 42) { _, _ -> 0 })
+    }
 }
