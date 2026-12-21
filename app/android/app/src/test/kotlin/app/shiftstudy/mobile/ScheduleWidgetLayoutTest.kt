@@ -9,6 +9,16 @@ import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
     @Test
+    fun rosterWindowDoesNotStartOrResumeWork() {
+        val session = WidgetActualWork(2, "paused", false)
+        assertEquals("Scheduled now", widgetOngoingLabel("work", null))
+        assertEquals("Paused", widgetOngoingLabel("work", session))
+        assertEquals("Working", widgetOngoingLabel("work", session.copy(state = "active")))
+        assertEquals("Finished", widgetOngoingLabel("work", session.copy(state = "completed")))
+        assertEquals("In progress", widgetOngoingLabel("classSession", null))
+    }
+
+    @Test
     fun widgetTimeLabelsFollowAndroidHourFormat() {
         val afternoon = LocalTime.of(14, 30)
         assertEquals("14:30", afternoon.format(widgetTimeFormatter(true)))

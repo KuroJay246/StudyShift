@@ -742,7 +742,7 @@ internal object ScheduleWidgetViews {
                         ) {
                             context.getString(R.string.schedule_widget_all_day_deadline)
                         } else if (ongoing) {
-                            context.getString(R.string.schedule_widget_in_progress_short)
+                            widgetOngoingLabel(next.optString("kind"), parseActualWork(next.optJSONObject("actualWork")))
                         } else {
                             val minutes = ((nextStart - nowMillis) / 60_000).coerceAtLeast(0)
                             val remaining = if (minutes >= 60) {
@@ -793,14 +793,13 @@ internal object ScheduleWidgetViews {
                     val endsAt = Instant.ofEpochMilli(nextEnd)
                         .atZone(ZoneId.systemDefault())
                         .format(timeFormatter(context))
-                    context.getString(
-                        if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) {
-                            R.string.schedule_widget_ends_at
-                        } else {
-                            R.string.schedule_widget_in_progress
-                        },
-                        endsAt,
-                    )
+                    val end = context.getString(R.string.schedule_widget_ends_at, endsAt)
+                    if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) {
+                        end
+                    } else {
+                        val label = widgetOngoingLabel(next.optString("kind"), parseActualWork(next.optJSONObject("actualWork")))
+                        "$label · $end"
+                    }
                 } else if (startTime.toLocalDate() == endTime.toLocalDate()) {
                     "$formattedTime – ${endTime.format(timeFormatter(context))}"
                 } else {
@@ -1295,10 +1294,12 @@ internal object ScheduleWidgetViews {
         } else if (line.startMillis == null || line.endMillis == null) {
             context.getString(R.string.schedule_widget_all_day)
         } else if (line.ongoing) {
-            context.getString(
-                R.string.schedule_widget_in_progress,
-                Instant.ofEpochMilli(line.endMillis).atZone(ZoneId.systemDefault()).format(timeFormatter(context)),
-            )
+            val end = Instant.ofEpochMilli(line.endMillis).atZone(ZoneId.systemDefault()).format(timeFormatter(context))
+            val label = widgetOngoingLabel(line.event.kind, line.event.actualWork)
+            // Paused/finished state is already included beside the tracked duration.
+            val endsAt = context.getString(R.string.schedule_widget_ends_at, end)
+            if (line.event.actualWork?.state in setOf("paused", "completed")) endsAt
+            else "$label · $endsAt"
         } else {
             val start = Instant.ofEpochMilli(line.startMillis).atZone(ZoneId.systemDefault())
             val end = Instant.ofEpochMilli(line.endMillis).atZone(ZoneId.systemDefault())

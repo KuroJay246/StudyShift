@@ -34,6 +34,15 @@ internal fun formatWidgetTrackedDuration(minutes: Int): String {
     }
 }
 
+// A scheduled interval alone says nothing about whether work has started.
+internal fun widgetOngoingLabel(kind: String, work: WidgetActualWork?): String =
+    if (kind != "work") "In progress" else when (work?.state) {
+        "active" -> "Working"
+        "paused" -> "Paused"
+        "completed" -> "Finished"
+        else -> "Scheduled now"
+    }
+
 internal fun widgetActualWorkDetail(actualWork: WidgetActualWork?, includeState: Boolean = true): String? {
     actualWork ?: return null
     val duration = formatWidgetTrackedDuration(actualWork.actualMinutes)
