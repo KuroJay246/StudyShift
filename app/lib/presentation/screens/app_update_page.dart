@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:io';
+
+import '../../platform/background_update.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -45,6 +48,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   AndroidUpdateCheckResult? _result;
   AndroidReleaseManifest? _release;
   UpdateDownloadCancellation? _cancellation;
+  BackgroundUpdate? _transfer;
   File? _downloadedFile;
   String? _error;
   String? _installerReturnMessage;
@@ -82,7 +86,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _cancellation?.cancel();
+    if (_transfer == null) _cancellation?.cancel();
     super.dispose();
   }
 
@@ -124,6 +128,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         _downloadedFile = restore.file;
         _needsFreshDownload = restore.hadPending && restore.file == null;
       });
+      if (restore.file == null && Platform.isAndroid) {
+        unawaited(_download(attachOnly: true));
+      }
     } on Object catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
     }
@@ -187,6 +194,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         _downloadedFile = pendingFile;
         _needsFreshDownload = pendingHadFile && pendingFile == null;
       });
+      if (pendingFile == null && Platform.isAndroid && !skipped) {
+        unawaited(_download(attachOnly: true));
+      }
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _error = _friendlyError(error));
@@ -195,35 +205,63 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     }
   }
 
-  Future<void> _download() async {
+  Future<void> _download({bool attachOnly = false}) async {
     final release = _release;
     if (release == null || _downloading) return;
     final cancellation = UpdateDownloadCancellation();
-    setState(() {
-      _downloading = true;
-      _needsFreshDownload = false;
-      _downloadedBytes = 0;
-      _downloadTotal = release.apkSizeBytes;
-      _downloadedFile = null;
-      _error = null;
-    });
     _cancellation = cancellation;
     try {
       final service = await _getService();
-      final file = await service.download(
-        release,
-        cancellation: cancellation,
-        onProgress: (received, total) {
-          if (!mounted) return;
-          setState(() {
-            _downloadedBytes = received;
-            _downloadTotal = total;
-          });
-        },
-      );
-      await _pendingApkStore().save(file, release);
+      if (!mounted || _cancellation != cancellation) return;
+      final transfer = Platform.isAndroid
+          ? BackgroundUpdate(release, service)
+          : null;
+      if (attachOnly && await transfer?.progress() == null) {
+        // Completion may race the initial cache lookup.
+        if (transfer != null && await transfer.file.exists()) {
+          await service.verifyDownloadedApk(transfer.file, release);
+          if (mounted) await _pendingApkStore().save(transfer.file, release);
+          if (mounted && _release == release && _cancellation == cancellation) {
+            setState(() => _downloadedFile = transfer.file);
+          }
+        }
+        return;
+      }
+      if (!mounted || _cancellation != cancellation || _release != release) {
+        return;
+      }
+      _transfer = transfer;
+      setState(() {
+        _downloading = true;
+        _needsFreshDownload = false;
+        _downloadedBytes = 0;
+        _downloadTotal = release.apkSizeBytes;
+        _downloadedFile = null;
+        _error = null;
+      });
+      void progress(int received, int total) {
+        if (!mounted) return;
+        setState(() {
+          _downloadedBytes = received;
+          _downloadTotal = total;
+        });
+      }
+
+      if (!attachOnly) await transfer?.start();
+      final file = transfer == null
+          ? await service.download(
+              release,
+              cancellation: cancellation,
+              onProgress: progress,
+            )
+          : await transfer.wait(
+              attached: () => mounted,
+              cancellation: cancellation,
+              onProgress: progress,
+            );
       if (!mounted) return;
-      setState(() => _downloadedFile = file);
+      await _pendingApkStore().save(file, release);
+      if (mounted) setState(() => _downloadedFile = file);
     } on UpdateDownloadCancelled {
       if (mounted) {
         setState(() => _error = 'Download cancelled. You can try again.');
@@ -231,13 +269,17 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     } on Object catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
     } finally {
-      _cancellation = null;
-      if (mounted) setState(() => _downloading = false);
+      if (_cancellation == cancellation) {
+        _transfer = null;
+        _cancellation = null;
+        if (mounted) setState(() => _downloading = false);
+      }
     }
   }
 
   Future<void> _cancelDownload() async {
     _cancellation?.cancel();
+    await _transfer?.cancel();
   }
 
   Future<void> _skipVersion() async {
@@ -429,7 +471,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                       const SizedBox(height: 16),
                       const LinearProgressIndicator(),
                       const SizedBox(height: 8),
-                      const Text('Checking for updates…'),
+                      const Text('Checking for updatesâ€¦'),
                     ] else ...[
                       const SizedBox(height: 12),
                       if (_release == null || _skippedAnnouncement)
@@ -547,7 +589,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.install_mobile_rounded),
-                      label: const Text('Download complete · Install'),
+                      label: const Text('Download complete Â· Install'),
                     ),
                     TextButton(
                       onPressed: _notNow,
@@ -561,7 +603,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
                     _error ??
-                        'The previous download can’t be used for this update.',
+                        'The previous download canâ€™t be used for this update.',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: _error == null
                           ? theme.colorScheme.onSurfaceVariant
@@ -690,7 +732,7 @@ class _ReleaseAnnouncement extends StatelessWidget {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('•  '),
+                        const Text('â€¢  '),
                         Expanded(child: Text(note)),
                       ],
                     ),

@@ -51,6 +51,8 @@ function Assert-ExactSet([string]$Label, [string[]]$Expected, [string[]]$Actual)
 }
 
 $expectedPermissions = @(
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     'android.permission.INTERNET',
     'android.permission.REQUEST_INSTALL_PACKAGES',
     'android.permission.ACCESS_COARSE_LOCATION',
@@ -147,6 +149,7 @@ foreach ($privateName in @(
     "$expectedComponentNamespace.ScheduleWidgetRefreshReceiver",
     "$expectedComponentNamespace.ScheduledNotificationRecoveryReceiver",
     "$expectedComponentNamespace.UpdateInstallStatusReceiver",
+    "$expectedComponentNamespace.UpdateDownloadService",
     "$expectedComponentNamespace.ScheduleOcrService",
     'com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver'
 )) {

@@ -237,6 +237,18 @@ class MainActivity : FlutterActivity() {
                             ),
                         )
                     }
+                    "downloadUpdate", "updateProgress", "cancelUpdate" -> {
+                        try {
+                            val arg = requireNotNull(call.arguments as? String)
+                            when (call.method) {
+                                "downloadUpdate" -> UpdateDownloadService.start(this, arg)
+                                "cancelUpdate" -> UpdateDownloadService.cancel(arg)
+                            }
+                            result.success(if (call.method == "updateProgress") UpdateDownloadService.progress(arg) else null)
+                        } catch (_: Exception) {
+                            result.error("UPDATE_TRANSFER", "Could not start the update download.", null)
+                        }
+                    }
                     "canInstallPackages" -> result.success(packageManager.canRequestPackageInstalls())
                     "updateDirectory" -> {
                         try {
