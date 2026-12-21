@@ -3239,7 +3239,11 @@ Taylor Reed
 
     expect(find.text('Save changes'), findsNothing);
     await jumpToSmartImportListStart(tester);
-    expect(find.text('Nothing is ready to save'), findsOneWidget);
+    expect(find.text('No changes selected'), findsOneWidget);
+    expect(
+      find.text('Select the events you want to save below.'),
+      findsOneWidget,
+    );
     expect(await ScheduleRepository(database).getItems(), isEmpty);
     expect(tester.takeException(), isNull);
   });
@@ -3403,6 +3407,10 @@ Taylor Reed
     expect(row.onChanged, isNull);
     await jumpToSmartImportListStart(tester);
     expect(find.text('Nothing is ready to save'), findsOneWidget);
+    expect(
+      find.textContaining('More than one saved event matches.'),
+      findsOneWidget,
+    );
     expect(
       find.byKey(const ValueKey('smart-import-save-changes')),
       findsNothing,

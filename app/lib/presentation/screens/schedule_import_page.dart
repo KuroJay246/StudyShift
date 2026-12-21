@@ -5847,11 +5847,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         manualSupervisorProfiles.isNotEmpty;
     final hasPendingRows =
         !hasChanges &&
-        scheduleRows.any((row) {
+        _rows.any((row) {
+          if (row.coworkerOnly || row.ambiguousMatch) return false;
           final existing = row.existing;
           return existing == null ||
               _importedScheduleChanges(existing, row.proposal.item).isNotEmpty;
         });
+    final studyOnly = scheduleRows.isEmpty && studyRows.isNotEmpty;
+    final hasAmbiguousMatch = _rows.any((row) => row.ambiguousMatch);
     final pendingRosterReviewCount = _unresolvedRosterCells
         .where((cell) => !cell.isResolved)
         .length;
@@ -5967,7 +5970,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                         ? 'Coworker change needs review'
                         : hasPendingRows
                         ? 'No changes selected'
-                        : scheduleRows.isNotEmpty
+                        : hasAmbiguousMatch
+                        ? 'Nothing is ready to save'
+                        : scheduleRows.isNotEmpty || studyOnly
                         ? 'No new changes found'
                         : 'Nothing is ready to save',
                   ),
@@ -5975,7 +5980,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     relationshipOnlyCount > 0
                         ? 'Select the coworker row below to confirm the replacement, then save. Nothing changes until you do.'
                         : hasPendingRows
-                        ? 'Review the shifts below and select the changes you want to save.'
+                        ? studyOnly
+                              ? 'Select the events you want to save below.'
+                              : 'Select the changes you want to save below.'
+                        : hasAmbiguousMatch
+                        ? 'More than one saved event matches. Review the events below before importing.'
+                        : studyOnly
+                        ? 'These events are already saved.'
                         : scheduleRows.isNotEmpty
                         ? 'This schedule is already saved. Its shifts and coworker links will stay unchanged.'
                         : 'There are no schedule, shift-code or supervisor changes to apply. Review skipped items or go back to correct the dates or staff row.',
