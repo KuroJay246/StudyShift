@@ -9,6 +9,21 @@ import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
     @Test
+    fun nextEventUsesCalendarDatesAndAvoidsZeroMinuteCountdown() {
+        val zone = java.time.ZoneId.of("America/Barbados")
+        val now = LocalDate.of(2026, 12, 14).atTime(12, 15).atZone(zone)
+        fun label(at: java.time.ZonedDateTime) =
+            nextEventTiming(now.toInstant().toEpochMilli(), at.toInstant().toEpochMilli(), zone)
+        assertEquals("Starts in under a minute", label(now.plusSeconds(45)))
+        assertEquals("In 15m", label(now.plusMinutes(15)))
+        assertEquals("In 1h", label(now.plusHours(1)))
+        assertEquals("In 2h 15m", label(now.plusMinutes(135)))
+        assertEquals("In 10h", label(now.plusHours(10)))
+        assertEquals("Tomorrow", label(now.plusHours(12)))
+        assertEquals("In 2 days", label(now.plusHours(44).plusMinutes(45)))
+    }
+
+    @Test
     fun rosterWindowDoesNotStartOrResumeWork() {
         val session = WidgetActualWork(2, "paused", false)
         assertEquals("Scheduled now", widgetOngoingLabel("work", null))

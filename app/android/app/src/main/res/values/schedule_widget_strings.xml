@@ -49,7 +49,6 @@
     <string name="schedule_widget_no_upcoming_today_compact">Nothing more today</string>
     <string name="schedule_widget_more_events">+%1$d more</string>
     <string name="schedule_widget_event">Upcoming event</string>
-    <string name="schedule_widget_next_up_in">Next up · in %1$s</string>
     <string name="schedule_widget_in_progress_short">In progress</string>
     <string name="schedule_widget_work">Work</string>
     <string name="schedule_widget_study">Study</string>

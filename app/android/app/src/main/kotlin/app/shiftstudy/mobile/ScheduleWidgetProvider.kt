@@ -744,13 +744,7 @@ internal object ScheduleWidgetViews {
                         } else if (ongoing) {
                             widgetOngoingLabel(next.optString("kind"), parseActualWork(next.optJSONObject("actualWork")))
                         } else {
-                            val minutes = ((nextStart - nowMillis) / 60_000).coerceAtLeast(0)
-                            val remaining = if (minutes >= 60) {
-                                "${minutes / 60}h ${minutes % 60}m"
-                            } else {
-                                "${minutes}m"
-                            }
-                            context.getString(R.string.schedule_widget_next_up_in, remaining)
+                            nextEventTiming(nowMillis, nextStart, ZoneId.systemDefault())
                         }
                     } else {
                         context.resources.getQuantityString(
