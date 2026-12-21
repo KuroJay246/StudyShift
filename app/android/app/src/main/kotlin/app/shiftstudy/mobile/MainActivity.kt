@@ -151,7 +151,7 @@ class MainActivity : FlutterActivity() {
                 Thread({
                     try {
                         val document = ScheduleOcrReader.extract(
-                            contentResolver,
+                            applicationContext,
                             Uri.fromFile(fixture),
                             "synthetic-color-roster.pdf",
                             rosterTable = true,

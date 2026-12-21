@@ -1,6 +1,7 @@
 package app.shiftstudy.mobile
 
 import android.content.ContentResolver
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,43 +11,32 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import com.google.mlkit.vision.text.Text
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.TimeUnit
 import java.util.UUID
 import kotlin.math.absoluteValue
 
 internal object ScheduleOcrReader {
     private const val MAX_PAGES = 12
     private const val MAX_DIMENSION = 1800
-    // Keep the full-page first pass below ML Kit's timeout on slower emulators.
+    // Keep the full-page first pass below the recognition time limit on slower emulators.
     // Dense roster regions are separately enlarged by the strip pass below.
     private const val MAX_PDF_DIMENSION = 3200
     private const val MAX_TEXT_CHARS = 500_000
     private const val MAX_PDF_OCR_WORK_PIXELS = 80_000_000L
 
     fun extract(
-        resolver: ContentResolver,
+        context: Context,
         uri: Uri,
         name: String,
         rosterTable: Boolean = false,
         forceVisualVerification: Boolean = false,
-        initializeRecognizer: (() -> Unit)? = null,
     ): OcrDocument {
-        var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
+        val resolver = context.contentResolver
+        var recognizer: LocalScheduleRecognizer? = null
         val getRecognizer = {
-            recognizer ?: run {
-                initializeRecognizer?.invoke()
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
-                    recognizer = it
-                }
-            }
+            recognizer ?: LocalScheduleRecognizer(context, MAX_TEXT_CHARS).also { recognizer = it }
         }
         val extractionRunId = UUID.randomUUID().toString()
         return try {
@@ -75,7 +65,7 @@ internal object ScheduleOcrReader {
     private fun extractImage(
         resolver: ContentResolver,
         uri: Uri,
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        recognizer: LocalScheduleRecognizer,
         rosterTable: Boolean,
         extractionRunId: String,
     ): OcrDocument {
@@ -102,7 +92,7 @@ internal object ScheduleOcrReader {
     private fun extractPdf(
         resolver: ContentResolver,
         uri: Uri,
-        recognizer: () -> com.google.mlkit.vision.text.TextRecognizer,
+        recognizer: () -> LocalScheduleRecognizer,
         rosterTable: Boolean,
         forceVisualVerification: Boolean,
         extractionRunId: String,
@@ -214,7 +204,7 @@ internal object ScheduleOcrReader {
     }
 
     private fun Bitmap.useOcr(
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        recognizer: LocalScheduleRecognizer,
         page: Int,
         rosterTable: Boolean = false,
         extractionRunId: String,
@@ -231,8 +221,12 @@ internal object ScheduleOcrReader {
         }
         val input = if (bounds.top == 0 && bounds.bottomExclusive == height) this
             else Bitmap.createBitmap(this, 0, bounds.top, width, bounds.bottomExclusive - bounds.top)
+        var isolatedGrid = false
         val recognized = try {
-            Tasks.await(recognizer.process(InputImage.fromBitmap(input, 0)), 60, TimeUnit.SECONDS)
+            val first = recognizer.recognize(input, rosterTable)
+            val grid = if (rosterTable) recognizer.readSeparatedCells(input, first) else null
+            isolatedGrid = grid != null
+            grid ?: first
         } finally {
             if (input !== this) input.recycle()
         }
@@ -251,7 +245,7 @@ internal object ScheduleOcrReader {
             sourceStripHeight = bounds.bottomExclusive - bounds.top,
             extractionRunId = extractionRunId,
         ).toMutableList()
-        if (rosterTable) tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds))
+        if (rosterTable && !isolatedGrid) tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds))
         val deduplicated = deduplicateOcrTokens(tokens)
         requireTokenLimit(deduplicated.size, MAX_TOKENS)
         val visualRegions = if (rosterTable) {
@@ -332,7 +326,7 @@ internal object ScheduleOcrReader {
     }
 
     private fun PdfRenderer.Page.toRasterOcrDocument(
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        recognizer: LocalScheduleRecognizer,
         pageIndex: Int,
         width: Int,
         height: Int,
@@ -361,7 +355,7 @@ internal object ScheduleOcrReader {
     }
 
     private fun Bitmap.recognizeRosterStrips(
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        recognizer: LocalScheduleRecognizer,
         page: Int,
         extractionRunId: String,
         bounds: OcrStrip,
@@ -386,11 +380,7 @@ internal object ScheduleOcrReader {
                 Bitmap.createScaledBitmap(crop, size.width, size.height, true)
             }
             try {
-                val recognized = Tasks.await(
-                    recognizer.process(InputImage.fromBitmap(scaled, 0)),
-                    60,
-                    TimeUnit.SECONDS,
-                )
+                val recognized = recognizer.recognize(scaled, roster = true)
                 result.addAll(
                     recognized.toTokens(
                         page = page,
@@ -402,7 +392,7 @@ internal object ScheduleOcrReader {
                         pageHeight = height,
                         sourceStripHeight = stripHeight,
                         extractionRunId = extractionRunId,
-                        recognitionPassName = "mlkit-roster-strip-page-$page-top-${strip.top}",
+                        recognitionPassName = "tesseract-roster-strip-page-$page-top-${strip.top}",
                         source = "regionOcr",
                     ),
                 )
@@ -416,7 +406,7 @@ internal object ScheduleOcrReader {
         return deduplicated
     }
 
-    private fun Text.toTokens(
+    private fun LocalText.toTokens(
         page: Int,
         width: Int,
         height: Int,
@@ -427,14 +417,12 @@ internal object ScheduleOcrReader {
         pageHeight: Int = height,
         sourceStripHeight: Int = pageHeight,
         extractionRunId: String,
-        recognitionPassName: String = "mlkit-full-page-page-$page",
+        recognitionPassName: String = "tesseract-full-page-page-$page",
         source: String = "fullPageOcr",
     ): List<OcrTextToken> =
-        textBlocks.asSequence()
-            .flatMap { it.lines.asSequence() }
-            .flatMap { it.elements.asSequence() }
+        words.asSequence()
             .mapNotNull { element ->
-                val box = element.boundingBox ?: return@mapNotNull null
+                val box = element.boundingBox
                 if (element.text.isBlank()) return@mapNotNull null
                 OcrTextToken(
                     text = element.text,

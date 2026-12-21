@@ -101,7 +101,7 @@ class SecurityPrivacyPage extends ConsumerWidget {
                   leading: Icon(Icons.document_scanner_outlined),
                   title: Text('Smart Import'),
                   subtitle: Text(
-                    'ML Kit may send technical metrics to Google.',
+                    'Text recognition runs offline on this device.',
                   ),
                 ),
                 SettingsNavigationRow(

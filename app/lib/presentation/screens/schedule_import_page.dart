@@ -1151,7 +1151,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               );
       }
       if (selected.requiresOcr) {
-        if (!await _confirmOcrMetrics()) {
+        if (!await _confirmLocalRecognition()) {
           await _fileBridge.discardSelectedOcr();
           if (mounted) setState(() => _appendIncoming = false);
           return;
@@ -2881,7 +2881,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         (savedEmployer.isNotEmpty && savedEmployer == proposedEmployer);
   }
 
-  Future<bool> _confirmOcrMetrics() async {
+  Future<bool> _confirmLocalRecognition() async {
     // Time spent reading and deciding on this disclosure is not document
     // processing time. Keep the progress display honest while it is open.
     final wasRunning = _processingStopwatch.isRunning;
@@ -2892,7 +2892,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         title: const Text('Document privacy'),
         content: const Text(
           'StudyShift reads this file on device. '
-          'Google may receive technical usage metrics from ML Kit. '
+          'Text recognition works offline. '
           'Your document and recognized text are not sent.',
         ),
         actions: [

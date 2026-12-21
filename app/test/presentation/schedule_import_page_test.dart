@@ -3488,7 +3488,7 @@ Taylor Reed
     );
     expect(
       find.textContaining(
-        'Google may receive technical usage metrics from ML Kit',
+        'Text recognition works offline',
       ),
       findsOneWidget,
     );

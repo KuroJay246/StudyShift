@@ -1,3 +1,4 @@
 
 *.pdf binary
+*.traineddata binary
 *.wasm binary

@@ -1,7 +1,6 @@
 package app.shiftstudy.mobile
 
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -11,7 +10,6 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
-import com.google.mlkit.common.MlKit
 import java.io.IOException
 import java.util.concurrent.TimeoutException
 
@@ -49,16 +47,11 @@ internal class ScheduleOcrService : Service() {
                 throw IOException("The selected document could not be opened.")
             }
             val document = ScheduleOcrReader.extract(
-                contentResolver,
+                applicationContext,
                 uri,
                 name,
                 rosterTable = data.getBoolean(KEY_ROSTER_TABLE),
                 forceVisualVerification = data.getBoolean(KEY_FORCE_VISUAL_VERIFICATION),
-                initializeRecognizer = {
-                    // The isolated process has no ML Kit initializer provider.
-                    // Selectable PDFs do not need the recognizer at all.
-                    ScheduleOcrMlKitInitializer.initialize(applicationContext)
-                },
             )
             result.data.putString(KEY_TEXT, document.text)
             result.data.putString(KEY_EXTRACTION_ID, document.extractionRunId)
@@ -101,14 +94,6 @@ internal class ScheduleOcrService : Service() {
         const val KEY_ERROR = "error"
         const val ERROR_VISUAL_VERIFICATION_TIMEOUT = "visual_verification_timeout"
         const val ERROR_OCR_FAILED = "ocr_failed"
-    }
-}
-
-private object ScheduleOcrMlKitInitializer {
-    private val gate = ProcessInitializationGate()
-
-    fun initialize(context: Context) {
-        gate.initialize { MlKit.initialize(context) }
     }
 }
 

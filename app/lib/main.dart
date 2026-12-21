@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +20,21 @@ Future<void> downloadStudyShiftUpdate(List<String> args) => runUpdateWorker(args
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    LicenseRegistry.addLicense(() async* {
+      for (final name in const [
+        'Tesseract4Android',
+        'Tesseract',
+        'tessdata_fast',
+        'Leptonica',
+        'libjpeg',
+        'libpng',
+      ]) {
+        final text = await rootBundle.loadString('assets/ocr/$name.txt');
+        yield LicenseEntryWithLineBreaks([name], text);
+      }
+    });
+  }
   final startupAppearance = StartupAppearanceBridge.fromEntrypointArgs(args);
   runApp(ProviderScope(child: MainApp(startupAppearance: startupAppearance)));
 }

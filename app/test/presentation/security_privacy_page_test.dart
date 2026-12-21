@@ -53,7 +53,7 @@ void main() {
     await pumpPage(tester);
 
     expect(
-      find.text('ML Kit may send technical metrics to Google.'),
+      find.text('Text recognition runs offline on this device.'),
       findsOneWidget,
     );
     await tester.drag(find.byType(ListView), const Offset(0, -360));
@@ -63,13 +63,13 @@ void main() {
 
     expect(
       find.textContaining(
-        'does not send the document or recognized roster text to Google',
+        'The document and recognized text stay on your device',
       ),
       findsOneWidget,
     );
     expect(
       find.textContaining(
-        'device and app details, processing time, and image size',
+        'Text recognition uses a bundled offline model',
       ),
       findsOneWidget,
     );

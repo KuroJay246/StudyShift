@@ -61,9 +61,11 @@ $expectedPermissions = @(
     'com.android.alarm.permission.SET_ALARM',
     'android.permission.VIBRATE',
     'android.permission.POST_NOTIFICATIONS',
-    "$expectedApplicationId.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-    'android.permission.ACCESS_NETWORK_STATE'
+    "$expectedApplicationId.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 )
+if ($manifest.OuterXml -match 'com\.google\.(mlkit|android\.datatransport)\.') {
+    throw 'Unexpected ML Kit or diagnostic transport component in the merged manifest.'
+}
 $permissionNodes = @($manifest.SelectNodes('/manifest/*[starts-with(local-name(), "uses-permission")]'))
 $actualPermissions = @($permissionNodes | ForEach-Object { Get-AndroidAttribute $_ 'name' })
 Assert-ExactSet 'uses-permission' $expectedPermissions $actualPermissions
