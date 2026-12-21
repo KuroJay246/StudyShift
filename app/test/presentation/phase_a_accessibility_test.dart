@@ -113,7 +113,7 @@ void main() {
           ),
         );
         await _action(tester, 'Show update');
-        await _action(tester, 'Download update', tap: false);
+        await _action(tester, 'Update', tap: false);
         await _action(tester, 'Skip this version');
         await _action(tester, 'Keep update');
         await _action(tester, 'Not now');

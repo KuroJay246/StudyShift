@@ -123,7 +123,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         release,
         await _getService(),
       );
-      if (!mounted) return;
+      if (!mounted || _downloading || _installing || _downloadedFile != null) return;
       setState(() {
         _downloadedFile = restore.file;
         _needsFreshDownload = restore.hadPending && restore.file == null;
@@ -207,7 +207,10 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
 
   Future<void> _download({bool attachOnly = false}) async {
     final release = _release;
-    if (release == null || _downloading) return;
+    if (release == null || _downloading || _installing || _cancellation != null) {
+      return;
+    }
+    if (!attachOnly) setState(() => _downloading = true);
     final cancellation = UpdateDownloadCancellation();
     _cancellation = cancellation;
     try {
@@ -261,7 +264,13 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
             );
       if (!mounted) return;
       await _pendingApkStore().save(file, release);
-      if (mounted) setState(() => _downloadedFile = file);
+      if (!mounted || _release != release || cancellation.isCancelled) return;
+      setState(() {
+        _downloadedFile = file;
+        _downloading = false;
+      });
+      // Only continue a foreground tap. Restoring a file is not install intent.
+      if (!attachOnly && _canPresentInstaller) await _install();
     } on UpdateDownloadCancelled {
       if (mounted) {
         setState(() => _error = 'Download cancelled. You can try again.');
@@ -318,6 +327,11 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     }
   }
 
+  bool get _canPresentInstaller =>
+      mounted &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.of(context)?.isCurrent == true;
+
   Future<void> _install() async {
     final release = _release;
     final file = _downloadedFile;
@@ -329,10 +343,12 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     });
     try {
       await (await _getService()).verifyDownloadedApk(file, release);
+      if (!_canPresentInstaller) return;
       if (!await widget.updateBridge.canInstallPackages()) {
         if (mounted) setState(() => _installPermissionRequired = true);
         return;
       }
+      if (!_canPresentInstaller) return;
       await widget.updateBridge.installVerifiedApk(
         path: file.path,
         applicationId: release.applicationId,
@@ -439,7 +455,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.automaticAnnouncement
+          widget.automaticAnnouncement && _release != null
               ? 'New version available'
               : 'App updates',
         ),
@@ -447,7 +463,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       body: ListView(
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
         children: [
-          if (!widget.automaticAnnouncement)
+          if (!widget.automaticAnnouncement || _release == null)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(StudyShiftSpacing.x4),
@@ -589,12 +605,13 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.install_mobile_rounded),
-                      label: const Text('Download complete · Install'),
+                      label: Text(_installing ? 'Preparing update…' : 'Install update'),
                     ),
-                    TextButton(
-                      onPressed: _notNow,
-                      child: const Text('Install later'),
-                    ),
+                    if (!_installing)
+                      TextButton(
+                        onPressed: _notNow,
+                        child: const Text('Install later'),
+                      ),
                   ],
                 ),
             ] else ...[
@@ -611,20 +628,19 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                     ),
                   ),
                 ),
+              FilledButton.icon(
+                onPressed: _download,
+                icon: const Icon(Icons.download_rounded),
+                label: const Text('Update'),
+              ),
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
                 children: [
-                  FilledButton.icon(
-                    onPressed: _download,
-                    icon: const Icon(Icons.download_rounded),
-                    label: const Text('Download update'),
-                  ),
-                  OutlinedButton(
+                  TextButton(onPressed: _notNow, child: const Text('Not now')),
+                  TextButton(
                     onPressed: _skipVersion,
                     child: const Text('Skip this version'),
                   ),
-                  TextButton(onPressed: _notNow, child: const Text('Not now')),
                 ],
               ),
             ],

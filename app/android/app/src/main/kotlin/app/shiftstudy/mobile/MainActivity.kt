@@ -286,28 +286,31 @@ class MainActivity : FlutterActivity() {
                         ) {
                             result.error("INVALID_UPDATE", "The verified update details are incomplete.", null)
                         } else {
-                            try {
-                                StudyShiftUpdateInstaller.validateAndOpen(
-                                    this,
-                                    apkPath,
-                                    targetPackage,
-                                    version,
-                                    versionCode,
-                                    minimumSdk,
-                                    architectures,
-                                    certificate,
-                                    checksum,
-                                )
-                                result.success(true)
-                            } catch (error: SecurityException) {
-                                result.error("UPDATE_SECURITY_CHECK", error.message, null)
-                            } catch (error: IllegalArgumentException) {
-                                result.error("UPDATE_VALIDATION", error.message, null)
-                            } catch (error: ActivityNotFoundException) {
-                                result.error("INSTALLER_UNAVAILABLE", "Android could not open its package installer.", null)
-                            } catch (error: Exception) {
-                                result.error("UPDATE_FAILED", error.message, null)
-                            }
+                            // Hashing, package inspection and session writes can take seconds.
+                            Thread({
+                                try {
+                                    StudyShiftUpdateInstaller.validateAndOpen(
+                                        this@MainActivity,
+                                        apkPath,
+                                        targetPackage,
+                                        version,
+                                        versionCode,
+                                        minimumSdk,
+                                        architectures,
+                                        certificate,
+                                        checksum,
+                                    )
+                                    runOnUiThread { result.success(true) }
+                                } catch (error: SecurityException) {
+                                    runOnUiThread { result.error("UPDATE_SECURITY_CHECK", error.message, null) }
+                                } catch (error: IllegalArgumentException) {
+                                    runOnUiThread { result.error("UPDATE_VALIDATION", error.message, null) }
+                                } catch (error: ActivityNotFoundException) {
+                                    runOnUiThread { result.error("INSTALLER_UNAVAILABLE", "Android could not open its package installer.", null) }
+                                } catch (error: Exception) {
+                                    runOnUiThread { result.error("UPDATE_FAILED", error.message, null) }
+                                }
+                            }, "StudyShift-install").start()
                         }
                     }
                     else -> result.notImplemented()

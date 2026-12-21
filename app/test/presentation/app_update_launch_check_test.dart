@@ -216,10 +216,10 @@ void main() {
 
         await launch(62218);
         expect(find.text('New version available'), findsOneWidget);
-        expect(find.text('Download update'), findsOneWidget);
-        expect(find.text('Download update').hitTestable(), findsOneWidget);
+        expect(find.text('Update'), findsOneWidget);
+        expect(find.text('Update').hitTestable(), findsOneWidget);
         expect(
-          Theme.of(tester.element(find.text('Download update'))).brightness,
+          Theme.of(tester.element(find.text('Update'))).brightness,
           mode == ThemeMode.dark ? Brightness.dark : Brightness.light,
         );
         await expectLater(tester, meetsGuideline(textContrastGuideline));

@@ -104,7 +104,7 @@ void main() {
       );
       expect(find.text('Check for updates'), findsOneWidget);
       expect(find.text('You have the latest accepted version.'), findsNothing);
-      expect(find.text('Download update'), findsNothing);
+      expect(find.text('Update'), findsNothing);
       expect(find.text('Open official download website'), findsOneWidget);
 
       await tester.tap(find.text('Open official download website'));
@@ -161,7 +161,7 @@ void main() {
       find.text('Review builds cannot install production updates.'),
       findsOneWidget,
     );
-    expect(find.text('Download update'), findsNothing);
+    expect(find.text('Update'), findsNothing);
   });
 
   testWidgets('0.4.0 Stable UI discovers 0.4.1 candidate version code 62033', (
@@ -238,7 +238,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Synthetic test update.'), findsOneWidget);
     expect(find.text('Full release notes'), findsOneWidget);
-    expect(find.text('Download update'), findsOneWidget);
+    expect(find.text('Update'), findsOneWidget);
     expect(find.text('You have the latest accepted version.'), findsNothing);
   });
 
@@ -295,7 +295,7 @@ void main() {
       );
       await tester.tap(find.text('Open updates'));
       await tester.pumpAndSettle();
-      expect(find.text('Download update'), findsNothing);
+      expect(find.text('Update'), findsNothing);
 
       await tester.tap(find.text('Check for updates'));
       await tester.pump();
@@ -304,13 +304,13 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(checks, 1);
-      expect(find.text('Download update'), findsOneWidget);
+      expect(find.text('Update'), findsOneWidget);
 
       await tester.tap(find.text('Skip this version'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Skip version'));
       await tester.pumpAndSettle();
-      expect(find.text('Download update'), findsNothing);
+      expect(find.text('Update'), findsNothing);
       expect(
         (await database.getPreferences())['app_update_skipped_version'],
         release.versionCode.toString(),
@@ -323,7 +323,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(checks, 2);
-      expect(find.text('Download update'), findsOneWidget);
+      expect(find.text('Update'), findsOneWidget);
 
       await tester.tap(find.text('Not now'));
       await tester.pumpAndSettle();
@@ -335,148 +335,158 @@ void main() {
     },
   );
 
-  testWidgets(
-    'refreshes installer status after return for cancel and completed update',
-    (tester) async {
-      final bytes = utf8.encode('synthetic signed package bytes');
-      final release = _testRelease(bytes);
-      var installedVersion = 62003;
-      var installRequests = 0;
-      final pendingApk = File(
-        '${updates.path}/studyshift-update-${release.versionCode}.apk',
-      );
-      await database.setPreference(
-        'app_update_pending_apk',
-        jsonEncode({
-          'path': pendingApk.absolute.path,
-          'versionCode': release.versionCode,
-          'sha256': release.apkSha256,
-          'sizeBytes': release.apkSizeBytes,
-        }),
-      );
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (call) async {
-            switch (call.method) {
-              case 'deviceProfile':
-                return {
-                  'packageName': 'app.shiftstudy.mobile',
-                  'versionName': installedVersion >= release.versionCode
-                      ? release.version
-                      : '0.4.1',
-                  'versionCode': installedVersion,
-                  'signingCertificateSha256': 'A' * 64,
-                  'sdk': 36,
-                  'supportedAbis': ['arm64-v8a'],
-                };
-              case 'updateDirectory':
-                return updates.path;
-              case 'canInstallPackages':
-                return true;
-              case 'installVerifiedApk':
-                installRequests++;
-                return true;
-              default:
-                return null;
-            }
-          });
-      final service = _UpdateServiceWithoutFileIo(updates);
+  for (final restored in [false, true]) {
+    testWidgets(
+      restored ? 'saved APK waits for install and supports retry' : 'one Update tap opens installer and supports retry',
+      (tester) async {
+        final bytes = utf8.encode('synthetic signed package bytes');
+        final release = _testRelease(bytes);
+        var installedVersion = 62003;
+        var installRequests = 0;
+        if (restored) {
+          final pendingApk = File(
+            '${updates.path}/studyshift-update-${release.versionCode}.apk',
+          );
+          await database.setPreference(
+            'app_update_pending_apk',
+            jsonEncode({
+              'path': pendingApk.absolute.path,
+              'versionCode': release.versionCode,
+              'sha256': release.apkSha256,
+              'sizeBytes': release.apkSizeBytes,
+            }),
+          );
+        }
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              switch (call.method) {
+                case 'deviceProfile':
+                  return {
+                    'packageName': 'app.shiftstudy.mobile',
+                    'versionName': installedVersion >= release.versionCode
+                        ? release.version
+                        : '0.4.1',
+                    'versionCode': installedVersion,
+                    'signingCertificateSha256': 'A' * 64,
+                    'sdk': 36,
+                    'supportedAbis': ['arm64-v8a'],
+                  };
+                case 'updateDirectory':
+                  return updates.path;
+                case 'canInstallPackages':
+                  return true;
+                case 'installVerifiedApk':
+                  installRequests++;
+                  return true;
+                default:
+                  return null;
+              }
+            });
+        final service = _UpdateServiceWithoutFileIo(updates);
 
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
-          child: MaterialApp(
-            home: AppUpdatePage(
-              updateService: service,
-              updateBridge: AndroidUpdateBridge(channel: channel),
-              initialDevice: _testDevice(),
-              initialDownloadedFile: pendingApk,
-              initialResult: AndroidUpdateCheckResult(
-                AndroidUpdateStatus.updateAvailable,
-                release: release,
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+            child: MaterialApp(
+              home: AppUpdatePage(
+                updateService: service,
+                updateBridge: AndroidUpdateBridge(channel: channel),
+                initialDevice: _testDevice(),
+                automaticAnnouncement: !restored,
+                initialDownloadedFile: restored
+                    ? File('${updates.path}/studyshift-update-${release.versionCode}.apk')
+                    : null,
+                initialResult: AndroidUpdateCheckResult(
+                  AndroidUpdateStatus.updateAvailable,
+                  release: release,
+                ),
               ),
             ),
           ),
-        ),
-      );
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
 
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Download complete · Install'));
-      await tester.tap(find.text('Download complete · Install'));
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pumpAndSettle();
-      expect(installRequests, 1);
-      expect(
-        find.text('Android is waiting for your confirmation'),
-        findsOneWidget,
-      );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        expect(installRequests, 0);
+        final action = find.text(restored ? 'Install update' : 'Update');
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pump();
+        await tester.runAsync(() async {
+          await database.getPreferences();
+        });
+        await tester.pumpAndSettle();
+        expect(installRequests, 1);
+        expect(
+          find.text('Android is waiting for your confirmation'),
+          findsOneWidget,
+        );
 
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Android is waiting for your confirmation'),
-        findsNothing,
-      );
-      expect(find.text('Download complete · Install'), findsOneWidget);
-      expect(
-        find.text(
-          'The update was not installed. Your current app and saved schedule are unchanged. You can try again later.',
-        ),
-        findsOneWidget,
-      );
-      expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
-      expect(
-        (await database.getPreferences())['app_update_pending_apk'],
-        isNotNull,
-      );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Android is waiting for your confirmation'),
+          findsNothing,
+        );
+        expect(find.text('Install update'), findsOneWidget);
+        expect(
+          find.text(
+            'The update was not installed. Your current app and saved schedule are unchanged. You can try again later.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+        expect(
+          (await database.getPreferences())['app_update_pending_apk'],
+          isNotNull,
+        );
 
-      await tester.tap(find.text('Download complete · Install'));
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pumpAndSettle();
-      expect(installRequests, 2);
-      installedVersion = release.versionCode;
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pumpAndSettle();
+        await tester.tap(find.text('Install update'));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+        expect(installRequests, 2);
+        installedVersion = release.versionCode;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text(release.version), findsOneWidget);
-      expect(
-        find.text('You have the latest accepted version.'),
-        findsOneWidget,
-      );
-      expect(
-        find.text('Android is waiting for your confirmation'),
-        findsNothing,
-      );
-      expect(find.text('Download complete · Install'), findsNothing);
-      expect(
-        (await database.getPreferences())['app_update_pending_apk'],
-        isNull,
-      );
-    },
-  );
+        expect(find.text(release.version), findsOneWidget);
+        expect(
+          find.text('You have the latest accepted version.'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Android is waiting for your confirmation'),
+          findsNothing,
+        );
+        expect(find.text('Install update'), findsNothing);
+        expect(
+          (await database.getPreferences())['app_update_pending_apk'],
+          isNull,
+        );
+      },
+    );
+  }
 }
 
 AndroidUpdateDeviceProfile _testDevice() => AndroidUpdateDeviceProfile(
@@ -491,6 +501,13 @@ AndroidUpdateDeviceProfile _testDevice() => AndroidUpdateDeviceProfile(
 class _UpdateServiceWithoutFileIo extends AndroidUpdateService {
   _UpdateServiceWithoutFileIo(Directory directory)
     : super(updateDirectory: directory);
+
+  @override
+  Future<File> download(
+    AndroidReleaseManifest release, {
+    void Function(int, int)? onProgress,
+    UpdateDownloadCancellation? cancellation,
+  }) async => File('${updateDirectory.path}/studyshift-update-${release.versionCode}.apk');
 
   @override
   Future<void> verifyDownloadedApk(
