@@ -121,7 +121,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Roster history'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('pattern grouping unavailable'), findsOneWidget);
+    expect(find.textContaining('Separate times from saved shifts'), findsOneWidget);
     expect(find.textContaining(_localizedMediumDate(tester, DateTime(2026, 11, 9))), findsNWidgets(2));
     expect((await repo.getItems()).map((row) => row.codeMeaning), everyElement('Previous assignment'));
   });
@@ -195,7 +195,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1 observed shift pattern'), findsOneWidget);
+    expect(find.text('1 observed shift pattern'), findsNothing);
     expect(find.text('Old assignment'), findsNothing);
     expect(find.text('Current assignment'), findsWidgets);
     await tester.tap(find.text('VA'));
@@ -215,7 +215,7 @@ void main() {
           _localizedMediumDate(tester, DateTime(2026, 12, 20)),
         ),
       ),
-      findsOneWidget,
+      findsNothing,
     );
   });
 
@@ -270,7 +270,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1 saved pattern'), findsOneWidget);
+    expect(find.text('1 saved pattern'), findsNothing);
     expect(find.textContaining(_localizedTimeRange(tester, 360, 540)), findsWidgets);
     expect(find.textContaining(_localizedTimeRange(tester, 780, 1020)), findsWidgets);
     expect(find.textContaining(_localizedTimeRange(tester, 720, 960)), findsNothing);
@@ -1820,7 +1820,7 @@ void main() {
     expect(find.text('Split shift'), findsOneWidget);
     expect(find.text('From your work roster'), findsOneWidget);
     expect(find.text('3 related references'), findsNothing);
-    expect(find.text('2 observed shift patterns'), findsOneWidget);
+    expect(find.text('2 observed shift patterns'), findsNothing);
     final morningRange = _localizedTimeRange(tester, 360, 540);
     final afternoonRange = _localizedTimeRange(tester, 720, 960);
     expect(find.text(morningRange), findsOneWidget);
@@ -2082,7 +2082,7 @@ void main() {
 
     expect(find.byType(Card), findsOneWidget);
     expect(find.text('A1'), findsOneWidget);
-    expect(find.text('2 saved patterns'), findsOneWidget);
+    expect(find.text('2 saved patterns'), findsNothing);
     expect(find.textContaining('Employer A'), findsOneWidget);
     expect(find.textContaining('Employer B'), findsOneWidget);
     await _selectCodeSearchScope(tester, 'Details');
@@ -2123,7 +2123,7 @@ void main() {
     );
   });
 
-  testWidgets('seasonal times for one code stay inside one legend card', (
+  testWidgets('only the latest roster times appear and remain editable', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -2175,65 +2175,16 @@ void main() {
 
     expect(find.byType(Card), findsOneWidget);
     expect(find.text('AL'), findsOneWidget);
-    expect(find.text('2 saved patterns'), findsOneWidget);
+    expect(find.textContaining('pattern'), findsNothing);
+    expect(find.textContaining(_localizedTimeRange(tester, 360, 540)), findsNothing);
+    expect(find.textContaining(_localizedTimeRange(tester, 255, 435)), findsOneWidget);
     await tester.tap(find.text('AL'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Schedule variants'), findsOneWidget);
-    expect(find.text('Definition effective dates'), findsNWidgets(2));
-    expect(find.textContaining('From '), findsOneWidget);
-    expect(find.textContaining('4:15'), findsWidgets);
-    expect(find.textContaining('6:00'), findsWidgets);
-    expect(
-      tester
-          .getTopLeft(
-            find.textContaining(_localizedTimeRange(tester, 255, 435)).first,
-          )
-          .dy,
-      lessThan(
-        tester
-            .getTopLeft(
-              find.textContaining(_localizedTimeRange(tester, 360, 540)).first,
-            )
-            .dy,
-      ),
-      reason: 'Saved variants should display in start-time order.',
-    );
-    expect(tester.takeException(), isNull);
-
-    await tester.ensureVisible(find.text('Edit a variant'));
-    await tester.tap(find.text('Edit a variant'));
-    await tester.pumpAndSettle();
-    expect(find.text('Edit a schedule variant'), findsOneWidget);
-    final variantDialog = find.byType(AlertDialog);
-    expect(
-      find.descendant(
-        of: variantDialog,
-        matching: find.textContaining('Jun 1'),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.descendant(
-        of: variantDialog,
-        matching: find.textContaining('Nov 1'),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: variantDialog, matching: find.textContaining('6:00')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: variantDialog, matching: find.textContaining('4:15')),
-      findsOneWidget,
-    );
-
-    await tester.tap(
-      find.ancestor(
-        of: find.textContaining('4:15'),
-        matching: find.byType(ListTile),
-      ),
-    );
+    expect(find.textContaining('Schedule variants'), findsNothing);
+    expect(find.text('Definition effective dates'), findsNothing);
+    expect(find.textContaining(_localizedTimeRange(tester, 360, 540)), findsNothing);
+    await tester.ensureVisible(find.text('Edit shift code'));
+    await tester.tap(find.text('Edit shift code'));
     await tester.pumpAndSettle();
     expect(find.text('Edit shift code'), findsOneWidget);
     expect(find.text('Effective from'), findsNothing);
@@ -2249,6 +2200,53 @@ void main() {
     );
     expect(savedWinter.effectiveStartDate, const CivilDate(2026, 11, 1));
     expect(savedWinter.effectiveEndDate, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('current code survives rotation at enlarged text', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final container = ProviderContainer(overrides: [
+      scheduleDatabaseProvider.overrideWithValue(database),
+    ]);
+    addTearDown(container.dispose);
+    await container.read(workCodeLegendRepositoryProvider).save(
+      const WorkCodeLegend(
+        id: 'current',
+        code: 'VA',
+        employer: 'Example',
+        assignmentDetails: 'Morning and afternoon duties',
+        timeWindows: [
+          WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
+          WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+        ],
+      ),
+    );
+    tester.view.physicalSize = const Size(384, 832);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: const WorkCodeLegendPage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('VA'), findsOneWidget);
+    await tester.tap(find.text('VA'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(832, 384);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.ensureVisible(find.text('Edit shift code'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit shift code').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -2311,7 +2309,7 @@ void main() {
     expect(card, findsOneWidget);
     expect(
       find.descendant(of: card, matching: find.text('2 saved patterns')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.descendant(of: card, matching: find.textContaining('Split shift ·')),
@@ -2718,7 +2716,7 @@ void main() {
   });
 
   testWidgets(
-    'saved code summarizes observed patterns on the card and in details',
+    'legacy shifts show times without pattern counts',
     (tester) async {
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       final container = ProviderContainer(
@@ -2794,9 +2792,9 @@ void main() {
       expect(
         find.descendant(
           of: codeCard,
-          matching: find.text('2 observed shift patterns'),
+          matching: find.textContaining('pattern'),
         ),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.descendant(
@@ -2823,7 +2821,7 @@ void main() {
 
       await tester.tap(find.text('Split shift'));
       await tester.pumpAndSettle();
-      expect(find.text('Observed shift patterns (2)'), findsOneWidget);
+      expect(find.text('Times from saved shifts'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byType(BottomSheet),
@@ -2852,7 +2850,7 @@ void main() {
     },
   );
 
-  testWidgets('code card limits pattern summaries and opens the full list', (
+  testWidgets('legacy code card limits times and opens the full list', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -2907,9 +2905,9 @@ void main() {
     expect(
       find.descendant(
         of: card,
-        matching: find.text('3 observed shift patterns'),
-      ),
-      findsOneWidget,
+        matching: find.textContaining('pattern'),
+        ),
+        findsNothing,
     );
     expect(
       find.descendant(
@@ -2932,10 +2930,10 @@ void main() {
       ),
       findsNothing,
     );
-    await tester.tap(find.text('+ 1 more patterns'));
+    await tester.tap(find.text('View all times'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Observed shift patterns (3)'), findsOneWidget);
+    expect(find.text('Times from saved shifts'), findsOneWidget);
     expect(
       find.textContaining(_localizedTimeRange(tester, 1020, 1200)),
       findsOneWidget,
@@ -3022,7 +3020,7 @@ void main() {
       find.descendant(
         of: card,
         matching: find.text(
-          'Saved time windows — pattern grouping unavailable.',
+          'Separate times from saved shifts.',
         ),
       ),
       findsOneWidget,
@@ -3051,7 +3049,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Saved time windows — pattern grouping unavailable'),
+      find.text('Separate times from saved shifts'),
       findsOneWidget,
     );
     expect(
@@ -3214,7 +3212,7 @@ void main() {
       find.descendant(
         of: card,
         matching: find.text(
-          'Saved time windows — pattern grouping unavailable.',
+          'Separate times from saved shifts.',
         ),
       ),
       findsOneWidget,

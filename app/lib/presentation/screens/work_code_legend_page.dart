@@ -24,9 +24,25 @@ enum _LegendSection { codes, supervisors, coworkers }
 
 enum _CodeSearchScope { code, details, all }
 
-/// The code directory shows the latest saved definition. Older occurrences
-/// retain their own time and meaning in shift history, but must not make an
-/// obsolete pattern look current after a newer roster replaces that code.
+// Older backups can include several roster periods. Keep ties visible.
+List<WorkCodeLegend> _currentDirectory(List<WorkCodeLegend> entries) {
+  final latest = <(String, String), CivilDate>{};
+  (String, String) key(WorkCodeLegend entry) =>
+      (entry.employer.trim().toLowerCase(), entry.code.trim().toUpperCase());
+  for (final entry in entries) {
+    final start = entry.effectiveStartDate;
+    if (start == null) continue;
+    final previous = latest[key(entry)];
+    if (previous == null || start.compareTo(previous) > 0) {
+      latest[key(entry)] = start;
+    }
+  }
+  return entries
+      .where((entry) => entry.effectiveStartDate == latest[key(entry)])
+      .toList(growable: false);
+}
+
+// Never infer a roster definition from previous shifts.
 List<ScheduleItem> _currentCodeObservationItems(
   List<ScheduleItem> items,
   List<WorkCodeLegend> definitions,
@@ -50,14 +66,8 @@ List<ScheduleItem> _currentCodeObservationItems(
         if (code == null || code.isEmpty) return true;
         final variants = definedCodes[keyFor(item.employerName, code)];
         if (variants == null) return true;
-        // A revised roster can cover the same dates as the original. Keep
-        // the original occurrence in history, but never let its old hours
-        // displace the replacement pattern in the current directory.
         return variants.any((definition) {
-          final start = definition.effectiveStartDate;
-          if (start != null && item.startDate.compareTo(start) < 0) {
-            return false;
-          }
+          if (definition.effectiveStartDate != null) return false;
           final windows = definition.timeWindows;
           if (windows.isEmpty && nonTimedRosterCategory(definition) == null) {
             return true;
@@ -345,15 +355,18 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           'Saved work shifts could not be loaded.',
                           () => ref.invalidate(scheduleItemsProvider),
                         ),
-                        data: (scheduleItems) => _buildLegendContent(
-                          context,
-                          items,
-                          observedWorkCodeReferences(
-                            _currentCodeObservationItems(scheduleItems, items),
-                          ),
-                          query,
-                          use24Hour,
-                        ),
+                        data: (scheduleItems) {
+                          final current = _currentDirectory(items);
+                          return _buildLegendContent(
+                            context,
+                            current,
+                            observedWorkCodeReferences(
+                              _currentCodeObservationItems(scheduleItems, current),
+                            ),
+                            query,
+                            use24Hour,
+                          );
+                        },
                       ),
                     )
                   : selectedSection == _LegendSection.supervisors
@@ -1281,16 +1294,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     ),
                   ),
                 ),
-              if (patterns.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    '${patterns.length} observed shift ${patterns.length == 1 ? 'pattern' : 'patterns'}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
               if (patterns.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 for (
@@ -1311,18 +1314,12 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     child: TextButton(
                       onPressed: () =>
                           _showCodeDetails(context, data, use24Hour: use24Hour),
-                      child: Text('+ ${patterns.length - 2} more patterns'),
+                      child: Text('View all times'),
                     ),
                   ),
               ],
               if (patterns.isEmpty && data.sortedSavedPatterns.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(
-                  '${data.sortedSavedPatterns.length} saved ${data.sortedSavedPatterns.length == 1 ? 'pattern' : 'patterns'}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
                 for (
                   var index = 0;
                   index <
@@ -1345,7 +1342,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     onPressed: () =>
                         _showCodeDetails(context, data, use24Hour: use24Hour),
                     child: Text(
-                      '+ ${data.sortedSavedPatterns.length - 2} more patterns',
+                      'View all times',
                     ),
                   ),
               ],
@@ -1358,7 +1355,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
               if (data.unclassifiedWindows.isNotEmpty && data.definitions.isEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
-                  'Saved time windows — pattern grouping unavailable.',
+                  'Separate times from saved shifts.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
@@ -1401,7 +1398,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    'A saved roster pattern needs review before its blocks can be grouped.',
+                    'Check the times on the original shift.',
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(color: Theme.of(context).colorScheme.error),
                   ),
@@ -1482,7 +1479,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                   )
                 else if (patterns.isNotEmpty) ...[
                   Text(
-                    'Observed shift patterns (${patterns.length})',
+                    'Times from saved shifts',
                     style: Theme.of(sheetContext).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 8),
@@ -1499,7 +1496,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                 if (data.requiresPatternReview) ...[
                   const SizedBox(height: 12),
                   Text(
-                    'Some saved time windows could not be grouped reliably. Review the original entries before treating them as shift patterns.',
+                    'Check the original shifts to see which times belong together.',
                     style: Theme.of(sheetContext).textTheme.bodyMedium
                         ?.copyWith(
                           color: Theme.of(sheetContext).colorScheme.error,
@@ -1608,7 +1605,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Saved time windows — pattern grouping unavailable',
+          'Separate times from saved shifts',
           style: Theme.of(sheetContext).textTheme.titleMedium,
         ),
         const SizedBox(height: 8),
@@ -1725,18 +1722,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                   : definition.employer.trim(),
               style: Theme.of(context).textTheme.titleSmall,
             ),
-          if (definition.effectiveStartDate != null ||
-              definition.effectiveEndDate != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Definition effective dates',
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-            Text(
-              _effectiveDateRangeLabel(context, definition),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
           if (windows.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
@@ -1956,21 +1941,6 @@ String _observedDatesLabel(BuildContext context, Set<String> dateKeys) {
   return 'Observed $joined';
 }
 
-String _effectiveDateRangeLabel(
-  BuildContext context,
-  WorkCodeLegend definition,
-) {
-  String format(CivilDate date) =>
-      MaterialLocalizations.of(context)
-          .formatMediumDate(DateTime(date.year, date.month, date.day));
-  final start = definition.effectiveStartDate;
-  final end = definition.effectiveEndDate;
-  if (start != null && end != null) return '${format(start)} – ${format(end)}';
-  if (start != null) return 'From ${format(start)}';
-  if (end != null) return 'Through ${format(end)}';
-  return '';
-}
-
 Widget _observedPatternSummary(
   BuildContext context,
   _ObservedPatternEntry entry,
@@ -2041,7 +2011,7 @@ Widget _savedPatternSummary(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${employer == null ? '' : '$employer · '}${intervals.length > 1 ? 'Split shift · ${intervals.length} blocks' : 'Saved schedule'} · $duration',
+          '${employer == null ? '' : '$employer · '}${intervals.length > 1 ? 'Split shift · ${intervals.length} blocks' : 'Shift'} · $duration',
           style: theme.textTheme.bodySmall,
         ),
         for (var blockIndex = 0; blockIndex < intervals.length; blockIndex++)

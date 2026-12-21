@@ -113,6 +113,19 @@ void main() {
       ),
     );
 
+    await repository.save(
+      ScheduleItem(
+        id: 'future-va',
+        kind: ScheduleKind.work,
+        title: 'Already arranged shift',
+        employerName: 'Synthetic employer',
+        code: 'VA',
+        codeMeaning: 'Agreed assignment',
+        startDate: CivilDate(2027, 1, 7),
+        intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 960)],
+      ),
+    );
+
     // A newer source can update a code and backfill a source-identified
     // historical coworker occurrence. Reimporting it must be idempotent.
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -148,7 +161,13 @@ void main() {
       containsAll(['new-va', 'other-code']),
     );
     expect(saved.map((entry) => entry.id), isNot(contains('old-va')));
-    final historical = (await repository.getItems()).single;
+    final shifts = await repository.getItems();
+    expect(shifts, hasLength(2));
+    final upcoming = shifts.singleWhere((item) => item.id == 'future-va');
+    expect(upcoming.codeMeaning, 'Agreed assignment');
+    expect(upcoming.intervals.single.startMinute, 600);
+    expect(upcoming.intervals.single.endMinute, 960);
+    final historical = shifts.singleWhere((item) => item.id == 'old-shift');
     expect(historical.codeMeaning, 'Old assignment');
     expect(historical.intervals.single.startMinute, 720);
     expect(historical.intervals.single.endMinute, 1200);
