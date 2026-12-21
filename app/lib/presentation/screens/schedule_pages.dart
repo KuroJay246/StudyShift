@@ -2574,7 +2574,7 @@ class _ScheduleCollectionPageState
               );
         }).toList();
         var scheduledMinutes = 0;
-        var untrackedLoggedOvertimeMinutes = 0;
+        var extraMinutesCounted = 0;
         var unscheduledShiftMinutes = 0;
         var callOutWorkMinutes = 0;
 
@@ -2666,7 +2666,7 @@ class _ScheduleCollectionPageState
                     : WorkHoursSummary.sumIntervalMinutes(intervals));
             scheduledMinutes += baseMinutes;
             if (actualMinutes == null) {
-              untrackedLoggedOvertimeMinutes += loggedOvertime;
+              extraMinutesCounted += loggedOvertime;
             }
             overtimeMinutes += loggedOvertime;
             final dailyMinutes = dailyShiftMinutes.putIfAbsent(
@@ -2716,12 +2716,14 @@ class _ScheduleCollectionPageState
                   sessions: workSessions,
                   now: now,
                 );
-            final minutes = isActive
-                ? actualMinutes ?? 0
-                : WorkHoursSummary.sumIntervalMinutes(
-                    entry.item.actualIntervals ?? entry.item.intervals,
-                  );
+            final minutes = actualMinutes ??
+                (isActive
+                    ? 0
+                    : WorkHoursSummary.sumIntervalMinutes(entry.item.intervals));
             if (isActive || isCompleted) {
+              // This entry has its own occurrence, unlike a shift adjustment
+              // which can already be included in the tracked session.
+              extraMinutesCounted += minutes;
               overtimeMinutes += minutes;
               final employer = overtimeEmployerFor(entry);
               final dailyKey = dailyEmployerKey(entry);
@@ -2779,7 +2781,7 @@ class _ScheduleCollectionPageState
             completedTrainingMinutes + inProgressTrainingMinutes;
         final totalWorkMinutes =
             scheduledMinutes +
-            untrackedLoggedOvertimeMinutes +
+            extraMinutesCounted +
             unscheduledShiftMinutes +
             callOutWorkMinutes;
         final monthTitle = localizations.formatMonthYear(
@@ -2923,10 +2925,10 @@ class _ScheduleCollectionPageState
                                   'Call-out hours worked',
                                   _hoursLabel(callOutWorkMinutes),
                                 ),
-                              if (untrackedLoggedOvertimeMinutes > 0)
+                              if (extraMinutesCounted > 0)
                                 (
                                   'Extra time counted',
-                                  _hoursLabel(untrackedLoggedOvertimeMinutes),
+                                  _hoursLabel(extraMinutesCounted),
                                 ),
                               if (totalRosteredShiftMinutes !=
                                       totalWorkMinutes ||

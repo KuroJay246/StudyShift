@@ -286,6 +286,38 @@ void main() {
     },
   );
 
+  testWidgets('recovered backup failure keeps the last successful save visible', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final history = ScheduleBackupMetadataRepository(database);
+    final savedAt = DateTime.utc(2026, 12, 1, 12);
+    await history.recordSuccess(savedAt);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'consumeBackupSaveOutcome');
+      return 'failed';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: const MaterialApp(home: BackupRestorePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final metadata = await history.load();
+    expect(metadata.lastSuccessAt, savedAt);
+    expect(metadata.lastFailureAt, isNotNull);
+    expect(find.textContaining('Last successful backup save:'), findsOneWidget);
+    expect(find.textContaining('None yet'), findsNothing);
+    expect(find.textContaining('Last failed backup attempt:'), findsOneWidget);
+  });
+
   testWidgets('corrupt saved code data explains that no backup was created', (
     tester,
   ) async {

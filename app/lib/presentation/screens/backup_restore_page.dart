@@ -106,15 +106,11 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       } else {
         await repository.recordFailure(now);
       }
-      if (mounted) {
-        setState(() {
-          final current = _backupMetadata;
-          _backupMetadata = ScheduleBackupMetadata(
-            lastSuccessAt: saved ? now.toUtc() : current?.lastSuccessAt,
-            lastFailureAt: saved ? current?.lastFailureAt : now.toUtc(),
-          );
-        });
-      }
+      // A recovered picker outcome can arrive before the initial history
+      // read. Preserve the other timestamp even when the UI has no cache.
+      if (!mounted) return;
+      final metadata = await repository.load();
+      if (mounted) setState(() => _backupMetadata = metadata);
     } on Object catch (_) {
       // A history write failure must not turn a completed backup into a failure.
     }

@@ -743,6 +743,14 @@ void main() {
       await tester.tap(find.text('Hours worked').first);
       await tester.pumpAndSettle();
 
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('work-summary-row-Hours worked')),
+          matching: find.text('9h'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Extra time counted'), findsOneWidget);
       expect(find.text('Additional time at regular rate'), findsNothing);
       expect(find.text('Time-and-a-half hours'), findsNothing);
       await tester.binding.handlePopRoute();
