@@ -10,8 +10,8 @@
     <link rel="icon" href="assets/studyshift-approved-favicon-48.png?v=20261205-mark2" type="image/png" sizes="48x48">
     <link rel="icon" href="assets/studyshift-approved-favicon-32.png?v=20261205-mark2" type="image/png" sizes="32x32">
     <link rel="apple-touch-icon" href="assets/studyshift-approved-touch-icon-180.png?v=20261205-mark2" sizes="180x180">
-    <link rel="stylesheet" href="styles.css?v=20261212-mark1">
-    <script src="release.js?v=20261205-mark2" defer></script>
+    <link rel="stylesheet" href="styles.css?v=20261221-visitor">
+    <script src="release.js?v=20261221-visitor" defer></script>
   </head>
   <body>
     <header class="site-header wrap" id="top">
@@ -52,7 +52,16 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 16v4h14v-4"/></svg>
             <span id="downloadLabel">Checking release</span>
           </a>
-          <p class="download-status" id="downloadStatus">Private Android release. Drive may show a safety warning before download.</p>
+          <p class="download-status" id="downloadStatus" role="status">Checking the Android download…</p>
+          <a id="driveFallback" class="recovery" target="_blank" rel="noopener noreferrer" hidden>Download didn’t start? Open in Google Drive</a>
+          <button id="retryRelease" class="recovery" type="button" hidden>Try again</button>
+          <div class="share-actions">
+            <button type="button" id="sharePage" hidden>Share StudyShift</button>
+            <button type="button" id="copyPage">Copy page link</button>
+          </div>
+          <p class="download-status" id="shareStatus" role="status"></p>
+          <input id="pageAddress" aria-label="StudyShift page link" readonly hidden>
+          <noscript>Enable JavaScript and reload to check the latest download.</noscript>
           <div class="platform-row" aria-label="Platform availability">
             <span class="platform-android"><span aria-hidden="true">✓</span> Android APK</span>
             <span class="platform-ios"><strong>iOS</strong> Not available yet</span>
@@ -83,12 +92,12 @@
             <div><p class="section-kicker">Install or update</p><h2 id="install-title">A quick guide</h2></div>
           </div>
           <ol class="install-steps">
-            <li>Download the APK from Google Drive and open it on your Android phone.</li>
-            <li>Follow Android’s install prompt. An update must use the same signing key as your current app.</li>
+            <li>On Android, tap Download Android APK. On a computer, copy the page link and send it to your phone.</li>
+            <li>Open the APK from Downloads. Choose Install for a new setup or Update to keep your existing data.</li>
           </ol>
         </section>
       </section>
-      <p class="update-help">If Android says “App not installed,” keep your existing app and data. Check your backup before removing an older copy.</p>
+      <p class="update-help">Already have StudyShift? You can also use More → Settings → App updates. If installation fails, keep your app and data and retry the download.</p>
     </main>
 
     <footer class="site-footer wrap">
