@@ -2,6 +2,7 @@ export '../weather_condition_icon.dart'
     show weatherIconFor, weatherIconColorFor, greetingForWeather;
 
 import 'package:flutter/material.dart';
+import '../widgets/guide_highlight.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'dart:async';
@@ -574,24 +575,28 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       ),
                     ],
                     SizedBox(height: compactLayout ? 8 : 24),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            onlyEarlier
-                                ? 'Earlier today'
-                                : isToday
-                                ? 'Today’s schedule'
-                                : 'Schedule',
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                    GuideHighlight(
+                      hint: 'Your schedule for the selected day',
+                      inset: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              onlyEarlier
+                                  ? 'Earlier today'
+                                  : isToday
+                                  ? 'Today’s schedule'
+                                  : 'Schedule',
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
                           ),
-                        ),
-                        Text(
-                          '$headerCount ${headerCount == 1 ? 'event' : 'events'}',
-                          style: Theme.of(context).textTheme.labelLarge,
-                        ),
-                      ],
+                          Text(
+                            '$headerCount ${headerCount == 1 ? 'event' : 'events'}',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        ],
+                      ),
                     ),
                     SizedBox(height: compactLayout ? 4 : 12),
                   ]),

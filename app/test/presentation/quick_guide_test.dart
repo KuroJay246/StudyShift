@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
@@ -19,6 +20,17 @@ class _TestTimeZone implements DeviceTimeZone {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('app.shiftstudy/widget');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  setUp(
+    () => messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => call.method == 'activeInstances' ? <Object?>[] : null,
+    ),
+  );
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
   for (final mode in ScheduleMode.values) {
     testWidgets(
       'quick guide follows ${mode.name} and supports Back and completion',
@@ -74,6 +86,11 @@ void main() {
           await tester.pump(const Duration(milliseconds: 500));
           await tester.pump();
           expect(find.byType(page), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('guide-highlight')).hitTestable(),
+            findsWidgets,
+            reason: page.toString(),
+          );
           await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
           expect(target, findsOneWidget);

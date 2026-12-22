@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import 'widgets/guide_highlight.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../application/dependencies.dart';
@@ -932,14 +935,17 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
                   _selected == _Destination.work ||
                   compactHeight ||
                   hasVisibleEntries))
-            IconButton(
-              tooltip: addTooltip,
-              onPressed: () => _add(
-                initialDate: _selected == _Destination.week
-                    ? _selectedDay
-                    : null,
+            GuideHighlight(
+              hint: 'Open the entry form',
+              child: IconButton(
+                tooltip: addTooltip,
+                onPressed: () => _add(
+                  initialDate: _selected == _Destination.week
+                      ? _selectedDay
+                      : null,
+                ),
+                icon: const ShiftIcon('plus'),
               ),
-              icon: const ShiftIcon('plus'),
             ),
         ],
       ),
@@ -1026,16 +1032,19 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
               _selected != _Destination.week &&
               !compactHeight &&
               !hasVisibleEntries
-          ? FloatingActionButton(
-              tooltip: addTooltip,
-              onPressed: () => _add(
-                initialDate:
-                    _selected == _Destination.today ||
-                        _selected == _Destination.week
-                    ? _selectedDay
-                    : null,
+          ? GuideHighlight(
+              hint: 'Open the entry form',
+              child: FloatingActionButton(
+                tooltip: addTooltip,
+                onPressed: () => _add(
+                  initialDate:
+                      _selected == _Destination.today ||
+                          _selected == _Destination.week
+                      ? _selectedDay
+                      : null,
+                ),
+                child: const Icon(Icons.add_rounded),
               ),
-              child: const Icon(Icons.add_rounded),
             )
           : null,
     );
@@ -1051,7 +1060,10 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
         children: [
           Offstage(
             offstage: showingGuide,
-            child: TickerMode(enabled: !showingGuide, child: planner),
+            child: GuideScope(
+              active: _exploring,
+              child: TickerMode(enabled: !showingGuide, child: planner),
+            ),
           ),
           if (showingGuide)
             QuickGuide(

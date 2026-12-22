@@ -103,6 +103,48 @@ void main() {
     });
   });
 
+  testWidgets('first setup defers the update check until the guide closes', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final service = _RetryingUpdateService();
+    final now = DateTime.utc(2026, 12, 4, 18);
+
+    Future<void> render(bool deferred) => tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: AppUpdateLaunchCheck(
+            deferUntilGuideCloses: deferred,
+            bridge: _TestUpdateBridge(),
+            updateService: service,
+            clock: () => now,
+            child: const Scaffold(body: Text('Planner')),
+          ),
+        ),
+      ),
+    );
+    await render(true);
+    await tester.pumpAndSettle();
+    expect(service.checkCount, 0);
+    await render(false);
+    await tester.pumpAndSettle();
+    await render(false);
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(service.checkCount, 1);
+  });
+
   testWidgets('a failed automatic check does not delay the next retry', (
     tester,
   ) async {

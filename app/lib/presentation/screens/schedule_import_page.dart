@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../widgets/guide_highlight.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 
@@ -4905,23 +4906,26 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 label: const Text('Return to review'),
               )
             else
-              FilledButton.icon(
-                key: const ValueKey('smart-import-choose-file'),
-                onPressed: _loading || _saving
-                    ? null
-                    : () => _selectFile(appendToBatch: _rows.isNotEmpty),
-                icon: _loading
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.file_open_outlined),
-                label: Text(
-                  _loading
-                      ? 'Reading file…'
-                      : _sourceName == null
-                      ? 'Choose a file'
-                      : 'Add another file',
+              GuideHighlight(
+                hint: 'Choose a roster or timetable to review',
+                child: FilledButton.icon(
+                  key: const ValueKey('smart-import-choose-file'),
+                  onPressed: _loading || _saving
+                      ? null
+                      : () => _selectFile(appendToBatch: _rows.isNotEmpty),
+                  icon: _loading
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.file_open_outlined),
+                  label: Text(
+                    _loading
+                        ? 'Reading file…'
+                        : _sourceName == null
+                        ? 'Choose a file'
+                        : 'Add another file',
+                  ),
                 ),
               ),
             if (_rosterDetection != null && _sourceName != null)

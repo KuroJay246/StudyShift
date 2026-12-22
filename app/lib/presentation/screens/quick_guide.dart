@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/guide_highlight.dart';
+
 import '../../data/preferences_repository.dart';
 import '../widgets/shift_brand_mark.dart';
 import 'schedule_import_page.dart';
@@ -39,7 +41,11 @@ class _QuickGuideState extends State<QuickGuide> {
     if (page == null) {
       widget.onExplore(target, _index);
     } else {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => GuideScope(active: true, child: page),
+        ),
+      );
     }
   }
 
@@ -76,7 +82,7 @@ class _QuickGuideState extends State<QuickGuide> {
           GuideTarget.work,
           'Open Work',
           'Track your shifts',
-          'Open Work to see your roster. Start a shift when you begin and finish it when you leave. Your scheduled times stay separate.',
+          'Use + to add a shift. Open a saved shift to start or finish it. Your rostered times stay separate.',
         ),
       if (widget.mode == ScheduleMode.schoolOnly ||
           widget.mode == ScheduleMode.workAndSchool)
@@ -174,7 +180,7 @@ class _QuickGuideState extends State<QuickGuide> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Use Back to return to this step.',
+                      'Look for the outlined area. Use Back to return here.',
                       style: theme.textTheme.bodyMedium,
                     ),
                   ],

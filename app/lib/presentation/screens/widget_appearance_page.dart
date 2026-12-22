@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../widgets/guide_highlight.dart';
+
 import 'package:flutter/services.dart';
 
 import '../../platform/active_widget_manager.dart';
@@ -104,11 +107,14 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
                   'No StudyShift widgets are on your Home screen yet.',
                 ),
               ),
-              SettingsActionRow(
-                icon: Icons.add_box_outlined,
-                title: 'Add a widget',
-                subtitle: 'Choose a schedule view for your Home screen',
-                onTap: () => showAddWidgetDialog(context),
+              GuideHighlight(
+                hint: 'Choose a widget layout',
+                child: SettingsActionRow(
+                  icon: Icons.add_box_outlined,
+                  title: 'Add a widget',
+                  subtitle: 'Choose a schedule view for your Home screen',
+                  onTap: () => showAddWidgetDialog(context),
+                ),
               ),
               const Padding(
                 padding: EdgeInsets.fromLTRB(4, 8, 4, 12),
@@ -137,11 +143,14 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
               ),
             ],
             const Divider(height: 1, indent: 56),
-            SettingsActionRow(
-              icon: Icons.add_box_outlined,
-              title: 'Add a widget',
-              subtitle: 'Choose another schedule view for your Home screen',
-              onTap: () => showAddWidgetDialog(context),
+            GuideHighlight(
+              hint: 'Choose a widget layout',
+              child: SettingsActionRow(
+                icon: Icons.add_box_outlined,
+                title: 'Add a widget',
+                subtitle: 'Choose another schedule view for your Home screen',
+                onTap: () => showAddWidgetDialog(context),
+              ),
             ),
           ],
         );
