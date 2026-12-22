@@ -33,6 +33,7 @@ bool shouldCheckForAutomaticUpdate({
 class AppUpdateLaunchCheck extends ConsumerStatefulWidget {
   const AppUpdateLaunchCheck({
     required this.child,
+    this.deferUntilGuideCloses = false,
     this.bridge = const AndroidUpdateBridge(),
     this.updateService,
     this.clock,
@@ -40,6 +41,7 @@ class AppUpdateLaunchCheck extends ConsumerStatefulWidget {
   });
 
   final Widget child;
+  final bool deferUntilGuideCloses;
   final AndroidUpdateBridge bridge;
   final AndroidUpdateService? updateService;
   final DateTime Function()? clock;
@@ -67,6 +69,16 @@ class _AppUpdateLaunchCheckState extends ConsumerState<AppUpdateLaunchCheck>
   }
 
   @override
+  void didUpdateWidget(AppUpdateLaunchCheck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.deferUntilGuideCloses && !widget.deferUntilGuideCloses) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_checkIfDue(freshLaunch: true));
+      });
+    }
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -90,7 +102,11 @@ class _AppUpdateLaunchCheckState extends ConsumerState<AppUpdateLaunchCheck>
   }
 
   Future<void> _checkIfDue({required bool freshLaunch}) async {
-    if (_checking || ModalRoute.of(context)?.isCurrent != true) return;
+    if (widget.deferUntilGuideCloses ||
+        _checking ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _checking = true;
     try {
       final device = await widget.bridge.readDeviceProfile();

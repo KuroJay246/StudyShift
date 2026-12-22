@@ -354,7 +354,10 @@ class _WeekGridState extends State<WeekGrid> {
         final selectedDayAllDayEvents = selectedDayEvents
             .where((event) => event.item.hasNoTime)
             .toList(growable: false);
-        return Column(
+        final minimumHeight = dayHeaderHeight + 180;
+        final paneHeight = math.max(minimumHeight, constraints.maxHeight);
+        final header = Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(
               key: const Key('week-day-header'),
@@ -571,6 +574,14 @@ class _WeekGridState extends State<WeekGrid> {
                   ),
                 ),
               ),
+          ],
+        );
+        final grid = Column(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: paneHeight - 96),
+              child: SingleChildScrollView(primary: false, child: header),
+            ),
             Expanded(
               child: SingleChildScrollView(
                 controller: _timeScrollController,
@@ -688,6 +699,12 @@ class _WeekGridState extends State<WeekGrid> {
               ),
             ),
           ],
+        );
+        // In short landscape windows the day header alone can exceed the pane.
+
+        if (constraints.maxHeight >= minimumHeight) return grid;
+        return SingleChildScrollView(
+          child: SizedBox(height: minimumHeight, child: grid),
         );
       },
     );

@@ -12,7 +12,7 @@ import 'app_settings_page.dart';
 import 'backup_restore_page.dart';
 import 'calendar_export_page.dart';
 import 'planner_setup_page.dart';
-import 'quick_guide.dart';
+
 import 'schedule_import_page.dart';
 import 'schedule_search_page.dart';
 import 'web_preview_diagnostics_page.dart';
@@ -20,7 +20,8 @@ import 'widget_appearance_page.dart';
 
 /// More is the app's compact navigation hub, not a second settings screen.
 class SettingsPage extends ConsumerWidget {
-  const SettingsPage({super.key, required this.mode});
+  const SettingsPage({super.key, required this.mode, this.onGuide});
+  final VoidCallback? onGuide;
 
   final ScheduleMode mode;
 
@@ -123,18 +124,12 @@ class SettingsPage extends ConsumerWidget {
                 ),
               ),
             ),
-            SettingsNavigationRow(
-              icon: Icons.help_outline_rounded,
-              title: 'Quick guide',
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (context) => QuickGuide(
-                    mode: mode,
-                    onClose: () => Navigator.of(context).pop(),
-                  ),
-                ),
+            if (onGuide != null)
+              SettingsNavigationRow(
+                icon: Icons.help_outline_rounded,
+                title: 'Quick guide',
+                onTap: onGuide!,
               ),
-            ),
             if (WebPreviewEnvironment.enabled)
               SettingsNavigationRow(
                 icon: Icons.developer_mode_rounded,

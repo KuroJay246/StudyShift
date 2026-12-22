@@ -11,7 +11,7 @@ import 'data/preferences_repository.dart';
 import 'platform/startup_appearance_bridge.dart';
 import 'platform/secure_screen_bridge.dart';
 import 'presentation/app.dart';
-import 'presentation/screens/quick_guide.dart';
+
 import 'presentation/app_theme.dart';
 import 'presentation/app_update_launch_check.dart';
 import 'presentation/startup_launch_gate.dart';
@@ -120,17 +120,19 @@ class _MainAppState extends ConsumerState<MainApp> {
           )
         : ScheduleShell(
             mode: scheduleMode,
+            onFirstGuideClosed: _firstSetup == null
+                ? null
+                : () => setState(() => _firstSetup = null),
             initialDestination: widgetLaunchDestination.value ?? 'today',
           );
     // Only the first successful setup opens the tour. Persisted modes
     // (including upgrades) go straight to the planner on later launches.
-    final updateCheckedDestination = startupError == null && _firstSetup != null
-        ? QuickGuide(
-            mode: _firstSetup!,
-            onClose: () => setState(() => _firstSetup = null),
+    final updateCheckedDestination =
+        startupError == null && scheduleMode != null
+        ? AppUpdateLaunchCheck(
+            deferUntilGuideCloses: _firstSetup != null,
+            child: destination,
           )
-        : startupError == null && scheduleMode != null
-        ? AppUpdateLaunchCheck(child: destination)
         : destination;
     return MaterialApp(
       title: 'StudyShift',

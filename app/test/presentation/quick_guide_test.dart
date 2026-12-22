@@ -1,7 +1,22 @@
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/preferences_repository.dart';
-import 'package:shift_study/presentation/screens/quick_guide.dart';
+import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/platform/device_time_zone.dart';
+import 'package:shift_study/presentation/app.dart';
+import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/screens/schedule_pages.dart';
+
+import 'package:shift_study/presentation/screens/schedule_import_page.dart';
+import 'package:shift_study/presentation/screens/widget_appearance_page.dart';
+
+class _TestTimeZone implements DeviceTimeZone {
+  @override
+  Future<String> getLocalIanaId() async => 'America/Barbados';
+}
 
 void main() {
   for (final mode in ScheduleMode.values) {
@@ -15,12 +30,30 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         var closed = 0;
+        final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(database.close);
         await tester.pumpWidget(
-          MaterialApp(
-            theme: mode.index.isEven ? ThemeData.dark() : ThemeData.light(),
-            home: MediaQuery(
-              data: MediaQueryData(textScaler: TextScaler.linear(1.5)),
-              child: QuickGuide(mode: mode, onClose: () => closed++),
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(database),
+              scheduleItemsProvider.overrideWith((ref) => Stream.value([])),
+              appPreferencesProvider.overrideWith(
+                (ref) async => AppPreferences(scheduleMode: mode),
+              ),
+              deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+            ],
+            child: MaterialApp(
+              theme: mode.index.isEven ? AppTheme.dark() : AppTheme.light(),
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: tester.view.physicalSize,
+                  textScaler: TextScaler.linear(1.5),
+                ),
+                child: ScheduleShell(
+                  mode: mode,
+                  onFirstGuideClosed: () => closed++,
+                ),
+              ),
             ),
           ),
         );
@@ -31,52 +64,45 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        final target = find.byKey(const ValueKey('try-guide-action'));
-        await tester.ensureVisible(target);
-        await tester.pumpAndSettle();
-        await tester.tap(target);
-        await tester.pumpAndSettle();
-        expect(find.textContaining('Study session'), findsOneWidget);
-        expect(closed, 0);
+        Future<void> visit(Type page) async {
+          final target = find.byKey(const ValueKey('guide-open'));
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          // Today can animate continuously. Wait for the navigation transition.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pump();
+          expect(find.byType(page), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(target, findsOneWidget);
+          expect(closed, 0);
+        }
+
+        await visit(TodayPage);
         await advance('Next');
         await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
         expect(find.text('Welcome to StudyShift'), findsOneWidget);
-        for (final heading in [
-          'Plan a day',
+        for (final page in [
+          WeekPage,
           if (mode == ScheduleMode.workOnly ||
               mode == ScheduleMode.workAndSchool)
-            'Track your shifts',
+            WorkPage,
           if (mode == ScheduleMode.schoolOnly ||
               mode == ScheduleMode.workAndSchool)
-            'Keep up with classes',
-          'Review before saving',
-          'Make it yours',
+            StudyPage,
+          ScheduleImportPage,
+          WidgetAppearancePage,
         ]) {
           await advance('Next');
-          expect(find.text(heading), findsOneWidget);
-          await tester.ensureVisible(target);
-          await tester.pumpAndSettle();
-          await tester.tap(target);
-          await tester.pumpAndSettle();
-          expect(target, findsNothing);
-          if (heading == 'Track your shifts') {
-            for (final (label, state) in [
-              ('Pause shift', 'Paused'),
-              ('Resume shift', 'Working'),
-              ('Finish shift', 'Shift finished'),
-              ('Try again', 'Start shift'),
-            ]) {
-              await tester.ensureVisible(find.text(label));
-              await tester.pumpAndSettle();
-              await advance(label);
-              expect(find.text(state), findsOneWidget);
-            }
-          }
-          expect(closed, 0);
+          await visit(page);
         }
         await advance('Get started');
         expect(closed, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       },
     );

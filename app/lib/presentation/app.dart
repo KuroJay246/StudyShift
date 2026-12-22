@@ -8,6 +8,7 @@ import '../platform/local_reminders.dart';
 import 'motion.dart';
 import 'screens/schedule_pages.dart';
 import 'screens/settings_page.dart';
+import 'screens/quick_guide.dart';
 import 'screens/event_editor_page.dart';
 import 'widgets/schedule_details_sheet.dart';
 import 'widgets/navigation_page_track.dart';
@@ -229,10 +230,12 @@ class ScheduleShell extends ConsumerStatefulWidget {
     required this.mode,
     this.clock,
     this.initialDestination = 'today',
+    this.onFirstGuideClosed,
   });
   final ScheduleMode mode;
   final DateTime Function()? clock;
   final String initialDestination;
+  final VoidCallback? onFirstGuideClosed;
 
   @override
   ConsumerState<ScheduleShell> createState() => _ScheduleShellState();
@@ -241,6 +244,40 @@ class ScheduleShell extends ConsumerStatefulWidget {
 class _ScheduleShellState extends ConsumerState<ScheduleShell>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   late _Destination _selected;
+  late int? _guideStep = widget.onFirstGuideClosed == null ? null : 0;
+  bool _exploring = false;
+
+  void _explore(GuideTarget target, int step) {
+    final destination = switch (target) {
+      GuideTarget.today => _Destination.today,
+      GuideTarget.calendar => _Destination.week,
+      GuideTarget.work => _Destination.work,
+      GuideTarget.study => _Destination.school,
+      _ => throw ArgumentError.value(target),
+    };
+    setState(() {
+      _guideStep = step;
+      _exploring = true;
+    });
+    final items = _items;
+    _navigateToIndex(
+      items.indexWhere((item) => item.destination == destination),
+      items,
+    );
+  }
+
+  void _returnToGuide() => setState(() => _exploring = false);
+
+  void _closeGuide() {
+    setState(() => _guideStep = null);
+    if (widget.onFirstGuideClosed != null) {
+      widget.onFirstGuideClosed!();
+    } else {
+      final items = _items;
+      _navigateToIndex(items.length - 1, items);
+    }
+  }
+
   late final AnimationController _pageSettleController;
   late CivilDate _selectedDay;
   bool _followingToday = true;
@@ -408,7 +445,13 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     // button inside the empty-state panel creates duplicate add controls.
     _Destination.school => const StudyPage(showEmptyStateAction: false),
     _Destination.plans => const PlansPage(),
-    _Destination.more => SettingsPage(mode: widget.mode),
+    _Destination.more => SettingsPage(
+      mode: widget.mode,
+      onGuide: () => setState(() {
+        _guideStep = 0;
+        _exploring = false;
+      }),
+    ),
   };
 
   bool _hasVisibleScheduleEntries(List<ScheduleItem> items) {
@@ -852,8 +895,9 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       _Destination.today => 'Add event',
       _Destination.more => 'Add event',
     };
-    return Scaffold(
+    final planner = Scaffold(
       appBar: AppBar(
+        leading: _exploring ? BackButton(onPressed: _returnToGuide) : null,
         title: GestureDetector(
           key: const Key('schedule-primary-swipe-handle'),
           behavior: HitTestBehavior.opaque,
@@ -994,6 +1038,30 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
               child: const Icon(Icons.add_rounded),
             )
           : null,
+    );
+    final step = _guideStep;
+    final showingGuide = step != null && !_exploring;
+    return PopScope(
+      canPop: !_exploring,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && _exploring) _returnToGuide();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(
+            offstage: showingGuide,
+            child: TickerMode(enabled: !showingGuide, child: planner),
+          ),
+          if (showingGuide)
+            QuickGuide(
+              mode: widget.mode,
+              initialStep: step,
+              onExplore: _explore,
+              onClose: _closeGuide,
+            ),
+        ],
+      ),
     );
   }
 }
