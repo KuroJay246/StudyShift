@@ -152,12 +152,16 @@ internal fun scheduleWidgetConfigurationPreviewBounds(
     actualWidthDp: Float,
     actualHeightDp: Float,
     maxPreviewWidthDp: Float,
+    launcherScale: Float = 1f,
 ): WidgetPreviewGeometry {
     val allocated = scheduleWidgetPreviewBounds(
         actualWidthDp, actualHeightDp, recommendedBounds.widthDp, recommendedBounds.heightDp,
     )
     val maxWidth = maxPreviewWidthDp.takeIf { it.isFinite() && it > 0f } ?: allocated.widthDp
-    return WidgetPreviewGeometry(allocated, minOf(1f, maxWidth / allocated.widthDp))
+    // One UI scales the whole RemoteViews after measuring it. Apply that
+    // transform only to the preview, keeping its line breaks identical.
+    val hostScale = launcherScale.takeIf { it.isFinite() && it in 0.5f..1f } ?: 1f
+    return WidgetPreviewGeometry(allocated, minOf(hostScale, maxWidth / allocated.widthDp))
 }
 
 internal data class ScheduleWidgetEvent(
@@ -552,6 +556,7 @@ internal fun singleWidgetTextScale(
     heightDp: Float,
     fontScale: Float,
     dayOff: Boolean,
+    showCountdown: Boolean = true,
 ): ScheduleWidgetTextScale {
     val scale = fontScale.coerceAtLeast(1f)
     val width = widthDp / scale
@@ -560,6 +565,12 @@ internal fun singleWidgetTextScale(
         val title = minOf(width / 6f, height / 3f).coerceIn(16f, 30f)
         return ScheduleWidgetTextScale((title * .55f).coerceIn(12f, 16f), 12f, 10f, title, 12f,
             if (height >= 100f) 2 else 1, 1)
+    }
+    // A single agenda item has no countdown. Use the spare row for the
+    // event and time, keeping space for a second title line.
+    if (width >= 216f && height >= 150f && height < 200f) {
+        return if (showCountdown) ScheduleWidgetTextScale(15f, 14f, 12f, 22f, 17f, 2, 1)
+        else ScheduleWidgetTextScale(16f, 14f, 13f, 25f, 18f, 2, 1)
     }
     return when {
         height >= 200f && width >= 155f -> ScheduleWidgetTextScale(15f, 14f, 12f, 23f, 16f, 2, 2)

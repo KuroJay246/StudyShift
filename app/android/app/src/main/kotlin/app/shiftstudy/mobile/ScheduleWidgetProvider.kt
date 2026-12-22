@@ -834,7 +834,12 @@ internal object ScheduleWidgetViews {
             if (dayOff || (!compact && !shortWide)) {
                 textScale = singleWidgetTextScale(
                     widthDp, heightDp, context.resources.configuration.fontScale, dayOff,
+                    showCountdown = singleNext,
                 )
+                if (!dayOff && textScale.headingSp >= 22f && textScale.detailMaxLines == 1) {
+                    val vertical = (8f * context.resources.displayMetrics.density).toInt()
+                    views.setViewPadding(R.id.widget_card, paddingPx, vertical, paddingPx, vertical)
+                }
             }
             if (dayOff) {
                 views.setViewVisibility(R.id.widget_date, View.VISIBLE)

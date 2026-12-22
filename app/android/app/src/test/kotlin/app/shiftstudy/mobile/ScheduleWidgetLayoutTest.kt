@@ -9,6 +9,22 @@ import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
     @Test
+    fun galaxyThreeByTwoSingleEventAndScaledPreview() {
+        val size = ScheduleWidgetPreviewBounds(245.33f, 179.55f)
+        val preview = scheduleWidgetConfigurationPreviewBounds(size, 245.33f, 179.55f, 360f, .8f)
+        assertEquals(.8f, preview.scale, .001f)
+        assertEquals(size, preview.allocation)
+        assertEquals(1f, scheduleWidgetConfigurationPreviewBounds(size, 245f, 179f, 360f, 0f).scale, .001f)
+        val next = singleWidgetTextScale(245f, 179f, 1f, false)
+        val today = singleWidgetTextScale(245f, 179f, 1f, false, showCountdown = false)
+        assertTrue(next.headingSp >= 22f && today.headingSp > next.headingSp)
+        assertTrue(next.detailSp >= 17f && today.detailSp >= next.detailSp)
+        assertEquals(2, next.headingMaxLines)
+        assertEquals(1, today.detailMaxLines)
+        assertTrue(singleWidgetTextScale(245f, 179f, 1.5f, false).headingSp < next.headingSp)
+    }
+
+    @Test
     fun singleEntryUsesAvailableHeightAndRespectsLargeFonts() {
         val narrow = singleWidgetTextScale(172f, 224f, 1f, false)
         val large = singleWidgetTextScale(172f, 224f, 1.5f, false)

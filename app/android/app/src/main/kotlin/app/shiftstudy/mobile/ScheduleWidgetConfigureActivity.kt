@@ -457,6 +457,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
             actualWidthDp = allocation.widthDp,
             actualHeightDp = allocation.heightDp,
             maxPreviewWidthDp = maxPreviewWidthDp,
+            launcherScale = options.getFloat("hsResizeRatio", 1f),
         )
         previewContent.layoutParams = previewContent.layoutParams.apply {
             height = Math.round(bounds.heightDp * resources.displayMetrics.density).coerceAtLeast(1)
