@@ -1,6 +1,8 @@
 package app.shiftstudy.mobile
 
 import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,6 +32,16 @@ class UpdateInstallStatusReceiverTest {
         assertFalse(UpdateInstallStatusReceiver.shouldRecheck(false, false, true, 42))
         assertFalse(UpdateInstallStatusReceiver.shouldRecheck(false, true, false, 42))
         assertFalse(UpdateInstallStatusReceiver.shouldRecheck(false, true, true, -1))
+    }
+
+    @Test
+    fun confirmationTransitionStopsAfterThreeChecksOrTwoSeconds() {
+        assertEquals(250L, UpdateInstallStatusReceiver.transitionDelay(0, 0L))
+        assertEquals(500L, UpdateInstallStatusReceiver.transitionDelay(1, 250L))
+        assertEquals(1000L, UpdateInstallStatusReceiver.transitionDelay(2, 750L))
+        assertNull(UpdateInstallStatusReceiver.transitionDelay(3, 1750L))
+        assertNull(UpdateInstallStatusReceiver.transitionDelay(2, 1001L))
+        assertNull(UpdateInstallStatusReceiver.transitionDelay(0, 2100L))
     }
 
     @Test

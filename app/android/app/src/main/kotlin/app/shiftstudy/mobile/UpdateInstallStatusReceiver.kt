@@ -39,7 +39,12 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                 ) {
                     // Post first. A task can disappear between inspection and
                     // return, and Android may silently refuse the transition.
-                    notifyUpdateReady(context)
+                    try {
+                        notifyUpdateReady(context)
+                    } catch (error: RuntimeException) {
+                        // A notification failure must not interrupt foreground recovery.
+                        android.util.Log.w("StudyShiftUpdate", "Open notification unavailable", error)
+                    }
                     restoreAfterConfirmation(context)
                 }
             }
@@ -64,15 +69,16 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
         val launcher = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.component ?: return
         // Android can report success before the confirmation screen has left.
-        // Recheck only the same live task, once, after the transition.
+        // Only the original task can be resumed while the installer exits.
         fun inspect(task: ActivityManager.AppTask, expectedId: Int? = null): Int? {
             try {
                 val info = task.taskInfo ?: return null
+                if (expectedId != null && expectedId != info.taskId) return null
                 val top = info.topActivity ?: return null
                 if (top.packageName != context.packageName || keyguard.isKeyguardLocked) return null
                 val launcherOnTop = top == launcher || top.className == MainActivity::class.java.name
                 if (canResumeTask(info.isVisible, info.isRunning, launcherOnTop)) {
-                    if (expectedId == null || expectedId == info.taskId) task.moveToFront()
+                    task.moveToFront()
                 } else if (shouldRecheck(info.isVisible, info.isRunning, launcherOnTop, info.taskId)) {
                     return info.taskId
                 }
@@ -93,14 +99,27 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
         }
         val id = inspect(task) ?: return
         val pending = goAsync() ?: return
-        val queued = Handler(Looper.getMainLooper()).postDelayed({
-            try {
-                inspect(task, id)
-            } finally {
+        val handler = Handler(Looper.getMainLooper())
+        val started = android.os.SystemClock.uptimeMillis()
+        fun queue(attempt: Int) {
+            val delay = transitionDelay(attempt, android.os.SystemClock.uptimeMillis() - started)
+            if (delay == null) {
                 pending.finish()
+                return
             }
-        }, 500L)
-        if (!queued) pending.finish()
+            val queued = handler.postDelayed({
+                var waiting = false
+                try {
+                    if (android.os.SystemClock.uptimeMillis() - started <= RETURN_WINDOW_MS) {
+                        waiting = inspect(task, id) == id
+                    }
+                } finally {
+                    if (waiting) queue(attempt + 1) else pending.finish()
+                }
+            }, delay)
+            if (!queued) pending.finish()
+        }
+        queue(0)
     }
 
     private fun notifyUpdateReady(context: Context) {
@@ -143,6 +162,14 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
         const val ACTION_INSTALL_STATUS = "app.shiftstudy.action.UPDATE_INSTALL_STATUS"
         // Share the download service's channel so the user's existing preference applies.
         private const val CHANNEL = UpdateDownloadService.CHANNEL
+
+        // Stop as soon as the task closes, changes identity, or becomes visible.
+        // No polling after the brief confirmation transition, even on a busy main thread.
+        private const val RETURN_WINDOW_MS = 2000L
+        private val recheckDelays = longArrayOf(250L, 500L, 1000L)
+
+        internal fun transitionDelay(attempt: Int, elapsedMs: Long): Long? =
+            recheckDelays.getOrNull(attempt)?.takeIf { elapsedMs in 0L..(RETURN_WINDOW_MS - it) }
 
         internal fun canResumeTask(visible: Boolean, running: Boolean, launcherOnTop: Boolean) =
             visible && running && launcherOnTop
