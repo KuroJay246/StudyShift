@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.13",
+  "version": "0.4.14",
   "releaseDate": "2026-12-22",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62237,
+  "versionCode": 62239,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,14 +13,13 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1o1T9Jpt76WMgA3IwY3OtQmxE06_H_tNZ&export=download&confirm=t",
-  "apkSha256": "89EABE1886B4224064541FEDB32A45D668F43999DAFF786D0CE778D8554F1B0C",
-  "apkSizeBytes": 57637432,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1HYVnoDX5Sc29dt-o18MqyXO8rJfm49bC&export=download&confirm=t",
+  "apkSha256": "BE393EC47E85641BC83239DA4D4C5A92A54DDCB2D5C219B5011B4387AF21C2E8",
+  "apkSizeBytes": 57640328,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "After installation, tap the StudyShift icon to reopen the app if Android returns you to the home screen.",
-    "Day off now shows the date and a larger label on your home screen.",
-    "Single events fit the widget size, and shift times return after a day off.",
-    "If Android does not open the installer, you can retry using the existing download."
+    "Smart Import can recover missing shift entries from some colour-coded PDFs.",
+    "Future updates show download progress and file size more clearly.",
+    "After installation, tap the update notification to reopen StudyShift, or use the app icon."
   ]
 }
