@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import io.flutter.FlutterInjector
@@ -17,7 +18,7 @@ import org.json.JSONObject
 /** One user-requested transfer, independent of the activity and its navigation stack. */
 class UpdateDownloadService : Service() {
     companion object {
-        private const val CHANNEL = "studyshift_updates"
+        internal const val CHANNEL = "studyshift_updates"
         private const val NOTICE = 78412
         private var active: String? = null
         private var failedKey: String? = null
@@ -111,14 +112,24 @@ class UpdateDownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notice(percent: Int) = Notification.Builder(this, CHANNEL)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
-        .setContentTitle("Downloading StudyShift update")
-        .setContentText(if (percent == 0) "Starting download…" else "$percent%")
-        .setProgress(100, percent, percent == 0)
-        .setOnlyAlertOnce(true)
-        .setOngoing(true)
-        .build()
+    private fun notice(percent: Int): Notification {
+        val status = updateTransferStatus(percent)
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("StudyShift update")
+            .setContentText(status)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setProgress(100, percent, percent == 0 || percent == 100)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .apply {
+                // A small update can finish before a deferred notification appears.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                }
+            }
+            .build()
+    }
 
     private fun finish(failed: Boolean = false) {
         if (failed && current === this) failedKey = active
@@ -143,4 +154,10 @@ class UpdateDownloadService : Service() {
         releaseWorker()
         super.onDestroy()
     }
+}
+
+internal fun updateTransferStatus(percent: Int): String = when (percent) {
+    0 -> "Starting download…"
+    100 -> "Verifying download…"
+    else -> "Downloading $percent%"
 }

@@ -53,6 +53,11 @@ class MainActivity : FlutterActivity() {
     private val locationRequestCode = 7210
     private val locationHandler = Handler(Looper.getMainLooper())
 
+    override fun onResume() {
+        super.onResume()
+        UpdateInstallStatusReceiver.dismissUpdateNotice(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         applySplashScreenTheme()
         super.onCreate(savedInstanceState)

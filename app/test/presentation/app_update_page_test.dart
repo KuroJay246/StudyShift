@@ -336,6 +336,79 @@ void main() {
     },
   );
 
+  testWidgets('compact updater shows byte progress through installer handoff', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final release = _testRelease(List.filled(4096, 0));
+    final transfer = Completer<void>();
+    final verification = Completer<void>();
+    final installer = Completer<bool>();
+    final service = _UpdateServiceWithoutFileIo(updates)
+      ..transfer = transfer.future
+      ..verification = verification.future;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'canInstallPackages') return true;
+          if (call.method == 'installVerifiedApk') return installer.future;
+          return null;
+        });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: MaterialApp(
+          home: AppUpdatePage(
+            updateService: service,
+            updateBridge: AndroidUpdateBridge(channel: channel),
+            initialDevice: _testDevice(),
+            initialResult: AndroidUpdateCheckResult(
+              AndroidUpdateStatus.updateAvailable,
+              release: release,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.runAsync(() async => database.getPreferences());
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.tap(find.text('What changed'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Update'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update'));
+    await tester.pump();
+    await tester.pump();
+    final bar = find.byType(LinearProgressIndicator);
+    expect(find.text('Starting download…').hitTestable(), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(bar).value, isNull);
+    service.report!(1024, 4096);
+    await tester.pump();
+    expect(find.text('25% · 1 KB of 4 KB').hitTestable(), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 0.25);
+    expect(find.text('Cancel').hitTestable(), findsOneWidget);
+    service.report!(4096, 4096);
+    await tester.pump();
+    expect(find.text('Finishing download…'), findsOneWidget);
+    transfer.complete();
+    await tester.pump();
+    await tester.runAsync(() async => database.getPreferences());
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Verifying update…').hitTestable(), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(bar).value, isNull);
+    verification.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Opening Android installer…').hitTestable(), findsOneWidget);
+    installer.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Android is waiting for your confirmation'), findsOneWidget);
+    expect(bar, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('reopening waits for saved APK verification before offering actions', (
     tester,
   ) async {
@@ -578,13 +651,19 @@ class _UpdateServiceWithoutFileIo extends AndroidUpdateService {
     : super(updateDirectory: directory);
 
   Future<void>? verification;
+  Future<void>? transfer;
+  void Function(int, int)? report;
 
   @override
   Future<File> download(
     AndroidReleaseManifest release, {
     void Function(int, int)? onProgress,
     UpdateDownloadCancellation? cancellation,
-  }) async => File('${updateDirectory.path}/studyshift-update-${release.versionCode}.apk');
+  }) async {
+    report = onProgress;
+    if (transfer != null) await transfer;
+    return File('${updateDirectory.path}/studyshift-update-${release.versionCode}.apk');
+  }
 
   @override
   Future<void> verifyDownloadedApk(

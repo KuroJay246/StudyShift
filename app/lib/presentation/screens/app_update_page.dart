@@ -59,6 +59,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   bool _restoring = false;
   bool _downloading = false;
   bool _installing = false;
+  bool _openingInstaller = false;
   // Deliberately route-local. A restored download never initiates an install.
   bool _resumeInstall = false;
   bool _installerOpened = false;
@@ -224,7 +225,13 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     if (release == null || _downloading || _installing || _cancellation != null) {
       return;
     }
-    if (!attachOnly) setState(() => _downloading = true);
+    if (!attachOnly) {
+      setState(() {
+        _downloading = true;
+        _downloadedBytes = 0;
+        _downloadTotal = release.apkSizeBytes;
+      });
+    }
     final cancellation = UpdateDownloadCancellation();
     _cancellation = cancellation;
     try {
@@ -377,6 +384,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         _resumeInstall = mounted && ModalRoute.of(context)?.isCurrent == true;
         return;
       }
+      setState(() => _openingInstaller = true);
       await widget.updateBridge.installVerifiedApk(
         path: file.path,
         applicationId: release.applicationId,
@@ -393,7 +401,12 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     } on Object catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
     } finally {
-      if (mounted) setState(() => _installing = false);
+      if (mounted) {
+        setState(() {
+          _installing = false;
+          _openingInstaller = false;
+        });
+      }
     }
   }
 
@@ -500,6 +513,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Keep the active step visible even with expanded notes on a short screen.
+    final active = _downloading || _installing || _installerOpened ||
+        _installPermissionRequired || _refreshingInstallerResult;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -511,7 +527,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       body: ListView(
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
         children: [
-          if (!widget.automaticAnnouncement || _release == null)
+          if (!active && (!widget.automaticAnnouncement || _release == null))
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(StudyShiftSpacing.x4),
@@ -561,11 +577,14 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
               ),
             ),
           if (_release != null && !_skippedAnnouncement) ...[
-            const SizedBox(height: StudyShiftSpacing.x3),
-            _ReleaseAnnouncement(
-              release: _release!,
-              onOpenReleaseNotes: _openReleaseNotes,
-            ),
+            if (!active) ...[
+              const SizedBox(height: StudyShiftSpacing.x3),
+              _ReleaseAnnouncement(
+                release: _release!,
+                onOpenReleaseNotes: _openReleaseNotes,
+              ),
+            ] else
+              Text('StudyShift ${_release!.version}', style: theme.textTheme.titleLarge),
             const SizedBox(height: StudyShiftSpacing.x2),
             if (_downloading) ...[
               _DownloadProgress(
@@ -573,6 +592,19 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                 totalBytes: _downloadTotal,
                 onCancel: _cancelDownload,
               ),
+            ] else if (_installing || _refreshingInstallerResult) ...[
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _refreshingInstallerResult
+                      ? 'Checking installed version…'
+                      : _openingInstaller
+                      ? 'Opening Android installer…'
+                      : 'Verifying update…',
+                ),
+              ),
+              const SizedBox(height: StudyShiftSpacing.x3),
+              const LinearProgressIndicator(),
             ] else if (_restoring || _cancellation != null) ...[
               // The worker may already have finished while the route was
               // closed. Do not offer a second transfer during verification.
@@ -650,22 +682,14 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                   runSpacing: 8,
                   children: [
                     FilledButton.icon(
-                      onPressed: _installing || _refreshingInstallerResult
-                          ? null
-                          : _install,
-                      icon: _installing
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.install_mobile_rounded),
-                      label: Text(_installing ? 'Preparing update…' : 'Install update'),
+                      onPressed: _install,
+                      icon: const Icon(Icons.install_mobile_rounded),
+                      label: const Text('Install update'),
                     ),
-                    if (!_installing)
-                      TextButton(
-                        onPressed: _notNow,
-                        child: const Text('Install later'),
-                      ),
+                    TextButton(
+                      onPressed: _notNow,
+                      child: const Text('Install later'),
+                    ),
                   ],
                 ),
             ] else ...[
@@ -892,13 +916,24 @@ class _DownloadProgress extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Downloading update'),
-            const SizedBox(height: 10),
-            LinearProgressIndicator(value: progress),
-            const SizedBox(height: 8),
             Text(
-              '${_formatBytes(receivedBytes)} of ${_formatBytes(total ?? 0)}',
+              receivedBytes == 0
+                  ? 'Starting download…'
+                  : progress == 1
+                  ? 'Finishing download…'
+                  : 'Downloading update',
             ),
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: receivedBytes == 0 || progress == 1 ? null : progress,
+              semanticsLabel: 'Update download',
+            ),
+            const SizedBox(height: 8),
+            if (progress != null && total != null)
+              Text(
+                '${receivedBytes * 100 ~/ total}% · '
+                '${_formatBytes(receivedBytes)} of ${_formatBytes(total)}',
+              ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
