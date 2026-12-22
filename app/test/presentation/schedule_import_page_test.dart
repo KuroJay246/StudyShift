@@ -4476,6 +4476,7 @@ Taylor Reed
       await tester.pumpAndSettle();
       expect(find.text('Corrected to Q7'), findsOneWidget);
       expect(find.text('Scanned code: Q7'), findsNothing);
+      expect(find.text('Reviewed dates'), findsOneWidget);
       expect(find.textContaining('Other employer assignment'), findsNothing);
       expect(await ScheduleRepository(database).getItems(), isEmpty);
       expect(await WorkCodeLegendRepository(database).getItems(), hasLength(2));

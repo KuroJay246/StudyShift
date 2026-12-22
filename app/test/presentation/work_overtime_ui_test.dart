@@ -1082,9 +1082,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Overtime card uses tracked time instead of roster plus adjustment', (
-    tester,
-  ) async {
+  Future<void> showTrackedOvertime(WidgetTester tester) async {
     final shift = ScheduleItem(
       id: 'tracked-overtime-card',
       workCategory: WorkCategory.shift,
@@ -1129,8 +1127,36 @@ void main() {
     expect(find.text('Past overtime'), findsOneWidget);
     expect(find.text('Synthetic completed overtime shift'), findsOneWidget);
     expect(find.textContaining('Extra recorded: 3h'), findsOneWidget);
+  }
+
+  testWidgets('Overtime card uses tracked time instead of roster plus adjustment', (
+    tester,
+  ) async {
+    await showTrackedOvertime(tester);
     expect(find.textContaining('Actual total: 9h 30m'), findsOneWidget);
     expect(find.textContaining('Actual total: 10h'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Overtime card separates partial clock records from daily totals', (
+    tester,
+  ) async {
+    await scheduleRepository.save(
+      ScheduleItem(
+        id: 'untracked-evening-block',
+        workCategory: WorkCategory.shift,
+        kind: ScheduleKind.work,
+        title: 'Synthetic evening shift',
+        employerName: 'Synthetic employer',
+        startDate: CivilDate(2026, 11, 21),
+        intervals: [EventInterval.sameDay(startMinute: 1080, endMinute: 1200)],
+      ),
+    );
+    await showTrackedOvertime(tester);
+    // Both shifts are rostered, but only the first has clock records.
+    expect(find.textContaining('Rostered: 9h'), findsOneWidget);
+    expect(find.textContaining('Time tracked: 9h 30m'), findsOneWidget);
+    expect(find.textContaining('Actual total:'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -4,6 +4,29 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  test('split PDF heading keeps both DA choices and ignores colour keys', () {
+    OcrTextToken word(String text, double x, double y) => OcrTextToken(
+      text: text, left: x, right: x + .03, top: y, bottom: y + .01,
+    );
+    final result = const RosterLegendImportParser().detect([
+      word('SHI', .64, .4),
+      word('FT', .67, .4),
+      word('LEGEND', .71, .4),
+      word('DA', .64, .43),
+      word('0630-0930/1200-1600', .7, .43),
+      word('DA', .64, .46),
+      word('1700-2100', .7, .46),
+      word('=', .83, .46),
+      word('COLOR LEGEND', .64, .51),
+      word('XX', .64, .54),
+      word('1100-1200', .7, .54),
+    ]);
+    expect(result.definitions.map((entry) => entry.code), ['DA', 'DA']);
+    expect(result.definitions.first.timeWindows, hasLength(2));
+    expect(result.definitions.last.timeWindows.single.startMinute, 1020);
+    expect(result.definitions.last.assignmentDetails, isEmpty);
+  });
+
   test(
     'retains a selectable PDF legend when combined observations lose it',
     () {

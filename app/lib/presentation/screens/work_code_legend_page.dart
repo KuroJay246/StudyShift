@@ -1113,7 +1113,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     for (final data in byCode.values) {
       final cleanedDetails = data.details
           .map((detail) => _removeRepeatedWindowText(detail, data.timePatterns))
-          .where((detail) => detail.isNotEmpty)
+          .where((detail) => detail.isNotEmpty && !isRosterSeparator(detail))
           .toSet();
       data.details
         ..clear()

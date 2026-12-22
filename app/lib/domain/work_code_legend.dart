@@ -1,5 +1,8 @@
 import 'schedule.dart';
 
+/// A table rule extracted as punctuation is not an assignment description.
+bool isRosterSeparator(String text) => RegExp(r'^[=–—\s-]+$').hasMatch(text);
+
 /// A roster legend may define a non-working day without a time window.
 /// Keep this classification shared by review and persistence validation.
 WorkCategory? nonTimedRosterCategory(WorkCodeLegend legend) {

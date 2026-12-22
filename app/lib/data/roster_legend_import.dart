@@ -295,7 +295,8 @@ class RosterLegendImportParser {
         )
         .toSet()
         .toList(growable: false);
-    final details = remainder.isEmpty ? '' : remainder;
+    // OCR can read table rules as a standalone dash or equals sign.
+    final details = isRosterSeparator(remainder) ? '' : remainder;
     final id = 'ocr-legend-$page-$rowIndex-$code';
     return WorkCodeLegend(
       id: id,
@@ -528,9 +529,11 @@ class RosterLegendImportParser {
       final endLimit = math.min(sorted.length, start + 4);
       for (var end = start + 1; end <= endLimit; end++) {
         final text = _normalizedSectionHeading(sorted.sublist(start, end));
+        // PDF text extraction can split SHIFT into SHI and FT. Require
+        // the full heading to avoid treating colour keys as shift codes.
         // OCR commonly confuses the F with E in this bold all-caps heading.
         if (_legendSectionHeadings.contains(text) ||
-            RegExp(r'^SHI[FE]T\s+LEGEND$').hasMatch(text)) {
+            RegExp(r'^SHI[FE]TLEGEND$').hasMatch(text.replaceAll(' ', ''))) {
           final headingLeft = sorted[start].left;
           // A centered legend title can sit to the right of its code column.
           // When the calendar header is alongside it, the gutter after the

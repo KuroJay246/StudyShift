@@ -5994,13 +5994,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final pendingRosterReviewCount = _unresolvedRosterCells
         .where((cell) => !cell.isResolved)
         .length;
+    final reviewedDates =
+        _unresolvedRosterCells.isNotEmpty && pendingRosterReviewCount == 0;
     final issueSummary = <String>[
       if (pendingRosterReviewCount > 0)
         '$pendingRosterReviewCount shift${pendingRosterReviewCount == 1 ? '' : 's'} '
             '${pendingRosterReviewCount == 1 ? 'needs' : 'need'} review',
       if (_rows.any((row) => row.ambiguousMatch)) 'Ambiguous saved matches',
-      if (_rosterLegendConflicts.isNotEmpty)
-        '${_rosterLegendConflicts.length} overlapping code definitions',
+      if (_rosterLegendConflicts.isNotEmpty && !reviewedDates)
+        'Multiple times for the same code',
       if (hasAmbiguousOcrTime) 'Scanned code times need checking',
       if (_notices.isNotEmpty)
         '${_notices.length} other ${_notices.length == 1 ? 'item' : 'items'}',
@@ -6093,7 +6095,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                       child: Text(
-                        'This roster contains conflicting times for the same code. Review the affected dates; unclear patterns stay out of the import.',
+                        reviewedDates
+                            ? 'Your choices apply only to these dates. Saved shift codes stay unchanged.'
+                            : 'Choose the correct time for each affected date.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
