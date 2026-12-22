@@ -1,6 +1,8 @@
 package app.shiftstudy.mobile
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -33,7 +35,10 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                         intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1),
                     )
                 ) {
+                    // Post first. A task can disappear between inspection and
+                    // return, and Android may silently refuse the transition.
                     notifyUpdateReady(context)
+                    restoreVisibleTask(context)
                 }
             }
             else -> {
@@ -46,6 +51,33 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                     ))
                     .apply()
             }
+        }
+    }
+
+    private fun restoreVisibleTask(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S_V2) return
+        val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return
+        if (keyguard.isKeyguardLocked) return
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return
+        val launcher = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?.component ?: return
+        // Only resume an existing, visible StudyShift launcher task. Never
+        // bring a background task on top of Home or an unrelated application.
+        try {
+            val task = manager.appTasks.firstOrNull { candidate ->
+                val info = candidate.taskInfo ?: return@firstOrNull false
+                canResumeTask(
+                    visible = info.isVisible,
+                    running = info.isRunning,
+                    launcherOnTop = info.topActivity == launcher ||
+                        info.topActivity?.className == MainActivity::class.java.name,
+                )
+            }
+            task?.moveToFront()
+        } catch (_: SecurityException) {
+            // Android requires a user gesture. The notification remains available.
+        } catch (_: IllegalArgumentException) {
+            // Package replacement may have already removed the old task.
         }
     }
 
@@ -71,6 +103,11 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                 .setContentTitle("StudyShift updated")
                 .setContentText("Tap to open StudyShift")
                 .setContentIntent(open)
+                .addAction(Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_view),
+                    "Open StudyShift",
+                    open,
+                ).build())
                 .setAutoCancel(true)
                 .setTimeoutAfter(60 * 60 * 1000L)
                 .build()
@@ -84,6 +121,9 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
         const val ACTION_INSTALL_STATUS = "app.shiftstudy.action.UPDATE_INSTALL_STATUS"
         // Share the download service's channel so the user's existing preference applies.
         private const val CHANNEL = UpdateDownloadService.CHANNEL
+
+        internal fun canResumeTask(visible: Boolean, running: Boolean, launcherOnTop: Boolean) =
+            visible && running && launcherOnTop
 
         internal fun isOwnInstallSession(app: String, installed: String?, sessionId: Int) =
             installed == app && sessionId >= 0

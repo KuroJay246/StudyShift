@@ -2128,11 +2128,13 @@ class _ScheduleCollectionPageState
             if (!session.isCompleted && session.scheduleItemId != null)
               '${session.scheduleItemId}|${session.occurrenceDate}',
         };
+        bool isShift(EventOccurrence occurrence) =>
+            occurrence.item.workCategory == WorkCategory.shift ||
+            occurrence.item.workCategory == WorkCategory.callOut;
+
         bool hasOvertime(EventOccurrence occurrence) =>
             occurrence.item.workCategory == WorkCategory.overtime ||
-            ((occurrence.item.workCategory == WorkCategory.shift ||
-                    occurrence.item.workCategory == WorkCategory.callOut) &&
-                overtimeFor(occurrence) > 0);
+            (isShift(occurrence) && overtimeFor(occurrence) > 0);
         final queries = ref.read(scheduleQueriesProvider);
         String? overtimeHoursLabel(EventOccurrence occurrence) {
           if (_selectedFilter != 'Overtime' ||
@@ -2306,8 +2308,7 @@ class _ScheduleCollectionPageState
         final visibleActiveDuties = unfinishedActiveDuties.where((entry) {
           if (activeFilter == null) return true;
           return switch (activeFilter) {
-            'Shifts' =>
-              entry.occurrence.item.workCategory == WorkCategory.shift,
+            'Shifts' => isShift(entry.occurrence),
             // Overtime is recorded against completed shifts; it is never an
             // upcoming or currently-running duty.
             'Overtime' => false,
@@ -2339,7 +2340,7 @@ class _ScheduleCollectionPageState
           if (activeFilter == null) return true;
           if (widget.kind == ScheduleKind.work) {
             return switch (activeFilter) {
-              'Shifts' => entry.item.workCategory == WorkCategory.shift,
+              'Shifts' => isShift(entry),
               'Days Off' =>
                 entry.item.workCategory == WorkCategory.dayOff ||
                     entry.item.workCategory == WorkCategory.restDay,
@@ -2391,7 +2392,7 @@ class _ScheduleCollectionPageState
         bool matchesHistoryFilter(EventOccurrence occurrence) {
           if (widget.kind == ScheduleKind.work) {
             return switch (activeFilter) {
-              'Shifts' => occurrence.item.workCategory == WorkCategory.shift,
+              'Shifts' => isShift(occurrence),
               'Days Off' =>
                 occurrence.item.workCategory == WorkCategory.dayOff ||
                     occurrence.item.workCategory == WorkCategory.restDay,

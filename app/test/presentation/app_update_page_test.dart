@@ -104,7 +104,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Check for updates'), findsOneWidget);
-      expect(find.text('You have the latest accepted version.'), findsNothing);
+      expect(find.text('StudyShift is up to date.'), findsNothing);
       expect(find.text('Update'), findsNothing);
       expect(find.text('Open official download website'), findsOneWidget);
 
@@ -117,7 +117,7 @@ void main() {
         (websiteCalls.single.arguments as Map<Object?, Object?>)['url'],
         StudyShiftWebsiteBridge.websiteUri.toString(),
       );
-      expect(find.text('You have the latest accepted version.'), findsNothing);
+      expect(find.text('StudyShift is up to date.'), findsNothing);
     },
   );
 
@@ -240,7 +240,7 @@ void main() {
     expect(find.text('Synthetic test update.'), findsOneWidget);
     expect(find.text('Full release notes'), findsOneWidget);
     expect(find.text('Update'), findsOneWidget);
-    expect(find.text('You have the latest accepted version.'), findsNothing);
+    expect(find.text('StudyShift is up to date.'), findsNothing);
   });
 
   testWidgets(
@@ -566,7 +566,7 @@ void main() {
         );
 
         expect(
-          find.textContaining('After installation, tap Open'),
+          find.textContaining('If StudyShift closes, tap the update notification'),
           findsOneWidget,
         );
         if (mode == 'silent') {
@@ -642,7 +642,7 @@ void main() {
         expect(installRequests, mode == 'foreground' || fallback ? 1 : 2);
         expect(find.textContaining('Update not yet confirmed'), findsNothing);
         expect(
-          find.text('You have the latest accepted version.'),
+          find.text('StudyShift is up to date.'),
           findsOneWidget,
         );
         expect(

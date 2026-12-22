@@ -16,7 +16,15 @@ class UpdateInstallStatusReceiverTest {
     }
 
     @Test
-    fun successRequiresUserTapAndRespectsNotificationSettings() {
+    fun returnRequiresVisibleRunningLauncherAndNeverRevivesAHiddenTask() {
+        assertTrue(UpdateInstallStatusReceiver.canResumeTask(true, true, true))
+        assertFalse(UpdateInstallStatusReceiver.canResumeTask(false, true, true))
+        assertFalse(UpdateInstallStatusReceiver.canResumeTask(true, false, true))
+        assertFalse(UpdateInstallStatusReceiver.canResumeTask(true, true, false))
+    }
+
+    @Test
+    fun backgroundSuccessRequiresUserTapAndRespectsNotificationSettings() {
         val receiver = File("src/main/kotlin/app/shiftstudy/mobile/UpdateInstallStatusReceiver.kt").readText()
         val success = receiver.substringAfter("PackageInstaller.STATUS_SUCCESS ->")
         assertFalse(success.contains("startActivity("))

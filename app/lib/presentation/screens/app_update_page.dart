@@ -614,8 +614,8 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
               ),
               const SizedBox(height: StudyShiftSpacing.x2),
               const Text(
-                'Confirm if Android asks. Installation can take a moment. '
-                'After installation, tap Open or the StudyShift icon.',
+                'Confirm the update if Android asks. '
+                'If StudyShift closes, tap the update notification or the app icon.',
               ),
               TextButton.icon(
                 onPressed: _refreshingInstallerResult
@@ -795,8 +795,8 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     }
     return switch (_result!.status) {
       AndroidUpdateStatus.updateAvailable =>
-        'A newer accepted version is available.',
-      AndroidUpdateStatus.upToDate => 'You have the latest accepted version.',
+        'An update is available.',
+      AndroidUpdateStatus.upToDate => 'StudyShift is up to date.',
       AndroidUpdateStatus.unsupportedBuild =>
         'Update checks are only available in the official Android app.',
       AndroidUpdateStatus.incompatibleRelease =>

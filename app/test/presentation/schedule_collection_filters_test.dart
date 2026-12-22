@@ -265,6 +265,9 @@ void main() {
         .map((chip) => (chip.label as Text).data)
         .toList();
     expect(filterLabels.take(2), ['Shifts', 'Call-outs']);
+    // Work widgets open the default Shifts view, including off-day work.
+    expect(find.text('Synthetic call-out'), findsOneWidget);
+    expect(find.text('Synthetic rostered shift'), findsOneWidget);
     await tester.ensureVisible(calloutsChip);
     await tester.tap(calloutsChip);
     await tester.pumpAndSettle();
