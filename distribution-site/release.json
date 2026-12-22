@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.14",
+  "version": "0.4.15",
   "releaseDate": "2026-12-22",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62239,
+  "versionCode": 62240,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,13 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1HYVnoDX5Sc29dt-o18MqyXO8rJfm49bC&export=download&confirm=t",
-  "apkSha256": "BE393EC47E85641BC83239DA4D4C5A92A54DDCB2D5C219B5011B4387AF21C2E8",
-  "apkSizeBytes": 57640328,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1rx8nDN2gmsgitvbVcRTODMGYOb3SuwmO&export=download&confirm=t",
+  "apkSha256": "1A8ECE95A1A6DA4CD894BB7BB3230FC7351A832D40F9D0B199B8C55B749402E8",
+  "apkSizeBytes": 57657120,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Smart Import can recover missing shift entries from some colour-coded PDFs.",
-    "Future updates show download progress and file size more clearly.",
-    "After installation, tap the update notification to reopen StudyShift, or use the app icon."
+    "Call-outs now appear under Shifts. Use the Call-outs filter to see them on their own.",
+    "Schedule widgets use larger text and fit wide two-row layouts better.",
+    "StudyShift waits for Android to finish installing before offering another attempt.",
+    "If the app stays closed after installation, tap the StudyShift icon or the Open StudyShift notification if available."
   ]
 }
