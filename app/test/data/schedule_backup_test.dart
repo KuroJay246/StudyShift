@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:drift/native.dart';
@@ -22,6 +23,65 @@ import 'package:shift_study/domain/work_session.dart';
 void main() {
   const codec = ScheduleBackupCodec();
   const passphrase = 'synthetic-backup-passphrase';
+
+  test(
+    'interrupted file write rejects partial backup and keeps v1 recoverable',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('backup-write-');
+      addTearDown(() => directory.delete(recursive: true));
+      final previous = File('${directory.path}/previous.ssbackup');
+      final current = File('${directory.path}/current.ssbackup');
+      final legacy = await _legacyVersionOneBackup(passphrase);
+      await previous.writeAsBytes(legacy, flush: true);
+      final bytes = await codec.encode(const [], passphrase: passphrase);
+
+      // Exercise real host file interruption, independent of Android's picker.
+      final flutter =
+          Platform.environment['FLUTTER_ROOT'] ?? '../.devtools/flutter';
+      final executable = Platform.isWindows ? 'dart.exe' : 'dart';
+      final sdk = File('$flutter/bin/cache/dart-sdk/bin/$executable');
+      final writer = await Process.start(
+        await sdk.exists() ? sdk.absolute.path : executable,
+        ['test/support/backup_partial_writer.dart', current.path],
+      );
+      final errors = writer.stderr.transform(utf8.decoder).join();
+      try {
+        writer.stdin.add(bytes);
+        await writer.stdin.close();
+        final ready = await writer.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .first
+            .timeout(const Duration(seconds: 10));
+        expect(ready, 'partial');
+      } finally {
+        writer.kill(ProcessSignal.sigkill);
+        await writer.exitCode.timeout(const Duration(seconds: 3));
+      }
+      expect(await writer.exitCode, isNot(0), reason: await errors);
+
+      final partial = await current.readAsBytes();
+      expect(partial, bytes.sublist(0, bytes.length ~/ 2));
+      await expectLater(
+        codec.decode(partial, passphrase: passphrase),
+        throwsFormatException,
+      );
+      final intact = await previous.readAsBytes();
+      expect(intact, legacy);
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      await const ScheduleBackupRestoreService().restore(
+        database,
+        await codec.decode(intact, passphrase: passphrase),
+        replaceExisting: true,
+      );
+      final code = (await WorkCodeLegendRepository(database).getItems()).single;
+      expect(code.id, 'legacy-code');
+      expect(code.timeWindows, const [
+        WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
+      ]);
+    },
+  );
 
   test('decode rejects a finished interval with a later completion time', () async {
     final finishedAt = DateTime.utc(2026, 12, 12, 10);

@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,123 +12,152 @@ import 'package:shift_study/platform/schedule_import_file_bridge.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('complete text grids keep visual fills when verification is required', (tester) async {
-    const channel = MethodChannel('app.shiftstudy/debug_ocr');
-    final result = await channel.invokeMapMethod<String, Object?>(
-      'extractSyntheticRosterPdf',
-      {
-        'pdfBytes': _coloredSyntheticRosterPdf(dense: true),
-        'forceVisualVerification': true,
-      },
-    );
-    expect(result, isNotNull);
-    final tokens = const ScheduleImportFileBridge().decodeOcrTokensForTest(
-      result!['tokens'],
-      extractionId: result['extractionId']! as String,
-    );
-    expect(tokens.where((token) => token.visualRegions.isNotEmpty), isNotEmpty);
-    expect(const RosterGridImportParser().detect(tokens).candidates, isNotEmpty);
-  });
-
   testWidgets(
-    'PDF raster fills reach their physical cells and require review without a clear key',
+    'complete text grids keep visual fills when verification is required',
     (tester) async {
-      final pdfBytes = _coloredSyntheticRosterPdf();
-
-      // Confirm the same generated document has positioned, selectable PDF text.
-      final textRead = Stopwatch()..start();
-      final pdfText = await extractPdfTextLayer(pdfBytes);
-      textRead.stop();
-      expect(pdfText, isNotNull);
-      expect(pdfText!.tokens.map((token) => token.text), contains('TR'));
-      expect(
-        pdfText.tokens.map((token) => token.text).join(' '),
-        contains('Green fill = Training'),
-      );
-
-      // The debug-only native bridge invokes the production ScheduleOcrReader
-      // against the generated PDF. It returns the same token payload shape used
-      // by ScheduleOcrService; it does not synthesize OCR or fill detections.
-      const nativeChannel = MethodChannel('app.shiftstudy/debug_ocr');
-      final visualRead = Stopwatch()..start();
-      final nativeResult = await nativeChannel.invokeMapMethod<String, Object?>(
+      const channel = MethodChannel('app.shiftstudy/debug_ocr');
+      final result = await channel.invokeMapMethod<String, Object?>(
         'extractSyntheticRosterPdf',
-        {'pdfBytes': pdfBytes},
+        {
+          'pdfBytes': _coloredSyntheticRosterPdf(dense: true),
+          'forceVisualVerification': true,
+        },
       );
-      visualRead.stop();
-      debugPrint(
-        'Synthetic visual roster read: selectable text ${textRead.elapsedMilliseconds} ms; '
-        'native visual read ${visualRead.elapsedMilliseconds} ms.',
-      );
-      expect(nativeResult, isNotNull);
-      expect(nativeResult!['name'], 'synthetic-color-roster.pdf');
+      expect(result, isNotNull);
       final tokens = const ScheduleImportFileBridge().decodeOcrTokensForTest(
-        nativeResult['tokens'],
-        extractionId: nativeResult['extractionId']! as String,
-      );
-      final detection = const RosterGridImportParser().detect(tokens);
-      expect(detection.candidates, hasLength(1));
-      final roster = detection.candidates.single;
-      final workerRows = roster.rows
-          .where((row) => row.label.trim().toLowerCase() == 'worker')
-          .toList(growable: false);
-      expect(workerRows, hasLength(1));
-      final worker = workerRows.single;
-      expect(worker.cells, hasLength(3));
-      expect(worker.cells.map((cell) => cell.text), ['TR', 'A1', 'VA']);
-
-      // The green legend applies to the first physical date cell only.
-      final trainingCell = worker.cells[0];
-      expect(trainingCell.text, 'TR');
-      expect(trainingCell.visualMeaning?.toLowerCase(), 'training');
-      expect(trainingCell.requiresVisualReview, isFalse);
-
-      // A blue fill with no legend and two different fills in one cell must
-      // remain unresolved through selection and cannot be saved by code alone.
-      final selection = const RosterGridSelectionResolver().resolve(
-        detection: detection,
-        candidateIndex: 0,
-        selectedRowIndex: roster.rows.indexOf(worker),
-        firstDate: DateTime(2026, 12, 1),
-      );
-      final unknownFill = worker.cells[1];
-      expect(unknownFill.visualMeaning, isNull);
-      expect(unknownFill.requiresVisualReview, isTrue);
-      expect(selection.cells[1].needsReview, isTrue);
-      expect(
-        canAutomaticallyResolveRosterCodeCell(selection.cells[1]),
-        isFalse,
+        result!['tokens'],
+        extractionId: result['extractionId']! as String,
       );
       expect(
-        canResolveRosterCellReview(
-          correctedCode: 'A1',
-          excluded: false,
-          requiresVisualReview: selection.cells[1].requiresVisualReview,
-          visualReviewConfirmed: false,
-        ),
-        isFalse,
-      );
-
-      final conflictingFills = worker.cells[2];
-      expect(conflictingFills.visualFills.length, greaterThanOrEqualTo(2));
-      expect(conflictingFills.visualMeaning, isNull);
-      expect(conflictingFills.requiresVisualReview, isTrue);
-      expect(selection.cells[2].needsReview, isTrue);
-      expect(
-        canAutomaticallyResolveRosterCodeCell(selection.cells[2]),
-        isFalse,
+        tokens.where((token) => token.visualRegions.isNotEmpty),
+        isNotEmpty,
       );
       expect(
-        canResolveRosterCellReview(
-          correctedCode: 'VA',
-          excluded: false,
-          requiresVisualReview: selection.cells[2].requiresVisualReview,
-          visualReviewConfirmed: false,
-        ),
-        isFalse,
+        const RosterGridImportParser().detect(tokens).candidates,
+        isNotEmpty,
       );
     },
   );
+
+  for (final combined in [false, true]) {
+    testWidgets(
+      combined
+          ? 'Smart Import combines selectable text and visual fills through review'
+          : 'PDF raster fills reach their physical cells and require review without a clear key',
+      (tester) async {
+        final pdfBytes = _coloredSyntheticRosterPdf();
+
+        // Confirm the same generated document has positioned, selectable PDF text.
+        final textRead = Stopwatch()..start();
+        final pdfText = await extractPdfTextLayer(pdfBytes);
+        textRead.stop();
+        expect(pdfText, isNotNull);
+        expect(pdfText!.tokens.map((token) => token.text), contains('TR'));
+        expect(
+          pdfText.tokens.map((token) => token.text).join(' '),
+          contains('Green fill = Training'),
+        );
+
+        // The debug-only native bridge invokes the production ScheduleOcrReader
+        // against the generated PDF. It returns the same token payload shape used
+        // by ScheduleOcrService; it does not synthesize OCR or fill detections.
+        const nativeChannel = MethodChannel('app.shiftstudy/debug_ocr');
+        final ocrToReview = Stopwatch()..start();
+        final nativeResult = await nativeChannel
+            .invokeMapMethod<String, Object?>('extractSyntheticRosterPdf', {
+              'pdfBytes': pdfBytes,
+            });
+        final nativeMs = ocrToReview.elapsedMilliseconds;
+        expect(nativeResult, isNotNull);
+        expect(nativeResult!['name'], 'synthetic-color-roster.pdf');
+        final tokens = const ScheduleImportFileBridge().decodeOcrTokensForTest(
+          nativeResult['tokens'],
+          extractionId: nativeResult['extractionId']! as String,
+        );
+        // Smart Import combines both sources. Keep native-only coverage separate.
+        final observations = combined
+            ? mergePdfTextAndOcrTokens(
+                textLayerTokens: pdfText.tokens,
+                ocrTokens: tokens,
+              )
+            : tokens;
+        final detection = const RosterGridImportParser().detect(observations);
+        expect(
+          detection.candidates,
+          hasLength(1),
+          reason:
+              'Synthetic PDF tokens: ${tokens.map((t) => t.text).join(" | ")}',
+        );
+        final roster = detection.candidates.single;
+        final workerRows = roster.rows
+            .where((row) => row.label.trim().toLowerCase() == 'worker')
+            .toList(growable: false);
+        expect(workerRows, hasLength(1));
+        final worker = workerRows.single;
+        // Stop at review model creation, before cell assertions or rendering.
+        final selection = const RosterGridSelectionResolver().resolve(
+          detection: detection,
+          candidateIndex: 0,
+          selectedRowIndex: roster.rows.indexOf(worker),
+          firstDate: DateTime(2026, 12, 1),
+        );
+        ocrToReview.stop();
+        debugPrint(
+          'Synthetic visual roster read: selectable text ${textRead.elapsedMilliseconds} ms; '
+          'native visual read $nativeMs ms; '
+          'OCR through review model ${ocrToReview.elapsedMilliseconds} ms '
+          '(${selection.cells.length} cells, includes native read).',
+        );
+        expect(worker.cells, hasLength(3));
+        expect(worker.cells.map((cell) => cell.text), ['TR', 'A1', 'VA']);
+
+        // The green legend applies to the first physical date cell only.
+        final trainingCell = worker.cells[0];
+        expect(trainingCell.text, 'TR');
+        expect(trainingCell.visualMeaning?.toLowerCase(), 'training');
+        expect(trainingCell.requiresVisualReview, isFalse);
+
+        // A blue fill with no legend and two different fills in one cell must
+        // remain unresolved through selection and cannot be saved by code alone.
+        final unknownFill = worker.cells[1];
+        expect(unknownFill.visualMeaning, isNull);
+        expect(unknownFill.requiresVisualReview, isTrue);
+        expect(selection.cells[1].needsReview, isTrue);
+        expect(
+          canAutomaticallyResolveRosterCodeCell(selection.cells[1]),
+          isFalse,
+        );
+        expect(
+          canResolveRosterCellReview(
+            correctedCode: 'A1',
+            excluded: false,
+            requiresVisualReview: selection.cells[1].requiresVisualReview,
+            visualReviewConfirmed: false,
+          ),
+          isFalse,
+        );
+
+        final conflictingFills = worker.cells[2];
+        expect(conflictingFills.visualFills.length, greaterThanOrEqualTo(2));
+        expect(conflictingFills.visualMeaning, isNull);
+        expect(conflictingFills.requiresVisualReview, isTrue);
+        expect(selection.cells[2].needsReview, isTrue);
+        expect(
+          canAutomaticallyResolveRosterCodeCell(selection.cells[2]),
+          isFalse,
+        );
+        expect(
+          canResolveRosterCellReview(
+            correctedCode: 'VA',
+            excluded: false,
+            requiresVisualReview: selection.cells[2].requiresVisualReview,
+            visualReviewConfirmed: false,
+          ),
+          isFalse,
+        );
+      },
+    );
+  }
 }
 
 Uint8List _coloredSyntheticRosterPdf({bool dense = false}) {
