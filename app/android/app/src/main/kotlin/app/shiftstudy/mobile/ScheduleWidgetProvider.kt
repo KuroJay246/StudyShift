@@ -269,13 +269,22 @@ class MonthWidgetProvider : ScheduleWidgetProvider()
 
 class WorkSummaryWidgetProvider : ScheduleWidgetProvider()
 
-internal fun launcherWidgetBounds(context: Context, options: Bundle) = widgetOrientationBounds(
-    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH),
-    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH),
-    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT),
-    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT),
-    context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
-)
+internal fun launcherWidgetBounds(context: Context, options: Bundle): ScheduleWidgetPreviewBounds {
+    val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val legacy = widgetOrientationBounds(
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH),
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH),
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT),
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT),
+        landscape,
+    )
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return legacy
+    @Suppress("DEPRECATION")
+    val sizes = options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+    return closestWidgetAllocation(legacy, sizes.orEmpty().map {
+        ScheduleWidgetPreviewBounds(it.width, it.height)
+    }, landscape)
+}
 
 internal object ScheduleWidgetViews {
     private val dateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")

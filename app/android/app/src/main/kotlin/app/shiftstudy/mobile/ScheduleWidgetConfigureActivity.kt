@@ -26,7 +26,6 @@ class ScheduleWidgetConfigureActivity : Activity() {
     private var providerKey = "schedule"
     private var selectedType = TYPE_NEXT_EVENT
     private var fixedType: Int? = null
-    private var hasSavedScheduleConfiguration = false
     private var selectedContent = CONTENT_ALL
     private var fixedContent: Int? = null
     private var selectedAppearance = APPEARANCE_SYSTEM
@@ -78,7 +77,6 @@ class ScheduleWidgetConfigureActivity : Activity() {
 
         val prefs = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         val hasSavedType = prefs.contains(typeKey(widgetId))
-        hasSavedScheduleConfiguration = providerKey == "schedule" && hasSavedType
         fixedType = ScheduleWidgetProvider.fixedConfigurationType(
             providerInfo.provider.className,
             hasSavedType,
@@ -144,7 +142,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
         // Keep the preview in sight while changing appearance on tall phones.
         // Compact windows and large text need the entire form to scroll together.
         if (pinWidgetPreview(resources.configuration.screenHeightDp, resources.configuration.fontScale,
-                manager.getAppWidgetOptions(widgetId).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0))) {
+                launcherWidgetBounds(this, manager.getAppWidgetOptions(widgetId)).heightDp.toInt())) {
             header.setPadding(dp(10), dp(12), dp(10), dp(8))
             root.addView(header, topMargin(0))
             content.setPadding(dp(10), 0, dp(10), dp(12))
@@ -258,6 +256,11 @@ class ScheduleWidgetConfigureActivity : Activity() {
         })
         previewContent = FrameLayout(this).apply {
             contentDescription = "Preview of the selected home-screen widget"
+        }
+        previewContent.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft && right > left) {
+                previewContent.post { if (!isDestroyed && !isFinishing) updatePreview() }
+            }
         }
         header.addView(previewContent, topMargin(dp(26)))
         header.setPadding(0, 0, 0, dp(14))
@@ -446,17 +449,17 @@ class ScheduleWidgetConfigureActivity : Activity() {
         val widgetInfo = manager.getAppWidgetInfo(widgetId) ?: return
         val options = manager.getAppWidgetOptions(widgetId)
         val maxPreviewWidthDp =
-            resources.displayMetrics.widthPixels / resources.displayMetrics.density - 68f
+            previewContent.width.takeIf { it > 0 }?.let { it / resources.displayMetrics.density }
+                ?: return
         val allocation = launcherWidgetBounds(this, options)
         val bounds = scheduleWidgetConfigurationPreviewBounds(
-            hasSavedConfiguration = providerKey != "schedule" || hasSavedScheduleConfiguration,
             recommendedBounds = widgetConfigurationPreviewBounds(selectedType),
             actualWidthDp = allocation.widthDp,
             actualHeightDp = allocation.heightDp,
             maxPreviewWidthDp = maxPreviewWidthDp,
         )
         previewContent.layoutParams = previewContent.layoutParams.apply {
-            height = dp(bounds.heightDp.toInt().coerceAtLeast(1))
+            height = Math.round(bounds.heightDp * resources.displayMetrics.density).coerceAtLeast(1)
         }
         val draft = WidgetConfigurationPreview(
             type = selectedType,
@@ -478,8 +481,8 @@ class ScheduleWidgetConfigureActivity : Activity() {
         previewContent.addView(
             renderedPreview,
             FrameLayout.LayoutParams(
-                dp(bounds.allocation.widthDp.toInt().coerceAtLeast(1)),
-                dp(bounds.allocation.heightDp.toInt().coerceAtLeast(1)),
+                Math.round(bounds.allocation.widthDp * resources.displayMetrics.density).coerceAtLeast(1),
+                Math.round(bounds.allocation.heightDp * resources.displayMetrics.density).coerceAtLeast(1),
                 Gravity.CENTER,
             ),
         )

@@ -130,20 +130,32 @@ internal data class WidgetPreviewGeometry(
     val heightDp get() = allocation.heightDp * scale
 }
 
+internal fun closestWidgetAllocation(
+    legacy: ScheduleWidgetPreviewBounds,
+    sizes: List<ScheduleWidgetPreviewBounds>,
+    landscape: Boolean,
+): ScheduleWidgetPreviewBounds {
+    val valid = sizes.filter { it.widthDp.isFinite() && it.heightDp.isFinite() &&
+        it.widthDp > 0f && it.heightDp > 0f }
+    if (legacy.widthDp <= 0f || legacy.heightDp <= 0f) {
+        return valid.minByOrNull { if (landscape) -it.widthDp else it.widthDp } ?: legacy
+    }
+    return valid.minByOrNull {
+        kotlin.math.abs(it.widthDp - legacy.widthDp) + kotlin.math.abs(it.heightDp - legacy.heightDp)
+    } ?: legacy
+}
+
 // Render at launcher size first. Shrinking the allocation before rendering
 // changes the row count and typography at responsive layout breakpoints.
 internal fun scheduleWidgetConfigurationPreviewBounds(
-    hasSavedConfiguration: Boolean,
     recommendedBounds: ScheduleWidgetPreviewBounds,
     actualWidthDp: Float,
     actualHeightDp: Float,
     maxPreviewWidthDp: Float,
 ): WidgetPreviewGeometry {
-    val allocated = if (hasSavedConfiguration) {
-        scheduleWidgetPreviewBounds(
-            actualWidthDp, actualHeightDp, recommendedBounds.widthDp, recommendedBounds.heightDp,
-        )
-    } else recommendedBounds
+    val allocated = scheduleWidgetPreviewBounds(
+        actualWidthDp, actualHeightDp, recommendedBounds.widthDp, recommendedBounds.heightDp,
+    )
     val maxWidth = maxPreviewWidthDp.takeIf { it.isFinite() && it > 0f } ?: allocated.widthDp
     return WidgetPreviewGeometry(allocated, minOf(1f, maxWidth / allocated.widthDp))
 }

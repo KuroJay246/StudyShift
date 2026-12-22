@@ -96,21 +96,20 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
-    fun newScheduleWidgetUsesRecommendedPreviewSize() {
+    fun newScheduleWidgetUsesLauncherSizeBeforeFirstSave() {
         val recommended = widgetConfigurationPreviewBounds(
             ScheduleWidgetConfigureActivity.TYPE_TODAY,
             maxWidthDp = 320f,
         )
         val bounds = scheduleWidgetConfigurationPreviewBounds(
-            hasSavedConfiguration = false,
             recommendedBounds = recommended,
             actualWidthDp = 160f,
             actualHeightDp = 110f,
             maxPreviewWidthDp = 320f,
         )
 
-        assertEquals(320f, bounds.widthDp, 0.01f)
-        assertEquals(160f, bounds.heightDp, 0.01f)
+        assertEquals(160f, bounds.widthDp, 0.01f)
+        assertEquals(110f, bounds.heightDp, 0.01f)
     }
 
     @Test
@@ -120,7 +119,6 @@ class ScheduleWidgetLayoutTest {
             maxWidthDp = 320f,
         )
         val bounds = scheduleWidgetConfigurationPreviewBounds(
-            hasSavedConfiguration = true,
             recommendedBounds = recommended,
             actualWidthDp = 168f,
             actualHeightDp = 194f,
@@ -134,7 +132,6 @@ class ScheduleWidgetLayoutTest {
     @Test
     fun oversizedLauncherAllocationIsScaledWithoutChangingItsShape() {
         val bounds = scheduleWidgetConfigurationPreviewBounds(
-            hasSavedConfiguration = true,
             recommendedBounds = ScheduleWidgetPreviewBounds(320f, 160f),
             actualWidthDp = 400f,
             actualHeightDp = 200f,
@@ -143,6 +140,18 @@ class ScheduleWidgetLayoutTest {
 
         assertEquals(320f, bounds.widthDp, 0.01f)
         assertEquals(160f, bounds.heightDp, 0.01f)
+    }
+
+    @Test
+    fun previewUsesRealSizePairsEvenWhenLegacyOptionsAreMissing() {
+        val portrait = ScheduleWidgetPreviewBounds(173.5f, 192f)
+        val wide = ScheduleWidgetPreviewBounds(330f, 110f)
+        val missing = ScheduleWidgetPreviewBounds(0f, 0f)
+        val sizes = listOf(wide, missing, portrait)
+        assertEquals(portrait, closestWidgetAllocation(missing, sizes, false))
+        assertEquals(wide, closestWidgetAllocation(missing, sizes, true))
+        assertEquals(portrait, closestWidgetAllocation(ScheduleWidgetPreviewBounds(174f, 193f), sizes, false))
+        assertEquals(wide, closestWidgetAllocation(wide, emptyList(), false))
     }
 
     @Test
@@ -158,7 +167,7 @@ class ScheduleWidgetLayoutTest {
     @Test
     fun fittingPreviewDoesNotCollapseLauncherRows() {
         val preview = scheduleWidgetConfigurationPreviewBounds(
-            true, ScheduleWidgetPreviewBounds(160f, 160f), 400f, 180f, 280f,
+            ScheduleWidgetPreviewBounds(160f, 160f), 400f, 180f, 280f,
         )
         assertEquals(0.7f, preview.scale, 0.001f)
         assertEquals(126f, preview.heightDp, 0.01f)
