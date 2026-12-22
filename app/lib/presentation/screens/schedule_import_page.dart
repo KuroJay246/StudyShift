@@ -4607,7 +4607,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     // Skipping a roster cell removes its draft row, but it was still proposed.
     final skippedCells =
         _unresolvedRosterCells.where((cell) => cell.excluded).length;
-    final skippedBeforeSave = skippedDuplicateCount + skippedCells;
+    final proposedDirectoryCount =
+        _rosterLegendProposals.length +
+        _supervisorProposals.length +
+        _manualRosterSupervisorProfiles.length;
+    final unselectedDirectoryCount =
+        proposedDirectoryCount -
+        selectedCodeDefinitions.length -
+        selectedSupervisors.length;
     final eventDuplicateCount = selected
         .where((row) => row.existing != null && !row.coworkerOnly)
         .length;
@@ -4686,6 +4693,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final supervisorsToSave = selectedSupervisors
           .where((profile) => savedSupervisorIds.add(profile.id))
           .toList(growable: false);
+      final skippedBeforeSave =
+          skippedDuplicateCount +
+          skippedCells +
+          (selectedSupervisors.length - supervisorsToSave.length);
       final result = await ref
           .read(scheduleRepositoryProvider)
           .applyRosterImport(
@@ -4707,13 +4718,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             historyDraft: ScheduleImportHistoryDraft(
               sourceType: sourceType,
               parserVersion: sourceType.parserVersion,
-              proposedCount:
-                  _rows.length +
-                  skippedCells +
-                  _rosterLegendProposals.length +
-                  _supervisorProposals.length +
-                  _manualRosterSupervisorProfiles.length,
-              rejectedCount: rejectedCount,
+              proposedCount: _rows.length + skippedCells + proposedDirectoryCount,
+              rejectedCount: rejectedCount + unselectedDirectoryCount,
               skippedCount: skippedBeforeSave,
               warningsCount: _notices.length,
               importedAt: DateTime.now().toUtc(),

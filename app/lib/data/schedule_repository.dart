@@ -794,7 +794,11 @@ class ScheduleRepository {
                   .length +
               definitionsToSave.length +
               supervisorsAdded,
-          additionalSkippedCount: skipped + codeDefinitionsSkipped,
+          // Include repeated definitions and already saved supervisors.
+          additionalSkippedCount:
+              skipped +
+              (codeDefinitions.length - definitionsToSave.length) +
+              (supervisorProfiles.length - supervisorsAdded),
         );
       }
     });

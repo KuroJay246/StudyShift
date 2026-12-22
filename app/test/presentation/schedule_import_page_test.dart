@@ -954,9 +954,13 @@ Synthetic Coworker,PL,PL,OFF
     }
   });
 
-  for (final supplyTimes in [false, true]) {
+  for (final (supplyTimes, keepCode) in [
+    (false, false),
+    (true, true),
+    (true, false),
+  ]) {
     testWidgets(
-      'unknown roster codes: ${supplyTimes ? "correct times" : "exclude"} before confirmed changes save',
+      'unknown roster codes: ${supplyTimes ? (keepCode ? "correct times" : "shift only") : "exclude"} before confirmed changes save',
       (tester) async {
         final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
         addTearDown(database.close);
@@ -1113,6 +1117,17 @@ Synthetic Coworker,PL,PL,OFF
           ),
           findsOneWidget,
         );
+        if (supplyTimes && !keepCode) {
+          await openImportSection(tester, 'smart-import-group-codes');
+          final checkbox = find.descendant(
+            of: find.byKey(const ValueKey('smart-import-group-codes')),
+            matching: find.byType(Checkbox),
+          );
+          await ensureImportListVisible(tester, checkbox);
+          await tester.tap(checkbox);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('0 of 1 selected'), findsOneWidget);
+        }
         await tester.ensureVisible(find.text('Save changes'));
         await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
@@ -1125,9 +1140,9 @@ Synthetic Coworker,PL,PL,OFF
         // Correcting A1 saves a shift and a reusable code. Skipping A1
         // accounts for that cell once, even though no draft row remains.
         expect(history.proposedCount, supplyTimes ? 4 : 3);
-        expect(history.acceptedCount, supplyTimes ? 4 : 2);
+        expect(history.acceptedCount, supplyTimes ? (keepCode ? 4 : 3) : 2);
         expect(history.skippedCount, supplyTimes ? 0 : 1);
-        expect(history.rejectedCount, 0);
+        expect(history.rejectedCount, supplyTimes && !keepCode ? 1 : 0);
         expect(saved.map((item) => item.code).toSet(), {
           'VA',
           'OFF',
@@ -1151,7 +1166,7 @@ Synthetic Coworker,PL,PL,OFF
                 .code,
             'OLD',
           );
-          expect(definitions.any((entry) => entry.code == 'A1'), isTrue);
+          expect(definitions.any((entry) => entry.code == 'A1'), keepCode);
         }
       },
     );

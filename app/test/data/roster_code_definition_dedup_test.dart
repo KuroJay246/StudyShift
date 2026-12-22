@@ -9,6 +9,38 @@ import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/domain/work_occurrence_coworkers.dart';
 
 void main() {
+  test('repeated roster definition is counted once and skipped once', () async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    WorkCodeLegend code(String id) => _definition(
+      id: id,
+      code: 'PM',
+      startMinute: 780,
+      endMinute: 1260,
+      start: CivilDate(2027, 1, 1),
+      end: CivilDate(2027, 1, 15),
+    );
+    await ScheduleRepository(database).applyRosterImport(
+      eventItems: const [],
+      coworkerUpdates: const [],
+      codeDefinitions: [code('first'), code('second')],
+      replaceExisting: false,
+      historyDraft: ScheduleImportHistoryDraft(
+        sourceType: ScheduleImportSourceType.pdfOcr,
+        parserVersion: '1',
+        proposedCount: 2,
+        rejectedCount: 0,
+        skippedCount: 0,
+        warningsCount: 0,
+        importedAt: DateTime.utc(2027, 1, 5),
+      ),
+    );
+    expect(await WorkCodeLegendRepository(database).getItems(), hasLength(1));
+    final history = await ScheduleImportHistoryRepository(database).getEntries();
+    expect(history.single.acceptedCount, 1);
+    expect(history.single.skippedCount, 1);
+  });
+
   test('older roster keeps newer codes but adds missing codes', () async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
