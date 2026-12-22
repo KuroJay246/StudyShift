@@ -16,11 +16,18 @@ class QuickGuide extends StatefulWidget {
 class _QuickGuideState extends State<QuickGuide> {
   int _index = 0;
 
+  bool _tried = false;
+
+  void _move(int delta) => setState(() {
+    _tried = false;
+    _index += delta;
+  });
+
   void _back() {
     if (_index == 0) {
       widget.onClose();
     } else {
-      setState(() => _index--);
+      _move(-1);
     }
   }
 
@@ -30,11 +37,17 @@ class _QuickGuideState extends State<QuickGuide> {
     final steps = [
       (
         Icons.today_outlined,
+        'Today',
+        'Next event',
+        'Study session   16:00 - 17:00',
         'Welcome to StudyShift',
         'Take a quick look around in under a minute. Today shows what comes next. You can turn on weather in Settings.',
       ),
       (
         Icons.calendar_month_outlined,
+        'Calendar',
+        'Add an entry',
+        'Choose a shift, class or event.',
         'Plan a day',
         'Choose a date in Calendar and tap + to add an entry. Tap a saved entry to see its details.',
       ),
@@ -42,6 +55,9 @@ class _QuickGuideState extends State<QuickGuide> {
           widget.mode == ScheduleMode.workAndSchool)
         (
           Icons.work_outline,
+          'Work   /   09:00 - 17:00',
+          'Start shift',
+          'Working   /   Pause or finish your shift.',
           'Track your shifts',
           'Open Work to see your roster. Start a shift when you begin and finish it when you leave. Your scheduled times stay separate.',
         ),
@@ -49,21 +65,30 @@ class _QuickGuideState extends State<QuickGuide> {
           widget.mode == ScheduleMode.workAndSchool)
         (
           Icons.school_outlined,
+          'Study   /   Biology',
+          'Add assignment',
+          'Choose a due date for Biology.',
           'Keep up with classes',
           'Open Study to add classes, assignments and exams. Save your courses in Planner setup to reuse them.',
         ),
       (
         Icons.file_open_outlined,
+        'More   /   Smart Import',
+        'Review',
+        'Check the date and time before saving.',
         'Review before saving',
         'In More, choose Smart Import and select your file. Check the dates and times, then save only the entries you want.',
       ),
       (
         Icons.widgets_outlined,
+        'More',
+        'Home-screen widgets',
+        'Choose Next event or Today for your home screen.',
         'Make it yours',
         'Open More for Planner setup, widgets and Settings. Use Data & storage for backups. You can reopen this quick guide in More.',
       ),
     ];
-    final (icon, title, body) = steps[_index];
+    final (icon, section, action, result, title, body) = steps[_index];
     final last = _index == steps.length - 1;
     return PopScope(
       canPop: false,
@@ -90,9 +115,7 @@ class _QuickGuideState extends State<QuickGuide> {
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: last
-                      ? widget.onClose
-                      : () => setState(() => _index++),
+                  onPressed: last ? widget.onClose : () => _move(1),
                   child: Text(last ? 'Get started' : 'Next'),
                 ),
               ),
@@ -103,30 +126,85 @@ class _QuickGuideState extends State<QuickGuide> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 520),
-              child: ListView(
+              child: SingleChildScrollView(
                 key: ValueKey(_index),
-                shrinkWrap: true,
-                padding: const EdgeInsets.all(24),
-                children: [
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: _index == 0
-                        ? const StudyShiftBrandMark(size: 72)
-                        : Icon(
-                            icon,
-                            size: 48,
+
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: _index == 0
+                          ? const StudyShiftBrandMark(size: 72)
+                          : Icon(
+                              icon,
+                              size: 48,
+                              color: theme.colorScheme.primary,
+                            ),
+                    ),
+                    const SizedBox(height: 24),
+                    Semantics(
+                      header: true,
+                      liveRegion: true,
+                      child: Text(title, style: theme.textTheme.headlineMedium),
+                    ),
+                    const SizedBox(height: 12),
+
+                    const SizedBox(height: 20),
+                    Text('Practice only', style: theme.textTheme.labelLarge),
+                    const SizedBox(height: 6),
+                    Text(section, style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 8),
+                    if (!_tried) ...[
+                      Text(
+                        'Tap the highlighted control.',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        key: const ValueKey('try-guide-action'),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: theme.colorScheme.primaryContainer,
+                          foregroundColor: theme.colorScheme.onPrimaryContainer,
+                          side: BorderSide(
                             color: theme.colorScheme.primary,
+                            width: 2,
                           ),
-                  ),
-                  const SizedBox(height: 24),
-                  Semantics(
-                    header: true,
-                    liveRegion: true,
-                    child: Text(title, style: theme.textTheme.headlineMedium),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(body, style: theme.textTheme.bodyLarge),
-                ],
+                          minimumSize: const Size(48, 52),
+                        ),
+                        onPressed: () => setState(() => _tried = true),
+                        icon: Icon(switch (icon) {
+                          Icons.calendar_month_outlined ||
+                          Icons.school_outlined => Icons.add,
+                          Icons.work_outline => Icons.play_arrow_rounded,
+                          _ => icon,
+                        }),
+                        label: Text(action),
+                      ),
+                    ] else
+                      Semantics(
+                        liveRegion: true,
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.check_circle_outline,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                result,
+                                style: theme.textTheme.titleMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    Text(body, style: theme.textTheme.bodyLarge),
+                  ],
+                ),
               ),
             ),
           ),

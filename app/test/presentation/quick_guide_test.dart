@@ -31,6 +31,13 @@ void main() {
           await tester.pumpAndSettle();
         }
 
+        final target = find.byKey(const ValueKey('try-guide-action'));
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Study session'), findsOneWidget);
+        expect(closed, 0);
         await advance('Next');
         await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
@@ -48,6 +55,12 @@ void main() {
         ]) {
           await advance('Next');
           expect(find.text(heading), findsOneWidget);
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+          expect(target, findsNothing);
+          expect(closed, 0);
         }
         await advance('Get started');
         expect(closed, 1);

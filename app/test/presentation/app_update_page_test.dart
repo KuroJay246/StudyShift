@@ -466,6 +466,10 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         expect(installRequests, 0);
         final action = find.text(restored ? 'Install update' : 'Update');
+        expect(
+          find.textContaining('After installation, tap Open'),
+          findsOneWidget,
+        );
         await tester.ensureVisible(action);
         await tester.tap(action);
         if (mode == 'background') {
@@ -499,25 +503,25 @@ void main() {
           findsNothing,
         );
         expect(find.text('Install update'), findsOneWidget);
-        expect(
-          find.text(
-            'The update was not installed. Your current app and saved schedule are unchanged. You can try again later.',
-          ),
-          findsOneWidget,
-        );
+        expect(find.textContaining('was not installed'), findsNothing);
+        expect(find.textContaining('Update not yet confirmed'), findsOneWidget);
         expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
         expect(
           (await database.getPreferences())['app_update_pending_apk'],
           isNotNull,
         );
 
-        await tester.tap(find.text('Install update'));
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 100)),
-        );
-        await tester.pumpAndSettle();
-        expect(installRequests, 2);
+        // Foreground: package replacement finishes after the first resume.
+        // Other cases: the user cancelled and explicitly retries.
+        if (mode != 'foreground') {
+          await tester.ensureVisible(find.text('Install update'));
+          await tester.tap(find.text('Install update'));
+          await tester.pump();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 100)),
+          );
+          await tester.pumpAndSettle();
+        }
         installedVersion = release.versionCode;
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -528,6 +532,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text(release.version), findsOneWidget);
+        expect(installRequests, mode == 'foreground' ? 1 : 2);
+        expect(find.textContaining('Update not yet confirmed'), findsNothing);
         expect(
           find.text('You have the latest accepted version.'),
           findsOneWidget,

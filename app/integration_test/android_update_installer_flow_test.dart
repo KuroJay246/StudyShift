@@ -136,12 +136,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Download complete · Install'), findsOneWidget);
+      final install = find.text('Install update');
+      expect(install, findsOneWidget);
       final permissionWasAllowed = await bridge.canInstallPackages();
-      await tester.tap(find.text('Download complete · Install'));
+      await tester.ensureVisible(install);
+      await tester.tap(install);
       await tester.pumpAndSettle();
       if (!permissionWasAllowed) {
         expect(find.text('Allow app installs'), findsOneWidget);
+        await tester.ensureVisible(find.text('Allow app installs'));
         await tester.tap(find.text('Allow app installs'));
         await tester.runAsync(() async {
           final deadline = DateTime.now().add(const Duration(minutes: 3));
@@ -157,9 +160,8 @@ void main() {
         });
         await tester.pumpAndSettle();
         if (find.text('Check permission').evaluate().isNotEmpty) {
+          await tester.ensureVisible(find.text('Check permission'));
           await tester.tap(find.text('Check permission'));
-        } else {
-          await tester.tap(find.text('Download complete · Install'));
         }
       }
       await tester.pumpAndSettle();

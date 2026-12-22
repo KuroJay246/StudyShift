@@ -101,7 +101,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       unawaited(_install());
     } else if (_installPermissionRequired) {
       _checkInstallPermission();
-    } else if (_installerOpened && !_refreshingInstallerResult) {
+    } else if ((_installerOpened || _installerReturnMessage != null) &&
+        !_refreshingInstallerResult &&
+        !_installing) {
       _refreshAfterInstallerReturn();
     }
   }
@@ -435,7 +437,11 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
             AndroidUpdateStatus.upToDate,
           );
         } else {
-          _installerReturnMessage = 'The update was not installed. Your current app and saved schedule are unchanged. You can try again later.';
+          // Android can resume the old process before package replacement.
+          _installerReturnMessage =
+              'Update not yet confirmed. If Android is still installing, '
+              'wait for it to finish and reopen StudyShift. '
+              'If you cancelled, you can try again.';
         }
       });
       if (installed) {
@@ -540,6 +546,14 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
               onOpenReleaseNotes: _openReleaseNotes,
             ),
             const SizedBox(height: StudyShiftSpacing.x2),
+            if (!_installerOpened && _installerReturnMessage == null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'After installation, tap Open in Android or open StudyShift '
+                  'from your home screen.',
+                ),
+              ),
             if (_downloading) ...[
               _DownloadProgress(
                 receivedBytes: _downloadedBytes,
@@ -623,7 +637,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                   runSpacing: 8,
                   children: [
                     FilledButton.icon(
-                      onPressed: _installing ? null : _install,
+                      onPressed: _installing || _refreshingInstallerResult
+                          ? null
+                          : _install,
                       icon: _installing
                           ? const SizedBox.square(
                               dimension: 18,
