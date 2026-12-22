@@ -764,7 +764,20 @@ internal object ScheduleWidgetViews {
                         } else if (ongoing) {
                             widgetOngoingLabel(next.optString("kind"), parseActualWork(next.optJSONObject("actualWork")))
                         } else {
-                            nextEventTiming(nowMillis, nextStart, ZoneId.systemDefault())
+                            val metrics = context.resources.displayMetrics
+                            val scale = singleWidgetTextScale(
+                                widthDp, heightDp, context.resources.configuration.fontScale,
+                                dayOff = false, showCountdown = true,
+                            )
+                            nextEventTiming(nowMillis, nextStart, ZoneId.systemDefault(), timeFormatter(context)) { label ->
+                                val paint = android.text.TextPaint().apply {
+                                    textSize = android.util.TypedValue.applyDimension(
+                                        android.util.TypedValue.COMPLEX_UNIT_SP, scale.countSp, metrics,
+                                    )
+                                    isFakeBoldText = true
+                                }
+                                paint.measureText(label) <= (widthDp - 2 * paddingDp) * metrics.density
+                            }
                         }
                     } else {
                         context.resources.getQuantityString(

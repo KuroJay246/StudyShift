@@ -34,23 +34,26 @@ internal fun formatWidgetTrackedDuration(minutes: Int): String {
     }
 }
 
-// Count calendar days in the same zone as the date and time on the widget.
-internal fun nextEventTiming(nowMillis: Long, startMillis: Long, zone: java.time.ZoneId): String {
+// A RemoteViews label can remain visible long after Android defers the next
+// refresh. Keep its reference time first so even a clipped estimate is dated.
+internal fun nextEventTiming(
+    nowMillis: Long,
+    startMillis: Long,
+    zone: java.time.ZoneId,
+    clock: java.time.format.DateTimeFormatter,
+    fits: (String) -> Boolean,
+): String {
     val now = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone)
     val start = java.time.Instant.ofEpochMilli(startMillis).atZone(zone)
     val days = start.toLocalDate().toEpochDay() - now.toLocalDate().toEpochDay()
-    val delta = startMillis - nowMillis
-    if (delta <= 0) return "Starts now"
-    if (delta < 60_000) return "Starts in under a minute"
     if (days == 1L) return "Tomorrow"
     if (days > 1) return "In $days days"
-    val minutes = (delta + 59_999) / 60_000
-    val hours = minutes / 60
-    return when {
-        hours == 0L -> "In ${minutes}m"
-        minutes % 60 == 0L -> "In ${hours}h"
-        else -> "In ${hours}h ${minutes % 60}m"
-    }
+    val delta = startMillis - nowMillis
+    if (delta <= 0) return "Scheduled"
+    val remaining = if (delta < 60_000) "<1m" else
+        formatWidgetTrackedDuration(((delta + 59_999) / 60_000).toInt())
+    val estimate = "At ${now.format(clock)} · $remaining left"
+    return if (fits(estimate)) estimate else "Today"
 }
 
 // A scheduled interval alone says nothing about whether work has started.
