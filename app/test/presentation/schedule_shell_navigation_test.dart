@@ -1399,6 +1399,78 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'Today follows local date rollover in foreground and respects browsing',
+    (tester) async {
+      var clock = DateTime(2026, 11, 6, 23, 59);
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ScheduleShell(
+              mode: ScheduleMode.workAndSchool,
+              clock: () => clock,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final localizations = MaterialLocalizations.of(
+        tester.element(find.byType(ScheduleShell)),
+      );
+      expect(
+        find.text(localizations.formatFullDate(DateTime(2026, 11, 6))),
+        findsOneWidget,
+      );
+
+      clock = DateTime(2026, 11, 7);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      final header = find.text(localizations.formatFullDate(clock));
+      expect(header, findsOneWidget);
+      expect(find.text('Today’s schedule'), findsOneWidget);
+
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('8').last);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      for (final day in [8, 9]) {
+        clock = DateTime(2026, 11, day);
+        await tester.pump(const Duration(minutes: 1));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(localizations.formatFullDate(DateTime(2026, 11, 8))),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(
+        find.descendant(
+          of: find.byType(TodayHero),
+          matching: find.widgetWithText(TextButton, 'Today'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      clock = DateTime(2026, 11, 10);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(find.text(localizations.formatFullDate(clock)), findsOneWidget);
+    },
+  );
+
   testWidgets('Today follows local date rollover on resume', (tester) async {
     var clock = DateTime(2026, 11, 6, 23, 59);
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());

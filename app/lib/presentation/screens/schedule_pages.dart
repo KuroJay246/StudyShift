@@ -53,11 +53,13 @@ class TodayPage extends ConsumerStatefulWidget {
     super.key,
     required this.selectedDay,
     required this.onSelectedDateChanged,
+    this.onClockTick,
     this.clock,
   });
 
   final CivilDate selectedDay;
   final ValueChanged<CivilDate> onSelectedDateChanged;
+  final VoidCallback? onClockTick;
   final DateTime Function()? clock;
 
   @override
@@ -123,7 +125,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
   }
 
   void _scheduleClockRefresh() {
-    final now = DateTime.now();
+    final now = _now();
     final delay =
         const Duration(minutes: 1) -
         Duration(
@@ -133,6 +135,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
         );
     _clockRefresh = Timer(delay, () {
       if (!mounted) return;
+      widget.onClockTick?.call();
       _refreshWeatherIfDue();
       setState(() {});
       _scheduleClockRefresh();

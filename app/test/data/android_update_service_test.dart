@@ -500,6 +500,44 @@ void main() {
       },
     );
 
+    test('full disk on final flush preserves verified file and permits retry', () async {
+      final directory = await Directory.systemTemp.createTemp('studyshift-retry-');
+      addTearDown(() => directory.delete(recursive: true));
+      final uri = Uri.https('drive.google.com', '/uc', {
+        'export': 'download',
+        'id': 'fake',
+      });
+      final bytes = utf8.encode('synthetic APK bytes');
+      final release = _release(apkUrl: uri, bytes: bytes);
+      final service = AndroidUpdateService(
+        client: MockClient((request) async => http.Response.bytes(
+          bytes,
+          200,
+          headers: const {'content-type': 'application/octet-stream'},
+          request: request,
+        )),
+        updateDirectory: directory,
+      );
+      final saved = await service.download(release);
+      final part = File('${saved.path}.part');
+      await IOOverrides.runZoned(() async {
+        await expectLater(
+          service.download(release),
+          throwsA(isA<FileSystemException>().having(
+            (e) => e.osError?.errorCode, 'ENOSPC', 28,
+          )),
+        );
+      }, createFile: (path) {
+        if (path == part.path) return _FullDiskPart(part);
+        if (path == saved.path) return saved;
+        throw StateError('Unexpected update file');
+      });
+      expect(await part.exists(), isFalse);
+      expect(await saved.readAsBytes(), bytes);
+      expect(await (await service.download(release)).readAsBytes(), bytes);
+      expect(directory.listSync(), hasLength(1));
+    });
+
     test('late cancellation preserves the saved APK until a verified retry', () async {
       final directory = await Directory.systemTemp.createTemp('studyshift-retry-');
       addTearDown(() => directory.delete(recursive: true));
@@ -646,3 +684,28 @@ String _driveWarningHtml({
 <input type="hidden" name="confirm" value="t">
 <input type="hidden" name="uuid" value="synthetic-token">
 </form></body></html>''';
+
+// Inject the write failure without exhausting the host or emulator volume.
+class _FullDiskPart extends Fake implements File {
+  _FullDiskPart(this.file);
+  final File file;
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
+  @override
+  IOSink openWrite({FileMode mode = FileMode.write, Encoding encoding = utf8}) =>
+      _FullDiskSink(file.openWrite());
+}
+
+class _FullDiskSink extends Fake implements IOSink {
+  _FullDiskSink(this.sink);
+  final IOSink sink;
+  @override
+  void add(List<int> data) => sink.add(data);
+  @override
+  Future<void> close() async {
+    await sink.close();
+    throw const FileSystemException('Write failed', '', OSError('No space left', 28));
+  }
+}

@@ -243,7 +243,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   late _Destination _selected;
   late final AnimationController _pageSettleController;
   late CivilDate _selectedDay;
-  late CivilDate _lastKnownToday;
+  bool _followingToday = true;
   ReminderDestination? _pendingReminderDestination;
   String? _lastOpenedReminder;
   double _destinationSwipeDistance = 0;
@@ -276,7 +276,6 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       duration: const Duration(milliseconds: 200),
     )..addListener(_handlePageSettleTick);
     _selectedDay = CivilDate.fromDateTime(_now());
-    _lastKnownToday = _selectedDay;
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -315,12 +314,21 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       // Time can advance without any database stream emitting a change.
       ref.invalidate(widgetSnapshotSyncProvider);
     }
+    _followLocalDate();
+  }
+
+  void _followLocalDate() {
+    if (!_followingToday) return;
     final today = CivilDate.fromDateTime(_now());
-    final wasFollowingToday = _selectedDay == _lastKnownToday;
-    _lastKnownToday = today;
-    if (wasFollowingToday && _selectedDay != today) {
-      setState(() => _selectedDay = today);
-    }
+    if (_selectedDay != today) setState(() => _selectedDay = today);
+  }
+
+  void _focusDay(CivilDate date) {
+    setState(() {
+      // A browsed date stays pinned even if the clock later catches up.
+      _followingToday = date == CivilDate.fromDateTime(_now());
+      _selectedDay = date;
+    });
   }
 
   List<_NavItem> get _items {
@@ -388,11 +396,12 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     _Destination.today => TodayPage(
       selectedDay: _selectedDay,
       clock: _now,
-      onSelectedDateChanged: (date) => setState(() => _selectedDay = date),
+      onSelectedDateChanged: _focusDay,
+      onClockTick: _followLocalDate,
     ),
     _Destination.week => WeekPage(
       focusDate: _selectedDay,
-      onFocusDateChanged: (date) => setState(() => _selectedDay = date),
+      onFocusDateChanged: _focusDay,
     ),
     _Destination.work => const WorkPage(),
     // The shell owns the add action for Study. Keeping a second, context-aware
