@@ -194,7 +194,24 @@ internal object ScheduleOcrReader {
                                 rosterTable = rosterTable,
                                 extractionRunId = extractionRunId,
                             )
-                            raster
+                            // Some Android renderers expose selectable text without any
+                            // rectangles. Raster OCR can miss an entire colored row.
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                                rosterTable && textLayer != null && textLayer.tokens.isEmpty()
+                            ) {
+                                val recovered = missingPdfWords(textLayer.text, raster.tokens) { word ->
+                                    page.searchText(word).mapNotNull { match ->
+                                        val rect = match.bounds.singleOrNull() ?: return@mapNotNull null
+                                        match.textStartIndex to PdfTextBounds(
+                                            rect.left, rect.top, rect.right, rect.bottom,
+                                        )
+                                    }
+                                }
+                                raster.copy(tokens = raster.tokens + pdfTextEntriesToOcrTokens(
+                                    recovered, page.width.toFloat(), page.height.toFloat(),
+                                    index, extractionRunId,
+                                ))
+                            } else raster
                         }
                         val document = when (extractionStrategy) {
                             PdfExtractionStrategy.TEXT_LAYER -> requireNotNull(textLayer)
@@ -888,6 +905,35 @@ internal fun pdfOcrWorkPixels(width: Int, height: Int, rosterTable: Boolean): Lo
     require(width > 0 && height > 0)
     val rasterPasses = if (rosterTable) 4L else 1L
     return width.toLong() * height.toLong() * rasterPasses
+}
+
+// Search only short, unpositioned pages. Accept a rectangle only for the
+// original whole word at the exact character offset, never a substring or
+// an inferred column. A failed lookup leaves the existing raster evidence.
+internal fun missingPdfWords(
+    text: String,
+    raster: List<OcrTextToken>,
+    search: (String) -> List<Pair<Int, PdfTextBounds>>,
+): List<PdfTextEntry> {
+    if (text.length !in 1..2048) return emptyList()
+    val words = Regex("\\S+").findAll(text).take(65).toList()
+    if (words.size > 64) return emptyList()
+    val seen = raster.mapTo(mutableSetOf()) { it.text.uppercase() }
+    val missing = words.filter { it.value.length <= 48 && it.value.uppercase() !in seen }
+        .groupBy { it.value }
+    if (missing.size > 32) return emptyList()
+    return missing.flatMap { (word, occurrences) ->
+        val hits = try {
+            search(word)
+        } catch (_: RuntimeException) {
+            emptyList()
+        }
+        occurrences.mapNotNull { occurrence ->
+            val hit = hits.singleOrNull { it.first == occurrence.range.first }
+                ?: return@mapNotNull null
+            PdfTextEntry(word, listOf(hit.second))
+        }
+    }
 }
 
 internal fun pdfTextEntriesToOcrTokens(

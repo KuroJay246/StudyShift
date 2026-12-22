@@ -11,6 +11,22 @@ import java.util.concurrent.TimeoutException
 
 class ScheduleOcrRenderingTest {
     @Test
+    fun `unpositioned words use only the exact selectable offset and preserve raster evidence`() {
+        val box = PdfTextBounds(10f, 20f, 30f, 40f)
+        val raster = listOf(OcrTextToken("Training", 0f, 0f, .1f, .1f, 0))
+        val found = missingPdfWords("Training TR A1 VA", raster) { word ->
+            when (word) {
+                "TR" -> listOf(0 to box, 9 to box)
+                "A1" -> listOf(12 to box, 12 to box)
+                "VA" -> throw IllegalArgumentException()
+                else -> throw AssertionError("Existing raster word was searched")
+            }
+        }
+        assertEquals(listOf(PdfTextEntry("TR", listOf(box))), found)
+        assertTrue(missingPdfWords("a ".repeat(65), emptyList()) { error("too large") }.isEmpty())
+    }
+
+    @Test
     fun `candidate detector tolerates small within-fill color variation`() {
         val raster = SyntheticRaster(120, 80)
         raster.fillWithVariation(20, 18, 58, 48, 0xFF70A060.toInt())
