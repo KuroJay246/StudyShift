@@ -3095,6 +3095,16 @@ class _ScheduleCollectionPageState
                   ),
                 ),
               ),
+              if (pastUnconfirmedRosteredShiftMinutes > 0) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '${_hoursLabel(pastUnconfirmedRosteredShiftMinutes)} from past shifts '
+                  'excluded until confirmed.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
               if (activeFilter == 'Overtime' &&
                   (standardRateTopUpMinutes > 0 ||
                       premiumEligibleMinutes > 0)) ...[

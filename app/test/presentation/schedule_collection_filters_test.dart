@@ -497,6 +497,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(
+        find.text('6h from past shifts excluded until confirmed.'),
+        findsOneWidget,
+      );
       final hoursWorked = find.text('Hours worked').first;
       expect(hoursWorked, findsOneWidget);
       await tester.ensureVisible(hoursWorked);

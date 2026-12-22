@@ -80,7 +80,7 @@ class _AdvancedSettingsPageState extends ConsumerState<AdvancedSettingsPage> {
           children: [
             SettingsNavigationRow(
               icon: Icons.bug_report_outlined,
-              title: 'Debug information',
+              title: AppDiagnosticsPage.pageTitle,
               subtitle: 'Review a sanitized app and device summary',
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
@@ -95,7 +95,7 @@ class _AdvancedSettingsPageState extends ConsumerState<AdvancedSettingsPage> {
           children: [
             SettingsNavigationRow(
               icon: Icons.notifications_active_outlined,
-              title: 'Notification and reminder settings',
+              title: NotificationsSettingsPage.pageTitle,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => const NotificationsSettingsPage(),

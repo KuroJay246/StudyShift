@@ -706,7 +706,7 @@ END:VCALENDAR''';
     await tester.pumpAndSettle();
 
     expect(find.text('Step 2 of 4 · Check document'), findsOneWidget);
-    expect(find.text('Check document'), findsOneWidget);
+    expect(find.text('Check dates and time zone'), findsOneWidget);
     expect(find.text('Find your row'), findsNothing);
     expect(find.text('Adjust start date'), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -841,12 +841,12 @@ END:VCALENDAR''';
     expect(find.text('Nothing is ready to save'), findsNothing);
     expect(find.byKey(const ValueKey('correct-roster-cell-0')), findsNothing);
 
-    await tester.tap(find.text('Review'));
+    await tester.tap(find.text('Review shifts'));
     await tester.pumpAndSettle();
     final issues = find.byKey(const ValueKey('smart-import-group-issues'));
     expect(issues, findsOneWidget);
     expect(
-      find.textContaining('Correct each code or exclude the date'),
+      find.textContaining('Check each code against your roster'),
       findsOneWidget,
     );
     final top = tester.getTopLeft(issues).dy;
@@ -929,11 +929,12 @@ Synthetic Coworker,PL,PL,OFF
     await tester.pumpAndSettle();
     await selectRosterStaffRow(tester, 'Synthetic Owner');
     await showBuildRosterReview(tester);
-    await tester.tap(find.text('Review'));
+    await tester.tap(find.text('Review shifts'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('correct-roster-cell-0')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('roster-cell-correction-code')), 'PL');
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('confirm-roster-cell-correction')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Shift times for'), findsNothing);
@@ -1024,10 +1025,10 @@ Synthetic Coworker,PL,PL,OFF
         await tester.pumpAndSettle();
         await selectRosterStaffRow(tester, 'Synthetic Owner');
         await showBuildRosterReview(tester);
-        await tester.tap(find.text('Review'));
+        await tester.tap(find.text('Review shifts'));
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('Correct each code or exclude the date'),
+          find.textContaining('Check each code against your roster'),
           findsOneWidget,
         );
         await openImportSection(tester, 'smart-import-group-issues');
@@ -1035,11 +1036,11 @@ Synthetic Coworker,PL,PL,OFF
         await ensureImportListVisible(tester, correction);
 
         expect(
-          find.textContaining('1 shift needs review'),
+          find.textContaining('1 shift needs review · 2 new entries selected'),
           findsOneWidget,
         );
         expect(
-          find.textContaining('Correct each code or exclude the date'),
+          find.textContaining('Check each code against your roster'),
           findsOneWidget,
         );
         expect(find.text('Save changes'), findsNothing);
@@ -1055,7 +1056,7 @@ Synthetic Coworker,PL,PL,OFF
         await tester.pumpAndSettle();
         expect(
           find.text(
-            'The scan found “A1”. Confirm it or enter one shift code you can verify.',
+            'Keep this code if it matches your roster, or enter the correct one.',
           ),
           findsOneWidget,
         );
@@ -1063,6 +1064,16 @@ Synthetic Coworker,PL,PL,OFF
           find.byKey(const ValueKey('roster-cell-correction-code')),
         );
         expect(correctionField.initialValue, 'A1');
+        final input = find.byKey(const ValueKey('roster-cell-correction-code'));
+        final submit = find.byKey(
+          const ValueKey('confirm-roster-cell-correction'),
+        );
+        await tester.enterText(input, '   ');
+        await tester.pump();
+        expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+        await tester.enterText(input, 'A1');
+        await tester.pump();
+        expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
         if (supplyTimes) {
           await tester.tap(
             find.byKey(const ValueKey('confirm-roster-cell-correction')),
@@ -1086,6 +1097,15 @@ Synthetic Coworker,PL,PL,OFF
 
           await excludeAllUnresolvedRosterCells(tester);
         }
+        await jumpToSmartImportListStart(tester);
+        expect(
+          find.text(
+            supplyTimes
+                ? '3 new entries selected · 1 shift code selected'
+                : '2 new entries selected · 1 skipped',
+          ),
+          findsOneWidget,
+        );
         await tester.ensureVisible(find.text('Save changes'));
         await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
@@ -1455,6 +1475,12 @@ Synthetic Labeled Acting Lead
       final taylorRole = find.byKey(
         const ValueKey('roster-supervisor-type-0-1'),
       );
+      if (manualRoleSection.evaluate().isEmpty) {
+        await openImportSection(tester, 'smart-import-group-supervisors');
+      }
+      if (taylorRole.evaluate().isEmpty) {
+        await openImportSection(tester, 'roster-supervisor-role-review');
+      }
       await ensureImportListVisible(tester, taylorRole);
       await tester.tap(taylorRole);
       await tester.pumpAndSettle();
@@ -2273,7 +2299,8 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.textContaining('coworker codes are missing'), findsOneWidget);
-    await tester.ensureVisible(find.text(savedShift.title));
+    await openImportSection(tester, 'smart-import-group-coworkers');
+    await ensureImportListVisible(tester, find.text(savedShift.title));
     final checkbox = tester.widget<CheckboxListTile>(
       find.widgetWithText(CheckboxListTile, savedShift.title),
     );
@@ -2761,11 +2788,11 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
     await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Review changes'), findsOneWidget);
-    await tester.drag(
-      find.byKey(const ValueKey('smart-import-list')),
-      const Offset(0, -900),
+    await openImportSection(tester, 'smart-import-group-issues');
+    await ensureImportListVisible(
+      tester,
+      find.textContaining('visual cross-check timed out'),
     );
-    await tester.pumpAndSettle();
     expect(find.textContaining('visual cross-check timed out'), findsOneWidget);
     expect(
       find.textContaining('every drafted shift starts unchecked'),
@@ -2954,8 +2981,8 @@ Taylor Reed
         await tester.ensureVisible(stepThreeContinue);
         await tester.tap(stepThreeContinue);
         await tester.pumpAndSettle();
-        await tester.drag(find.byType(ListView), const Offset(0, -1200));
-        await tester.pumpAndSettle();
+        await openImportSection(tester, 'smart-import-group-supervisors');
+        await ensureImportListVisible(tester, find.text('Jordan Lee'));
         expect(find.text('Jordan Lee'), findsOneWidget);
         expect(find.text('Taylor Reed'), findsOneWidget);
       }
@@ -3076,6 +3103,7 @@ Taylor Reed
           find.byKey(const ValueKey('roster-cell-correction-code')),
           'A1',
         );
+        await tester.pump();
         await tester.tap(
           find.byKey(const ValueKey('confirm-roster-cell-correction')),
         );
@@ -3290,6 +3318,7 @@ Taylor Reed
         const ValueKey('roster-cell-correction-code'),
       );
       await tester.enterText(correctedCode, 'A1');
+      await tester.pump();
       await tester.tap(
         find.byKey(const ValueKey('confirm-roster-cell-correction')),
       );
@@ -3306,6 +3335,7 @@ Taylor Reed
         find.byKey(const ValueKey('roster-cell-correction-code')),
         'Z9',
       );
+      await tester.pump();
       await tester.tap(
         find.byKey(const ValueKey('confirm-roster-cell-correction')),
       );
@@ -3792,7 +3822,8 @@ Taylor Reed
     await tester.pumpAndSettle();
     await openRosterDateCorrections(tester);
     final secondDate = find.byKey(const ValueKey('roster-date-column-1'));
-    await tester.ensureVisible(secondDate);
+    await Scrollable.ensureVisible(tester.element(secondDate), alignment: .5);
+    await tester.pumpAndSettle();
     await tester.tap(secondDate);
     await tester.pumpAndSettle();
     expect(find.byType(DatePickerDialog), findsOneWidget);
@@ -3917,7 +3948,9 @@ Taylor Reed
     await tester.pumpAndSettle();
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
-    expect(find.text('Nothing is ready to save'), findsOneWidget);
+    expect(find.text('Check shift codes'), findsOneWidget);
+    expect(find.text('Review shifts'), findsOneWidget);
+    expect(find.text('Save changes'), findsNothing);
     expect(
       find.byKey(const ValueKey('smart-import-save-changes')),
       findsNothing,
@@ -4038,7 +4071,7 @@ Taylor Reed
     );
     await tester.drag(find.byType(ListView).first, const Offset(0, 700));
     await tester.pumpAndSettle();
-    expect(find.text('Check document'), findsOneWidget);
+    expect(find.text('Check dates and time zone'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
@@ -4452,7 +4485,7 @@ Taylor Reed
     (tester) async {
       final database = await reviewQ7Roster(tester, conflict: true);
       expect(find.textContaining('1 shift needs review'), findsOneWidget);
-      await tester.tap(find.text('Review'));
+      await tester.tap(find.text('Review shifts'));
       await tester.pumpAndSettle();
       expect(find.text('Scanned code: Q7'), findsOneWidget);
       final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
@@ -4463,6 +4496,7 @@ Taylor Reed
         find.byKey(const ValueKey('roster-cell-correction-code')),
         'Q7',
       );
+      await tester.pump();
       await tester.tap(
         find.byKey(const ValueKey('confirm-roster-cell-correction')),
       );
@@ -4471,12 +4505,17 @@ Taylor Reed
         of: find.byType(SimpleDialog),
         matching: find.text('Detected in this roster · Q7'),
       );
+      expect(find.textContaining('Choose a time for '), findsOneWidget);
       expect(choices, findsNWidgets(2));
       await tester.tap(choices.first);
       await tester.pumpAndSettle();
       expect(find.text('Corrected to Q7'), findsOneWidget);
       expect(find.text('Scanned code: Q7'), findsNothing);
       expect(find.text('Reviewed dates'), findsOneWidget);
+      expect(
+        find.text('These time choices apply only to the dates shown.'),
+        findsOneWidget,
+      );
       expect(find.textContaining('Other employer assignment'), findsNothing);
       expect(await ScheduleRepository(database).getItems(), isEmpty);
       expect(await WorkCodeLegendRepository(database).getItems(), hasLength(2));
@@ -4523,6 +4562,7 @@ Taylor Reed
         find.byKey(const ValueKey('roster-cell-correction-code')),
         'Q7',
       );
+      await tester.pump();
       await tester.tap(
         find.byKey(const ValueKey('confirm-roster-cell-correction')),
       );

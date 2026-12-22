@@ -223,7 +223,7 @@ class _RosterCellCorrectionDialogState
   Widget build(BuildContext context) {
     final review = widget.review;
     return AlertDialog(
-      title: Text('Correct ${widget.dateLabel}'),
+      title: Text('Shift code for ${widget.dateLabel}'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -231,12 +231,12 @@ class _RosterCellCorrectionDialogState
           children: [
             Text(
               review.rawCode.trim().isEmpty
-                  ? 'No shift code was detected. Enter it only if you can verify it.'
+                  ? 'Enter the code shown on your roster.'
                   : review.alternatives.length > 1
-                  ? 'The scan found more than one reading. Choose one below or enter a correction.'
+                  ? 'Choose the code on your roster or type it below.'
                   : review.alternatives.length == 1
-                  ? 'The scan found “${review.rawCode}”. Confirm it or choose the suggested reading below.'
-                  : 'The scan found “${review.rawCode}”. Confirm it or enter one shift code you can verify.',
+                  ? 'Check the code against your roster or select the suggestion.'
+                  : 'Keep this code if it matches your roster, or enter the correct one.',
             ),
             if (review.alternatives.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -273,11 +273,12 @@ class _RosterCellCorrectionDialogState
             TextFormField(
               key: const ValueKey('roster-cell-correction-code'),
               controller: _codeController,
+              onChanged: (_) => setState(() {}),
               autofocus: true,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
                 labelText: 'Shift code',
-                hintText: 'Enter one saved or detected code',
+                hintText: 'Code from your roster',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -291,8 +292,10 @@ class _RosterCellCorrectionDialogState
         ),
         FilledButton(
           key: const ValueKey('confirm-roster-cell-correction'),
-          onPressed: () => Navigator.of(context).pop(_enteredCode),
-          child: const Text('Check code'),
+          onPressed: _enteredCode.trim().isEmpty
+              ? null
+              : () => Navigator.of(context).pop(_enteredCode),
+          child: const Text('Continue'),
         ),
       ],
     );
@@ -3789,7 +3792,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             : await showDialog<WorkCodeLegend>(
                 context: context,
                 builder: (dialogContext) => SimpleDialog(
-                  title: const Text('Choose the correct shift time'),
+                  title: Text('Choose a time for $dateLabel'),
                   children: [
                     for (final option in candidates)
                       SimpleDialogOption(
@@ -4013,13 +4016,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
       _error = null;
     });
-    if (createdDefinitionForCell) {
-      // The new Shift codes group inserts content above the current date.
-      // Keep the corrected row visible, including any pending colour decision.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _revealCorrectedCell(index);
-      });
-    }
+    // Resolving a code can insert the draft summary or shift the review group.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealCorrectedCell(index);
+    });
   }
 
   void _revealCorrectedCell(int index, {bool locate = true}) {
@@ -4033,10 +4033,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (target != null) {
       unawaited(Scrollable.ensureVisible(target, alignment: .25));
     } else if (locate) {
-      // The lazy list may have evicted the final review group after insertion.
+      // The review group is near the start of the list, above the schedule.
       _issuesReviewController.expand();
       _reviewScrollController.jumpTo(
-        _reviewScrollController.position.maxScrollExtent,
+        _reviewScrollController.position.minScrollExtent,
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _revealCorrectedCell(index, locate: false);
@@ -5160,13 +5160,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _draftNoticeCard(),
             const SizedBox(height: 18),
             Text(
-              'Check document',
+              'Check dates and time zone',
               style: Theme.of(context).textTheme.headlineSmall
                   ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Confirm what we detected from your file and check its key details.',
             ),
             const SizedBox(height: 16),
             Card(
@@ -5193,11 +5189,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '${selectedTable.columns.length} date columns · $detectedColumnCount detected'
-                        '${recoveredColumnCount > 0 ? ' · $recoveredColumnCount recovered' : ''}'
-                        '${missingRosterDateCount > 0 ? ' · $missingRosterDateCount dates without a column' : ''}',
-                      ),
+                      if (recoveredColumnCount > 0 || missingRosterDateCount > 0)
+                        Text(
+                          '${selectedTable.columns.length} date columns · $detectedColumnCount detected'
+                          '${recoveredColumnCount > 0 ? ' · $recoveredColumnCount recovered' : ''}'
+                          '${missingRosterDateCount > 0 ? ' · $missingRosterDateCount dates without a column' : ''}',
+                        ),
                       TextButton(
                         key: const ValueKey('open-roster-date-review'),
                         onPressed: () {
@@ -5580,7 +5577,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
-            Text('Select your name from the roster to match your shifts.'),
             if (_error != null) ...[
               const SizedBox(height: 12),
               _NoticeCard(icon: Icons.error_outline, message: _error!),
@@ -5878,10 +5874,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         duration: const Duration(milliseconds: 180),
       );
     } else if (_reviewScrollController.hasClients) {
-      // The section is below the lazy list's viewport. Move
+      // The section is above the lazy list's viewport. Move
       // it into the tree before scrolling to its exact top.
       _reviewScrollController.jumpTo(
-        _reviewScrollController.position.maxScrollExtent,
+        _reviewScrollController.position.minScrollExtent,
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -5996,6 +5992,21 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .length;
     final reviewedDates =
         _unresolvedRosterCells.isNotEmpty && pendingRosterReviewCount == 0;
+    // A selected row is a draft, not a promised write. Matches, coworker
+    // updates and code definitions are handled separately when saving.
+    final selectedNewEntries = scheduleRows.where(
+      (row) => row.included && !row.ambiguousMatch && row.existing == null,
+    ).length;
+    final skippedCells =
+        _unresolvedRosterCells.where((cell) => cell.excluded).length;
+    final selectedDefinitions = _rosterLegendProposals
+        .where((entry) => _selectedRosterLegendIds.contains(entry.id))
+        .length;
+    final rosterCounts = <String>[
+      if (selectedNewEntries > 0)
+        '$selectedNewEntries new ${selectedNewEntries == 1 ? 'entry' : 'entries'} selected',
+      if (skippedCells > 0) '$skippedCells skipped',
+    ];
     final issueSummary = <String>[
       if (pendingRosterReviewCount > 0)
         '$pendingRosterReviewCount shift${pendingRosterReviewCount == 1 ? '' : 's'} '
@@ -6008,11 +6019,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         '${_notices.length} other ${_notices.length == 1 ? 'item' : 'items'}',
     ].join(' · ');
     final reviewSummaryParts = <String>[
-      if (scheduleRows.isNotEmpty)
+      if (_unresolvedRosterCells.isNotEmpty) ...[
+        ...rosterCounts,
+        if (selectedDefinitions > 0)
+          '$selectedDefinitions shift ${selectedDefinitions == 1 ? 'code' : 'codes'} selected',
+      ] else if (scheduleRows.isNotEmpty)
         '${scheduleRows.length} schedule $scheduleItemNoun ready to review',
       if (relationshipOnlyCount > 0)
         '$relationshipOnlyCount existing ${relationshipOnlyCount == 1 ? 'shift' : 'shifts'} with coworker updates',
-      if (pendingRosterReviewCount > 0) '$pendingRosterReviewCount need review',
     ];
     return Scaffold(
       appBar: _smartImportAppBar(onBack: _goBackOneStep),
@@ -6069,7 +6083,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     : issueSummary.isEmpty
                     ? 'Reviewed dates'
                     : 'Items that need attention',
-                summary: issueSummary,
+                summary: [
+                  if (issueSummary.isNotEmpty) issueSummary,
+                  if (pendingRosterReviewCount > 0 || !hasChanges)
+                    ...rosterCounts,
+                ].join(' · '),
                 initiallyExpanded:
                     pendingRosterReviewCount <= 2 && _notices.length <= 2,
                 children: [
@@ -6082,7 +6100,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     if (pendingRosterReviewCount > 0)
                       const Padding(
                         padding: EdgeInsets.only(bottom: 8),
-                        child: Text('Correct each code or exclude the date to leave it out.'),
+                        child: Text('Check each code against your roster. Skip any shift you can’t confirm.'),
                       ),
                     for (
                       var index = 0;
@@ -6096,8 +6114,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                       child: Text(
                         reviewedDates
-                            ? 'Your choices apply only to these dates. Saved shift codes stay unchanged.'
-                            : 'Choose the correct time for each affected date.',
+                            ? 'These time choices apply only to the dates shown.'
+                            : 'Select the correct hours for each date. The saved code stays unchanged.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
@@ -6208,14 +6226,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     ),
                 ],
               ),
-            if (_rosterLegendProposals.isNotEmpty ||
-                _rosterLegendConflicts.isNotEmpty)
+            if (_rosterLegendProposals.isNotEmpty)
               _reviewGroup(
                 key: const ValueKey('smart-import-group-codes'),
                 icon: Icons.sell_outlined,
                 title: 'Shift codes',
                 summary:
-                    '${_rosterLegendProposals.length} ${_rosterLegendProposals.length == 1 ? 'definition' : 'definitions'}',
+                    '$selectedDefinitions of ${_rosterLegendProposals.length} selected for Work Directory',
                 initiallyExpanded:
                     _rosterLegendProposals.length <= 4 &&
                     _rosterLegendConflicts.isEmpty,
@@ -6262,14 +6279,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       onEdit: _saving || _loading
                           ? null
                           : () => _reviewRosterLegend(definition),
-                    ),
-                  if (_rosterLegendConflicts.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                      child: Text(
-                        '${_rosterLegendConflicts.length} conflicting detected ${_rosterLegendConflicts.length == 1 ? 'pattern needs' : 'patterns need'} review.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
                     ),
                 ],
               ),
@@ -6446,7 +6455,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     _saving
                         ? 'Saving changes…'
                         : pendingRosterReviewCount > 0
-                        ? 'Review'
+                        ? 'Review shifts'
                         : 'Save changes',
                   ),
                 ),
@@ -6491,7 +6500,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               : 'The scan found more than one possible reading.'
         : 'Scanned code: ${review.rawCode}';
     final stateLabel = review.excluded
-        ? 'Excluded by you'
+        ? 'Skipped'
         : review.correctedCode != null
         ? 'Corrected to ${review.correctedCode}'
         : null;
@@ -6561,14 +6570,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     onPressed: _loading || _saving
                         ? null
                         : () => _correctRosterCell(index),
-                    child: const Text('Correct code'),
+                    child: const Text('Check code'),
                   ),
                   TextButton(
                     key: ValueKey('exclude-roster-cell-$index'),
                     onPressed: _loading || _saving
                         ? null
                         : () => _excludeRosterCell(index),
-                    child: const Text('Exclude'),
+                    child: const Text('Skip shift'),
                   ),
                 ],
               ),

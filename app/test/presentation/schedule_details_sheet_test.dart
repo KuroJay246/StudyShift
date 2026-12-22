@@ -121,6 +121,7 @@ void main() {
       kind: ScheduleKind.work,
       workCategory: WorkCategory.callOut,
       title: 'Synthetic call-out',
+      codeMeaning: '—',
       startDate: date,
       intervals: [EventInterval.sameDay(startMinute: 0, endMinute: 1439)],
     );
@@ -157,6 +158,7 @@ void main() {
     );
     await tester.tap(find.text('Open undo fixture'));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('schedule-details-work-info')), findsNothing);
     await _openDetailMoreActions(tester);
     await tester.tap(find.text('Undo start'));
     await tester.pumpAndSettle();
@@ -487,7 +489,8 @@ void main() {
       await _scrollToDetailActions(tester);
       expect(actionsFinder, findsOneWidget);
       expect(find.text('Finish shift'), findsNothing);
-      expect(find.text('Start shift'), findsOneWidget);
+      expect(find.text('Start shift'), findsNothing);
+      expect(find.byKey(const ValueKey('work-session-start')), findsNothing);
       expect(find.text('Edit'), findsOneWidget);
       expect(find.text('More actions'), findsOneWidget);
       expect(

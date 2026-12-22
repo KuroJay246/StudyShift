@@ -13,6 +13,8 @@ class NotificationsSettingsPage extends ConsumerStatefulWidget {
     this.settings = const NotificationSettingsBridge(),
   });
 
+  static const pageTitle = 'Notifications & reminders';
+
   final NotificationSettingsBridge settings;
 
   @override
@@ -133,7 +135,7 @@ class _NotificationsSettingsPageState
   Widget build(BuildContext context) {
     final permissions = _permissions;
     return Scaffold(
-      appBar: AppBar(title: const Text('Permissions')),
+      appBar: AppBar(title: const Text(NotificationsSettingsPage.pageTitle)),
       body: ListView(
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
         children: [

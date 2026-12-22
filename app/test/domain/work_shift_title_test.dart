@@ -2,6 +2,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/domain/work_details_text.dart';
 
 void main() {
+  test('hides separator-only roster suffixes without losing real labels', () {
+    String display(String title, [String? employer]) => displayWorkShiftTitle(
+      title: title,
+      code: 'DA',
+      employer: employer,
+      codeMeaning: '—',
+    );
+
+    expect(display('DA - —'), 'DA');
+    expect(display('Example DA - —', 'Example'), 'Example DA');
+    expect(display('DA - Gate 1–3'), 'DA - Gate 1–3');
+  });
+
   test('omits PDF time-only labels while keeping shift descriptions', () {
     for (final range in ['1600-0100', '1600-01 00', '16:00 – 01:00']) {
       expect(

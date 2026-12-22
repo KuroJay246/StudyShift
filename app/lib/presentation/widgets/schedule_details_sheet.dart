@@ -45,7 +45,7 @@ String? _detailAssignmentText(ScheduleItem item, {String? meaningOverride}) {
   final meaning = storedMeaning == null
       ? null
       : generalizeWorkDetails(storedMeaning);
-  if (meaning == null || meaning.isEmpty) return null;
+  if (meaning == null || isWorkPlaceholder(meaning)) return null;
   final potentialDuties = RegExp(
     r'Potential flight duties:\s*([^.]+)',
     caseSensitive: false,
@@ -1061,6 +1061,10 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       detailDate.month,
       detailDate.day,
     );
+    // The last block can extend into tomorrow or follow a split-shift gap.
+    final shiftEnded = timeResolution.intervals.isEmpty
+        ? occurrenceDay.isBefore(today)
+        : !now.isBefore(timeResolution.intervals.last.end);
     final isTrackedShift =
         detailItem.kind == ScheduleKind.work &&
         (detailItem.workCategory == null ||
@@ -1079,7 +1083,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     );
     final workNotes = _detailWorkNotes(detailItem);
     final hasWorkDetails =
-        (effectiveCodeMeaning?.isNotEmpty ?? false) ||
+        assignmentText != null ||
         (detailItem.employerName?.isNotEmpty ?? false) ||
         (detailItem.departmentName?.isNotEmpty ?? false) ||
         (detailItem.jobRole?.isNotEmpty ?? false) ||
@@ -1477,8 +1481,14 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                   correctedFinish:
                       workSession?.completedAt ??
                       overtimeAdjustment?.completedAt,
-                  onStart: () =>
-                      _startShiftSession(context, ref, detailItem, detailDate),
+                  onStart: shiftEnded
+                      ? null
+                      : () => _startShiftSession(
+                          context,
+                          ref,
+                          detailItem,
+                          detailDate,
+                        ),
                   onPauseOrResume: workSession == null
                       ? null
                       : () => _toggleShiftPause(context, ref, workSession!),
@@ -2369,11 +2379,11 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     icon: Icons.place_outlined,
                                     text: detailItem.location!,
                                   ),
-                                if (effectiveCodeMeaning?.isNotEmpty ?? false)
+                                if (assignmentText != null && effectiveCodeMeaning != null)
                                   _DetailRow(
                                     icon: Icons.assignment_outlined,
                                     text:
-                                        'Work details: ${generalizeWorkDetails(effectiveCodeMeaning!)}',
+                                        'Work details: ${generalizeWorkDetails(effectiveCodeMeaning)}',
                                   ),
                                 if (detailItem
                                         .reportingInstruction
@@ -2870,7 +2880,7 @@ class _ShiftContextualActionBar extends StatelessWidget {
   final bool canFinishShift;
   final String finishActionLabel;
   final DateTime? correctedFinish;
-  final VoidCallback onStart;
+  final VoidCallback? onStart;
   final VoidCallback? onPauseOrResume;
   final VoidCallback onFinish;
   final ValueChanged<DateTime> onCorrectFinish;
@@ -2933,6 +2943,13 @@ class _ShiftContextualActionBar extends StatelessWidget {
         onPressed: onEdit,
         icon: const Icon(Icons.edit_calendar_outlined),
         label: const Text('Edit shift'),
+      );
+    } else if (onStart == null) {
+      primary = FilledButton.icon(
+        key: const ValueKey('schedule-details-edit'),
+        onPressed: onEdit,
+        icon: const Icon(Icons.edit_outlined),
+        label: const Text('Edit'),
       );
     } else if (anotherShiftIsActive) {
       primary = Tooltip(

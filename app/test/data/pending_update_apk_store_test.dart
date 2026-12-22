@@ -47,6 +47,32 @@ void main() {
     },
   );
 
+  test('retires an older download without warning on a new offer', () async {
+    preferences[PendingUpdateApkStore.preferenceKey] = jsonEncode({
+      'versionCode': release.versionCode - 1,
+      'path': 'older.apk',
+    });
+
+    final restored = await store().restore(release, service);
+
+    expect(restored.hadPending, isFalse);
+    expect(restored.file, isNull);
+    expect(preferences, isEmpty);
+  });
+
+  test('warns if metadata for the offered version is incomplete', () async {
+    preferences[PendingUpdateApkStore.preferenceKey] = jsonEncode({
+      'versionCode': release.versionCode,
+      'path': 'current.apk',
+    });
+
+    final restored = await store().restore(release, service);
+
+    expect(restored.hadPending, isTrue);
+    expect(restored.file, isNull);
+    expect(preferences, isEmpty);
+  });
+
   test('clears pending state when the saved APK has been removed', () async {
     final file = File('${directory.path}/studyshift-update-62004.apk');
     await store().save(file, release);

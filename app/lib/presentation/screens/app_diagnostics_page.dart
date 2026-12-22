@@ -9,6 +9,8 @@ import '../../platform/app_version_bridge.dart';
 import '../design/studyshift_spacing.dart';
 
 class AppDiagnosticsPage extends StatefulWidget {
+  static const pageTitle = 'Troubleshooting';
+
   const AppDiagnosticsPage({
     super.key,
     this.versionBridge = const AppVersionBridge(),
@@ -143,7 +145,7 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Troubleshooting')),
+      appBar: AppBar(title: const Text(AppDiagnosticsPage.pageTitle)),
       body: ListView(
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
         children: [

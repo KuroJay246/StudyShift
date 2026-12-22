@@ -231,7 +231,7 @@ void main() {
     expect(find.textContaining('ARMv7'), findsNothing);
     expect(find.textContaining('x86_64'), findsNothing);
     expect(find.textContaining('Android 8.0 or newer'), findsOneWidget);
-    expect(find.textContaining('previous download'), findsOneWidget);
+    expect(find.textContaining('previous download'), findsNothing);
     expect(find.text('Try again'), findsNothing);
     expect(find.text('Check for updates'), findsNothing);
     expect(find.text('Synthetic test update.'), findsNothing);

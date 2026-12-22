@@ -44,8 +44,8 @@ class AppSettingsPage extends StatelessWidget {
         const Divider(height: 1, indent: 56),
         SettingsNavigationRow(
           icon: Icons.notifications_none_rounded,
-          title: 'Notifications & reminders',
-          subtitle: 'Reminder alerts and permissions',
+          title: NotificationsSettingsPage.pageTitle,
+          subtitle: 'Alert timing and app permissions',
           onTap: () => _open(context, const NotificationsSettingsPage()),
         ),
         const Divider(height: 1, indent: 56),

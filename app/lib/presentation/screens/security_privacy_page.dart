@@ -106,8 +106,8 @@ class SecurityPrivacyPage extends ConsumerWidget {
                 ),
                 SettingsNavigationRow(
                   icon: Icons.share_outlined,
-                  title: 'Review diagnostic information',
-                  subtitle: 'Choose whether to copy a sanitized device summary',
+                  title: AppDiagnosticsPage.pageTitle,
+                  subtitle: 'Review device information before copying it',
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const AppDiagnosticsPage(),

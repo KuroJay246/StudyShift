@@ -389,7 +389,7 @@ void main() {
       await openAppSettings(tester);
       await tester.tap(find.text('Notifications & reminders'));
       await tester.pumpAndSettle();
-      expect(find.text('Permissions'), findsWidgets);
+      expect(find.text('Notifications & reminders'), findsOneWidget);
       expect(
         find.text(
           'Access is requested only when you use a feature that needs it.',
@@ -771,9 +771,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Advanced'));
     await tester.pumpAndSettle();
-    expect(find.text('Debug information'), findsOneWidget);
-    await tester.tap(find.text('Debug information'));
+    expect(find.text('Troubleshooting'), findsOneWidget);
+    await tester.tap(find.text('Troubleshooting'));
     await tester.pumpAndSettle();
+    expect(find.text('Troubleshooting'), findsOneWidget);
     expect(find.text('App information'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();

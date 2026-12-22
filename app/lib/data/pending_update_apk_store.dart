@@ -12,6 +12,8 @@ class PendingUpdateApkRestore {
   const PendingUpdateApkRestore({this.file, required this.hadPending});
 
   final File? file;
+
+  /// A superseded download does not count as pending for the offered release.
   final bool hadPending;
 }
 
@@ -49,6 +51,13 @@ class PendingUpdateApkStore {
     if (raw == null) return const PendingUpdateApkRestore(hadPending: false);
     try {
       final value = jsonDecode(raw);
+      // A successful self-update may end the process before it clears this
+      // preference. Retire the old pointer without reporting a failed download.
+      final code = value is Map ? value['versionCode'] : null;
+      if (code is int && code > 0 && code < release.versionCode) {
+        await clear();
+        return const PendingUpdateApkRestore(hadPending: false);
+      }
       if (value is! Map ||
           value['path'] is! String ||
           value['versionCode'] != release.versionCode ||

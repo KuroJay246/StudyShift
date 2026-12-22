@@ -106,7 +106,8 @@ String displayWorkShiftTitle({
     caseSensitive: false,
   );
   final codeSuffix = codeLabel.firstMatch(original)?.group(1)?.trim();
-  if (codeSuffix != null && _isNonTitleWorkDetail(codeSuffix)) {
+  if (codeSuffix != null &&
+      (isWorkPlaceholder(codeSuffix) || _isNonTitleWorkDetail(codeSuffix))) {
     return workplaceCode;
   }
   if (safeEmployer.isEmpty) return original;
@@ -129,7 +130,9 @@ String displayWorkShiftTitle({
     caseSensitive: false,
   );
   final generatedSuffix = generatedLabel.firstMatch(original)?.group(1)?.trim();
-  if (generatedSuffix != null && _timeRange.hasMatch(generatedSuffix)) {
+  if (generatedSuffix != null &&
+      (isWorkPlaceholder(generatedSuffix) ||
+          _timeRange.hasMatch(generatedSuffix))) {
     return workplaceCode;
   }
   String normalize(String value) =>
@@ -152,6 +155,10 @@ final _timeRange = RegExp(
   r'^(?:[01]\d|2[0-3])\s*:?\s*[0-5]\d\s*[-–—]\s*'
   r'(?:[01]\d|2[0-3])\s*:?\s*[0-5]\d$',
 );
+
+final _workPlaceholder = RegExp(r'^[\s\-\u2013\u2014:|\u00b7]*$');
+
+bool isWorkPlaceholder(String value) => _workPlaceholder.hasMatch(value);
 
 bool _isNonTitleWorkDetail(String value) {
   if (_timeRange.hasMatch(value)) return true;
