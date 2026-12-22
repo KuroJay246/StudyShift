@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.12",
-  "releaseDate": "2026-12-21",
+  "version": "0.4.13",
+  "releaseDate": "2026-12-22",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62236,
+  "versionCode": 62237,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1c03K_Xe1glBFIaieA4A6pkZyG8HRoCBE&export=download&confirm=t",
-  "apkSha256": "7995F5551676A5A98ACC7FFFBDDE720F68B50FD8EC4DF3359F0F3C04AAC3A3FD",
-  "apkSizeBytes": 57636508,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1o1T9Jpt76WMgA3IwY3OtQmxE06_H_tNZ&export=download&confirm=t",
+  "apkSha256": "89EABE1886B4224064541FEDB32A45D668F43999DAFF786D0CE778D8554F1B0C",
+  "apkSizeBytes": 57637432,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "The Quick Guide opens planner screens and highlights what to tap. Use Back to return to your step.",
-    "Widget previews fit the space on your home screen more closely.",
-    "Taller Today widgets show more events and adjust for larger text.",
-    "Calendar headings scroll on smaller screens so you can reach the timeline.",
-    "Update checks wait until you finish or skip the first-time guide."
+    "After installation, tap the StudyShift icon to reopen the app if Android returns you to the home screen.",
+    "Day off now shows the date and a larger label on your home screen.",
+    "Single events fit the widget size, and shift times return after a day off.",
+    "If Android does not open the installer, you can retry using the existing download."
   ]
 }
