@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 
 class UpdateInstallStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -38,7 +40,7 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                     // Post first. A task can disappear between inspection and
                     // return, and Android may silently refuse the transition.
                     notifyUpdateReady(context)
-                    restoreVisibleTask(context)
+                    restoreAfterConfirmation(context)
                 }
             }
             else -> {
@@ -54,31 +56,51 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun restoreVisibleTask(context: Context) {
+    private fun restoreAfterConfirmation(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S_V2) return
         val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return
         if (keyguard.isKeyguardLocked) return
         val manager = context.getSystemService(ActivityManager::class.java) ?: return
         val launcher = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.component ?: return
-        // Only resume an existing, visible StudyShift launcher task. Never
-        // bring a background task on top of Home or an unrelated application.
-        try {
-            val task = manager.appTasks.firstOrNull { candidate ->
-                val info = candidate.taskInfo ?: return@firstOrNull false
-                canResumeTask(
-                    visible = info.isVisible,
-                    running = info.isRunning,
-                    launcherOnTop = info.topActivity == launcher ||
-                        info.topActivity?.className == MainActivity::class.java.name,
-                )
+        // Android can report success before the confirmation screen has left.
+        // Recheck only the same live task, once, after the transition.
+        fun inspect(task: ActivityManager.AppTask, expectedId: Int? = null): Int? {
+            try {
+                val info = task.taskInfo ?: return null
+                val top = info.topActivity ?: return null
+                if (top.packageName != context.packageName || keyguard.isKeyguardLocked) return null
+                val launcherOnTop = top == launcher || top.className == MainActivity::class.java.name
+                if (canResumeTask(info.isVisible, info.isRunning, launcherOnTop)) {
+                    if (expectedId == null || expectedId == info.taskId) task.moveToFront()
+                } else if (shouldRecheck(info.isVisible, info.isRunning, launcherOnTop, info.taskId)) {
+                    return info.taskId
+                }
+            } catch (_: SecurityException) {
+                // The notification remains available when Android requires a tap.
+            } catch (_: IllegalArgumentException) {
+                // Package replacement may have removed the task.
             }
-            task?.moveToFront()
-        } catch (_: SecurityException) {
-            // Android requires a user gesture. The notification remains available.
-        } catch (_: IllegalArgumentException) {
-            // Package replacement may have already removed the old task.
+            return null
         }
+        val task = try {
+            val tasks = manager.appTasks
+            tasks.singleOrNull() ?: tasks.singleOrNull { it.taskInfo?.isVisible == true } ?: return
+        } catch (_: SecurityException) {
+            return
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        val id = inspect(task) ?: return
+        val pending = goAsync() ?: return
+        val queued = Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                inspect(task, id)
+            } finally {
+                pending.finish()
+            }
+        }, 500L)
+        if (!queued) pending.finish()
     }
 
     private fun notifyUpdateReady(context: Context) {
@@ -124,6 +146,9 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
 
         internal fun canResumeTask(visible: Boolean, running: Boolean, launcherOnTop: Boolean) =
             visible && running && launcherOnTop
+
+        internal fun shouldRecheck(visible: Boolean, running: Boolean, launcherOnTop: Boolean, taskId: Int) =
+            !visible && running && launcherOnTop && taskId >= 0
 
         internal fun isOwnInstallSession(app: String, installed: String?, sessionId: Int) =
             installed == app && sessionId >= 0

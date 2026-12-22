@@ -71,6 +71,23 @@ void main() {
     expect((await wait(true)).path, transfer.file.path);
     expect(calls, ['downloadUpdate', 'updateProgress']);
   });
+  test('fast worker shows completed bytes while verification is pending', () async {
+    final verifier = _DelayedVerifier(updateDirectory: dir);
+    transfer = BackgroundUpdate(transfer.release, verifier, channel: channel);
+    await transfer.file.writeAsBytes(bytes);
+    final reports = <(int, int)>[];
+    final result = transfer.wait(
+      attached: () => true,
+      cancellation: UpdateDownloadCancellation(),
+      onProgress: (received, total) => reports.add((received, total)),
+    );
+    await verifier.started.future;
+    final beforeVerification = reports.toList();
+    verifier.finish.complete();
+    await expectLater(result, throwsFormatException);
+    expect(beforeVerification, [(bytes.length, bytes.length)]);
+  });
+
   test('network failure never reports worker completion', () async {
     const worker = MethodChannel('app.shiftstudy/update_worker');
     final events = <String>[];

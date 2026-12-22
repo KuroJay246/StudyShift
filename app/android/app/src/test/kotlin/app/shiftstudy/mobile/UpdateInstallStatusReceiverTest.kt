@@ -24,6 +24,15 @@ class UpdateInstallStatusReceiverTest {
     }
 
     @Test
+    fun onlyAnObscuredLiveLauncherCanWaitForConfirmationToClose() {
+        assertTrue(UpdateInstallStatusReceiver.shouldRecheck(false, true, true, 42))
+        assertFalse(UpdateInstallStatusReceiver.shouldRecheck(true, true, true, 42))
+        assertFalse(UpdateInstallStatusReceiver.shouldRecheck(false, false, true, 42))
+        assertFalse(UpdateInstallStatusReceiver.shouldRecheck(false, true, false, 42))
+        assertFalse(UpdateInstallStatusReceiver.shouldRecheck(false, true, true, -1))
+    }
+
+    @Test
     fun backgroundSuccessRequiresUserTapAndRespectsNotificationSettings() {
         val receiver = File("src/main/kotlin/app/shiftstudy/mobile/UpdateInstallStatusReceiver.kt").readText()
         val success = receiver.substringAfter("PackageInstaller.STATUS_SUCCESS ->")

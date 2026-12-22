@@ -84,6 +84,7 @@ class BackgroundUpdate {
     required UpdateDownloadCancellation cancellation,
     required void Function(int, int) onProgress,
   }) async {
+    int? lastReported;
     while (attached()) {
       if (cancellation.isCancelled) throw const UpdateDownloadCancelled();
       final bytes = await progress();
@@ -93,6 +94,15 @@ class BackgroundUpdate {
       if (bytes == null) {
         if (!await file.exists()) {
           throw const FormatException('Download interrupted. Try again.');
+        }
+        // A fast worker can finish between polls. Report measured bytes
+        // while the final file is being verified, never installation success.
+        final length = await file.length();
+        if (!attached() || cancellation.isCancelled) {
+          throw const UpdateDownloadCancelled();
+        }
+        if (length == release.apkSizeBytes && lastReported != length) {
+          onProgress(length, release.apkSizeBytes);
         }
         try {
           await service.verifyDownloadedApk(file, release);
@@ -105,8 +115,13 @@ class BackgroundUpdate {
         }
         return file;
       }
-      onProgress(bytes, release.apkSizeBytes);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final changed = bytes != lastReported;
+      if (changed) {
+        lastReported = bytes;
+        onProgress(bytes, release.apkSizeBytes);
+      }
+      // Sample active transfers more closely without rebuilding on stalls.
+      await Future<void>.delayed(Duration(milliseconds: changed ? 200 : 500));
     }
     throw const UpdateDownloadCancelled();
   }
