@@ -146,6 +146,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
+      // A timer armed before sleep can miss the next wall-clock minute.
+      _clockRefresh?.cancel();
+      _scheduleClockRefresh();
       _refreshWeatherIfDue();
       setState(() {});
     }
@@ -1956,10 +1959,14 @@ class _ScheduleCollectionPageState
   }
 
   void _scheduleClockRefresh() {
-    final now = DateTime.now();
+    final now = _now();
     final delay =
         const Duration(minutes: 1) -
-        Duration(seconds: now.second, milliseconds: now.millisecond);
+        Duration(
+          seconds: now.second,
+          milliseconds: now.millisecond,
+          microseconds: now.microsecond,
+        );
     _clockRefresh = Timer(delay, () {
       if (!mounted) return;
       _refreshOverview();
@@ -1980,7 +1987,11 @@ class _ScheduleCollectionPageState
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) _refreshOverview();
+    if (state == AppLifecycleState.resumed && mounted) {
+      _clockRefresh?.cancel();
+      _scheduleClockRefresh();
+      _refreshOverview();
+    }
   }
 
   @override
@@ -2193,41 +2204,39 @@ class _ScheduleCollectionPageState
             overtimeMinutes: extraMinutes,
             standardDayMinutes: threshold,
           );
+          // A logged adjustment may already be part of a tracked session.
+          // A partial day's clock records are not a total for every block.
+          final asOf = _now();
+          var trackedMinutes = 0;
+          var trackedCount = 0;
+          for (final entry in dailyShifts) {
+            final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+              item: entry.item,
+              occurrenceDate: entry.date,
+              sessions: workSessions,
+              now: asOf,
+            );
+            if (actual != null) {
+              trackedMinutes += actual;
+              trackedCount++;
+            }
+          }
+          final worked = trackedCount == 0
+              ? rosteredMinutes + extraMinutes
+              : trackedMinutes;
+          final workedLabel = trackedCount > 0 && trackedCount < dailyShifts.length
+              ? 'Time tracked'
+              : 'Actual total';
           final totals =
               'Rostered: ${_hoursLabel(rosteredMinutes)} · '
               'Extra recorded: ${_hoursLabel(extraMinutes)} · '
-              'Actual total: ${_hoursLabel(rosteredMinutes + extraMinutes)}';
+              '$workedLabel: ${_hoursLabel(worked)}';
           final classification = threshold == null
               ? 'Additional credited: ${_hoursLabel(overtimeSummary.creditedAdditionalMinutes)} · Employer rule not set'
               : 'Additional credited: ${_hoursLabel(overtimeSummary.creditedAdditionalMinutes)} · '
                     'Standard-rate top-up: ${_hoursLabel(overtimeSummary.standardRateTopUpMinutes)} · '
                     '${overtimeRateName(overtimeMultiplier)}: ${_hoursLabel(overtimeSummary.premiumEligibleMinutes)}';
-          final actualTrackedMinutes = dailyShifts.fold<int>(0, (total, entry) {
-            final projection = WorkOccurrenceHoursProjection.calculate(
-              item: entry.item,
-              occurrenceDate: entry.date,
-              sessions: workSessions,
-              scheduledMinutes: WorkHoursSummary.sumIntervalMinutes(
-                entry.item.intervals,
-              ),
-              explicitOvertimeMinutes: overtimeFor(entry),
-              now: _now(),
-              standardDayMinutes: threshold,
-            );
-            return total + projection.actualMinutes;
-          });
-          final hasActualEvidence = dailyShifts.any(
-            (entry) =>
-                WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
-                  item: entry.item,
-                  occurrenceDate: entry.date,
-                  sessions: workSessions,
-                  now: _now(),
-                ) !=
-                null,
-          );
-          return '$totals\n$classification'
-              '${hasActualEvidence ? '\nActual time tracked: ${_hoursLabel(actualTrackedMinutes)}' : ''}';
+          return '$totals\n$classification';
         }
 
         final now = _now();

@@ -1082,6 +1082,58 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Overtime card uses tracked time instead of roster plus adjustment', (
+    tester,
+  ) async {
+    final shift = ScheduleItem(
+      id: 'tracked-overtime-card',
+      workCategory: WorkCategory.shift,
+      kind: ScheduleKind.work,
+      title: 'Synthetic completed overtime shift',
+      employerName: 'Synthetic employer',
+      startDate: CivilDate(2026, 11, 21),
+      intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 780)],
+    );
+    await scheduleRepository.save(shift);
+    await overtimeRepository.setForOccurrence(shift, shift.startDate, 180);
+    final sessions = WorkSessionRepository(database);
+    await sessions.startScheduled(
+      shift,
+      shift.startDate,
+      startedAt: DateTime.utc(2026, 11, 21, 6),
+    );
+    await sessions.finishScheduledOccurrence(
+      shift,
+      shift.startDate,
+      finishedAt: DateTime.utc(2026, 11, 21, 15, 30),
+    );
+    final container = createContainer();
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WorkPage(clock: () => DateTime(2026, 11, 23, 8)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Overtime'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1200));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Past overtime'), findsOneWidget);
+    expect(find.text('Synthetic completed overtime shift'), findsOneWidget);
+    expect(find.textContaining('Extra recorded: 3h'), findsOneWidget);
+    expect(find.textContaining('Actual total: 9h 30m'), findsOneWidget);
+    expect(find.textContaining('Actual total: 10h'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Overtime filter clearly shows logged past overtime', (
     tester,
   ) async {

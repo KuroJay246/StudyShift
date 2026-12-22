@@ -3362,10 +3362,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           return legend.code.trim().toUpperCase() == normalizedCell &&
               legend.matchesWorkplace(_savedWorkplace);
         }).toList();
-        final legend = selectCurrentRosterWorkCodeDefinition(
-          matches,
-          CivilDate(date.year, date.month, date.day),
+        final day = CivilDate(date.year, date.month, date.day);
+        // A conflicting legend is not an omitted legend. Keep the decision
+        // on this occurrence, even if an earlier roster had a usable time.
+        final requiresChoice = definitionConflicts.any(
+          (entry) =>
+              entry.code.trim().toUpperCase() == normalizedCell &&
+              entry.matchesWorkplace(_savedWorkplace) &&
+              entry.appliesOn(day),
         );
+        final legend = requiresChoice
+            ? null
+            : selectCurrentRosterWorkCodeDefinition(matches, day);
         if (legend == null) {
           unresolved.add(
             _RosterCellReview(
@@ -3402,17 +3410,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             )
             .toList(growable: false);
         final sourceText = 'Roster cell ${cell.rawCode}';
-        final coworkers = const RosterGridImportParser().coworkersForCell(
-          table,
-          selectedRow: selectedRow,
-          columnIndex: columnIndex,
-          code: normalizedCell,
-          date: CivilDate(date.year, date.month, date.day),
-          legends: legendsForDrafts
-              .where((entry) => entry.matchesWorkplace(_savedWorkplace))
-              .toList(growable: false),
-          coworkerScope: _rosterCoworkerScope,
-        );
+        final coworkers = nonTimedCategory != null
+            ? const <String>[]
+            : const RosterGridImportParser().coworkersForCell(
+                table,
+                selectedRow: selectedRow,
+                columnIndex: columnIndex,
+                code: normalizedCell,
+                date: day,
+                legends: legendsForDrafts
+                    .where((entry) => entry.matchesWorkplace(_savedWorkplace))
+                    .toList(growable: false),
+                coworkerScope: _rosterCoworkerScope,
+              );
         final key = sha256
             .convert(
               utf8.encode(
@@ -3427,7 +3437,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           title: title,
           startDate: CivilDate(date.year, date.month, date.day),
           intervals: intervals,
-          timeZoneId: rosterZone,
+          timeZoneId: nonTimedCategory == null ? rosterZone : null,
           code: legend.code,
           codeMeaning: legend.assignmentDetails,
           coworkers: coworkers,
@@ -3722,7 +3732,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .where((legend) {
             return legend.code.trim().toUpperCase() == code &&
                 legend.matchesWorkplace(_savedWorkplace) &&
-                legend.timeWindows.isNotEmpty;
+                (legend.timeWindows.isNotEmpty ||
+                    nonTimedRosterCategory(legend) != null);
           })
           .toList(growable: false);
       final currentDefinition = selectCurrentRosterWorkCodeDefinition(
@@ -3742,7 +3753,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .where((legend) {
             return legend.code.trim().toUpperCase() == code &&
                 legend.matchesWorkplace(_savedWorkplace) &&
-                legend.timeWindows.isNotEmpty &&
+                (legend.timeWindows.isNotEmpty ||
+                    nonTimedRosterCategory(legend) != null) &&
                 legend.appliesOn(CivilDate(date.year, date.month, date.day));
           })
           .toList(growable: false);
@@ -3787,7 +3799,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                         child: ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(
-                            '${detectedConflicts.any((entry) => entry.id == option.id) ? 'Detected in this roster' : 'Saved'} · ${option.code} · ${option.assignmentDetails}',
+                            [
+                              detectedConflicts.any((entry) => entry.id == option.id)
+                                  ? 'Detected in this roster'
+                                  : 'Saved',
+                              option.code,
+                              if (option.assignmentDetails.trim().isNotEmpty)
+                                option.assignmentDetails.trim(),
+                            ].join(' · '),
                           ),
                           subtitle: Text(
                             option.timeWindows
@@ -3825,6 +3844,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ? null
         : _rosterCorrectionItemId(review, review.correctedCode!);
     final offMarker = _isOffMarker(code);
+    final nonTimedCategory = offMarker
+        ? WorkCategory.dayOff
+        : nonTimedRosterCategory(definition!);
     final selectedRow = review.rowIndex ?? _selectedRosterRow;
     final candidateIndex = review.candidateIndex ?? _selectedRosterTable;
     final table =
@@ -3834,7 +3856,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ? detection.candidates[candidateIndex]
         : null;
     final coworkers =
-        offMarker ||
+        nonTimedCategory != null ||
             table == null ||
             selectedRow == null ||
             review.columnIndex == null
@@ -3893,12 +3915,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ),
                 )
                 .toList(growable: false),
-      timeZoneId: offMarker ? null : rosterZone,
+      timeZoneId: nonTimedCategory == null ? rosterZone : null,
       code: code,
       codeMeaning: offMarker ? 'Day off' : definition!.assignmentDetails,
       coworkers: coworkers,
       employerName: offMarker ? null : definition!.employer,
-      workCategory: offMarker ? WorkCategory.dayOff : WorkCategory.shift,
+      workCategory: nonTimedCategory ?? WorkCategory.shift,
       importProvenance: ScheduleImportProvenance(
         format: importFormat,
         uid: correctionItemId,
@@ -6037,9 +6059,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 key: const ValueKey('smart-import-group-issues'),
                 anchorKey: _unresolvedReviewKey,
                 controller: _issuesReviewController,
-                icon: Icons.warning_amber_rounded,
+                icon: issueSummary.isEmpty
+                    ? Icons.check_circle_outline
+                    : Icons.warning_amber_rounded,
                 title: pendingRosterReviewCount > 0
                     ? 'Check shift codes'
+                    : issueSummary.isEmpty
+                    ? 'Reviewed dates'
                     : 'Items that need attention',
                 summary: issueSummary,
                 initiallyExpanded:
@@ -6493,7 +6519,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
-                    Text(rawLabel),
+                    if (review.excluded ||
+                        review.correctedCode == null ||
+                        review.rawCode.trim().toUpperCase() !=
+                            review.correctedCode!.trim().toUpperCase())
+                      Text(rawLabel),
                     if (review.visualReviewRequired &&
                         !review.visualReviewConfirmed &&
                         !review.excluded)

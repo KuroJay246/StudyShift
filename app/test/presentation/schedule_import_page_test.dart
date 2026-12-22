@@ -886,6 +886,73 @@ END:VCALENDAR''';
     expect(saved.map((item) => item.startDate).toSet(), hasLength(15));
   });
 
+  testWidgets('correction to saved leave needs no times or coworkers', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await WorkCodeLegendRepository(database).save(
+      const WorkCodeLegend(
+        id: 'prior-leave',
+        code: 'PL',
+        assignmentDetails: 'Personal leave',
+        effectiveStartDate: CivilDate(2026, 11, 1),
+        effectiveEndDate: CivilDate(2026, 11, 15),
+      ),
+    );
+    const csv = '''Employee,Nov 25 2026,Nov 26 2026,Nov 27 2026
+Synthetic Owner,PL,PX,OFF
+Synthetic Coworker,PL,PL,OFF
+''';
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(fileChannel, (call) async => {
+      'name': 'synthetic-leave.csv',
+      'bytes': Uint8List.fromList(utf8.encode(csv)),
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith((ref) async => 'America/Barbados'),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic Owner');
+    await showBuildRosterReview(tester);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('correct-roster-cell-0')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('roster-cell-correction-code')), 'PL');
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-cell-correction')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Shift times for'), findsNothing);
+    expect(find.text('Reviewed dates'), findsOneWidget);
+    expect(find.text('Items that need attention'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    final items = await ScheduleRepository(database).getItems();
+    expect(items, hasLength(3));
+    final leave = items.where((item) => item.code == 'PL');
+    expect(leave, hasLength(2));
+    for (final item in leave) {
+      expect(item.workCategory, WorkCategory.leave);
+      expect(item.intervals, isEmpty);
+      expect(item.coworkers, isEmpty);
+    }
+  });
+
   for (final supplyTimes in [false, true]) {
     testWidgets(
       'unknown roster codes: ${supplyTimes ? "correct times" : "exclude"} before confirmed changes save',
@@ -4219,153 +4286,225 @@ Taylor Reed
     },
   );
 
-  testWidgets(
-    'new roster definition replaces the saved code for reviewed cells',
-    (tester) async {
-      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(database.close);
-      await PreferencesRepository(database).setPlannerPersonalization(
-        PlannerPersonalizationPreferences(
-          work: WorkProfilePreferences(workplace: 'Synthetic employer'),
-        ),
-      );
-      final today = DateTime.now();
-      final dates = [
-        for (var offset = 0; offset < 3; offset++)
-          DateTime(today.year, today.month, today.day + offset),
-      ];
-      String iso(DateTime date) => date.toIso8601String().substring(0, 10);
-      final datePositions = [.07, .24, .41];
-      final tokens = [
-        for (var index = 0; index < dates.length; index++)
-          {
-            'text': iso(dates[index]),
-            'left': datePositions[index],
-            'top': .10,
-            'right': datePositions[index] + .14,
-            'bottom': .12,
-            'page': 0,
-          },
+  Future<ScheduleDatabase> reviewQ7Roster(
+    WidgetTester tester, {
+    required bool conflict,
+  }) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await PreferencesRepository(database).setPlannerPersonalization(
+      PlannerPersonalizationPreferences(
+        work: WorkProfilePreferences(workplace: 'Synthetic employer'),
+      ),
+    );
+    final today = DateTime.now();
+    final dates = [
+      for (var offset = 0; offset < 3; offset++)
+        DateTime(today.year, today.month, today.day + offset),
+    ];
+    String iso(DateTime date) => date.toIso8601String().substring(0, 10);
+    final datePositions = [.07, .24, .41];
+    final tokens = [
+      for (var index = 0; index < dates.length; index++)
         {
-          'text': 'Synthetic employee',
-          'left': .01,
+          'text': iso(dates[index]),
+          'left': datePositions[index],
+          'top': .10,
+          'right': datePositions[index] + .14,
+          'bottom': .12,
+          'page': 0,
+        },
+      {
+        'text': 'Synthetic employee',
+        'left': .01,
+        'top': .20,
+        'right': .05,
+        'bottom': .22,
+        'page': 0,
+        'confidence': .99,
+      },
+      for (final entry in [if (conflict) ('OFF', .12), ('OFF', .29), ('Q7', .46)])
+        {
+          'text': entry.$1,
+          'left': entry.$2,
           'top': .20,
-          'right': .05,
+          'right': entry.$2 + .04,
           'bottom': .22,
           'page': 0,
-          'confidence': .99,
         },
-        for (final entry in [('OFF', .29), ('Q7', .46)])
+      {
+        'text': 'SHIFT',
+        'left': .64,
+        'top': .30,
+        'right': .68,
+        'bottom': .31,
+        'page': 0,
+      },
+      {
+        'text': 'LEGEND',
+        'left': .685,
+        'top': .30,
+        'right': .73,
+        'bottom': .31,
+        'page': 0,
+      },
+      {
+        'text': 'Q7',
+        'left': .642,
+        'top': .34,
+        'right': .662,
+        'bottom': .35,
+        'page': 0,
+      },
+      {
+        'text': '0630-0930/1200-1600',
+        'left': .67,
+        'top': .34,
+        'right': .78,
+        'bottom': .35,
+        'page': 0,
+      },
+      if (conflict)
+        for (final entry in [('Q7', .642, .662), ('1700-2100', .67, .78)])
           {
             'text': entry.$1,
             'left': entry.$2,
-            'top': .20,
-            'right': entry.$2 + .04,
-            'bottom': .22,
+            'top': .39,
+            'right': entry.$3,
+            'bottom': .40,
             'page': 0,
           },
-        {
-          'text': 'SHIFT',
-          'left': .64,
-          'top': .30,
-          'right': .68,
-          'bottom': .31,
-          'page': 0,
-        },
-        {
-          'text': 'LEGEND',
-          'left': .685,
-          'top': .30,
-          'right': .73,
-          'bottom': .31,
-          'page': 0,
-        },
-        {
-          'text': 'Q7',
-          'left': .642,
-          'top': .34,
-          'right': .662,
-          'bottom': .35,
-          'page': 0,
-        },
-        {
-          'text': '0630-0930/1200-1600',
-          'left': .67,
-          'top': .34,
-          'right': .78,
-          'bottom': .35,
-          'page': 0,
-        },
-      ];
-      final firstDate = CivilDate.fromDateTime(dates.first);
-      final lastDate = CivilDate.fromDateTime(dates.last);
-      await WorkCodeLegendRepository(database).save(
-        WorkCodeLegend(
-          id: 'saved-q7-definition',
-          code: 'Q7',
-          employer: 'Synthetic employer',
-          timeWindows: const [
-            WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
-          ],
-          effectiveStartDate: firstDate,
-          effectiveEndDate: lastDate,
-        ),
-      );
-      await WorkCodeLegendRepository(database).save(
-        WorkCodeLegend(
-          id: 'other-employer-q7-definition',
-          code: 'Q7',
-          employer: 'Different employer',
-          assignmentDetails: 'Other employer assignment',
-          timeWindows: const [
-            WorkCodeTimeWindow(startMinute: 540, endMinute: 1020),
-          ],
-          effectiveStartDate: firstDate,
-          effectiveEndDate: lastDate,
-        ),
-      );
+    ];
+    final firstDate = CivilDate.fromDateTime(dates.first);
+    final lastDate = CivilDate.fromDateTime(dates.last);
+    await WorkCodeLegendRepository(database).save(
+      WorkCodeLegend(
+        id: 'saved-q7-definition',
+        code: 'Q7',
+        employer: 'Synthetic employer',
+        timeWindows: const [
+          WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+        ],
+        effectiveStartDate: conflict ? firstDate.addDays(-7) : firstDate,
+        effectiveEndDate: conflict ? firstDate.addDays(-1) : lastDate,
+      ),
+    );
+    await WorkCodeLegendRepository(database).save(
+      WorkCodeLegend(
+        id: 'other-employer-q7-definition',
+        code: 'Q7',
+        employer: 'Different employer',
+        assignmentDetails: 'Other employer assignment',
+        timeWindows: const [
+          WorkCodeTimeWindow(startMinute: 540, endMinute: 1020),
+        ],
+        effectiveStartDate: firstDate,
+        effectiveEndDate: lastDate,
+      ),
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-code-conflict.pdf',
+            'text': 'Synthetic roster with a shift-code conflict',
+            'tokens': jsonEncode(tokens),
+          };
+        });
+    addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(fileChannel, (call) async {
-            expect(call.method, 'openImport');
-            return {
-              'name': 'synthetic-code-conflict.pdf',
-              'text': 'Synthetic roster with a shift-code conflict',
-              'tokens': jsonEncode(tokens),
-            };
-          });
-      addTearDown(() {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(fileChannel, null);
-      });
+          .setMockMethodCallHandler(fileChannel, null);
+    });
 
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            scheduleDatabaseProvider.overrideWithValue(database),
-            deviceTimeZoneIdProvider.overrideWith(
-              (ref) async => 'America/Halifax',
-            ),
-          ],
-          child: const MaterialApp(
-            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Halifax',
           ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
         ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    final rosterZone = find.byKey(const ValueKey('roster-time-zone'));
+    await tester.scrollUntilVisible(
+      rosterZone,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(rosterZone, 'America/Barbados');
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic employee');
+    await showBuildRosterReview(tester);
+    return database;
+  }
+
+  testWidgets(
+    'conflicting current legend prevents fallback to older saved code',
+    (tester) async {
+      final database = await reviewQ7Roster(tester, conflict: true);
+      expect(find.textContaining('1 shift needs review'), findsOneWidget);
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scanned code: Q7'), findsOneWidget);
+      final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+      await ensureImportListVisible(tester, correction);
+      await tester.tap(correction);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('roster-cell-correction-code')),
+        'Q7',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('confirm-roster-cell-correction')),
       );
       await tester.pumpAndSettle();
-      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
-      await tester.tap(find.text('Choose a file'));
-      await tester.pumpAndSettle();
-      final rosterZone = find.byKey(const ValueKey('roster-time-zone'));
-      await tester.scrollUntilVisible(
-        rosterZone,
-        220,
-        scrollable: find.byType(Scrollable).first,
+      final choices = find.descendant(
+        of: find.byType(SimpleDialog),
+        matching: find.text('Detected in this roster · Q7'),
       );
-      await tester.enterText(rosterZone, 'America/Barbados');
-      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      expect(choices, findsNWidgets(2));
+      await tester.tap(choices.first);
       await tester.pumpAndSettle();
-      await selectRosterStaffRow(tester, 'Synthetic employee');
-      await showBuildRosterReview(tester);
+      expect(find.text('Corrected to Q7'), findsOneWidget);
+      expect(find.text('Scanned code: Q7'), findsNothing);
+      expect(find.textContaining('Other employer assignment'), findsNothing);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(await WorkCodeLegendRepository(database).getItems(), hasLength(2));
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await ensureImportListVisible(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final items = await ScheduleRepository(database).getItems();
+      expect(items, hasLength(3));
+      final shift = items.singleWhere((item) => item.code == 'Q7');
+      expect(shift.intervals.first.startMinute, isIn([390, 1020]));
+      final legends = await WorkCodeLegendRepository(database).getItems();
+      final current = legends.singleWhere(
+        (entry) => entry.employer == 'Synthetic employer',
+      );
+      // This choice applies only to the occurrence. Neither conflicting
+      // definition is safe to promote to a workplace default.
+      expect(current.id, 'saved-q7-definition');
+      expect(current.timeWindows, const [
+        WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+      ]);
+      expect(legends, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'new roster definition replaces the saved code for reviewed cells',
+    (tester) async {
+      final database = await reviewQ7Roster(tester, conflict: false);
       await openImportSection(tester, 'smart-import-group-codes');
       await tester.drag(find.byType(ListView).first, const Offset(0, -500));
       await tester.pumpAndSettle();

@@ -2009,6 +2009,48 @@ void main() {
     expect(find.textContaining('Available'), findsNothing);
   });
 
+  testWidgets('Today realigns its minute timer after sleep', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    var now = DateTime(2026, 12, 22, 8);
+    var ticks = 0;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: CivilDate.fromDateTime(now),
+            clock: () => now,
+            onClockTick: () => ticks++,
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Android sleep advances civil time while timer time is suspended.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    now = DateTime(2026, 12, 22, 12, 59, 59);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    now = now.add(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(ticks, 1);
+    now = now.add(const Duration(seconds: 59));
+    await tester.pump(const Duration(seconds: 59));
+    expect(ticks, 1, reason: 'The pre-sleep timer must be cancelled.');
+  });
+
   testWidgets('Today refreshes an upcoming shift when it starts', (
     tester,
   ) async {

@@ -2604,7 +2604,7 @@ void main() {
       'Synthetic departures duty',
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Related references (optional)'),
+      find.widgetWithText(TextFormField, 'References (optional)'),
       'SYN100, SYN200',
     );
     await tester.tap(find.text('Save shift code'));
@@ -2671,11 +2671,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Save shift code'), findsOneWidget);
     expect(
-      find.widgetWithText(TextFormField, 'Related references (optional)'),
+      find.widgetWithText(TextFormField, 'References (optional)'),
       findsOneWidget,
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Related references (optional)'),
+      find.widgetWithText(TextFormField, 'References (optional)'),
       'SYN100, SYN300',
     );
     await tester.tap(find.text('Save shift code'));

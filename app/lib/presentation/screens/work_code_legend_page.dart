@@ -2579,8 +2579,8 @@ class _WorkCodeLegendEditorDialogState
               controller: _flightIds,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
-                labelText: 'Related references (optional)',
-                hintText: 'Team, area, route, or equipment codes',
+                labelText: 'References (optional)',
+                hintText: 'Team or route codes',
               ),
             ),
             if (_error != null) ...[
