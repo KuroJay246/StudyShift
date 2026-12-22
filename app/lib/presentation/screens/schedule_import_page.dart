@@ -274,7 +274,7 @@ class _RosterCellCorrectionDialogState
               key: const ValueKey('roster-cell-correction-code'),
               controller: _codeController,
               onChanged: (_) => setState(() {}),
-              autofocus: true,
+              autofocus: review.rawCode.trim().isEmpty,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
                 labelText: 'Shift code',
@@ -4604,6 +4604,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final skippedDuplicateCount = _rows
         .where((row) => !row.included && row.existing != null)
         .length;
+    // Skipping a roster cell removes its draft row, but it was still proposed.
+    final skippedCells =
+        _unresolvedRosterCells.where((cell) => cell.excluded).length;
+    final skippedBeforeSave = skippedDuplicateCount + skippedCells;
     final eventDuplicateCount = selected
         .where((row) => row.existing != null && !row.coworkerOnly)
         .length;
@@ -4705,11 +4709,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               parserVersion: sourceType.parserVersion,
               proposedCount:
                   _rows.length +
+                  skippedCells +
                   _rosterLegendProposals.length +
                   _supervisorProposals.length +
                   _manualRosterSupervisorProfiles.length,
               rejectedCount: rejectedCount,
-              skippedCount: skippedDuplicateCount,
+              skippedCount: skippedBeforeSave,
               warningsCount: _notices.length,
               importedAt: DateTime.now().toUtc(),
             ),
@@ -4746,7 +4751,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     'Import saved. Enable notifications to receive shift reminders.',
                   )
                 : Text(
-                    'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped}.'
+                    'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped + skippedBeforeSave}.'
                     '${result.codeDefinitionsSaved == 0 ? '' : ' Saved ${result.codeDefinitionsSaved} shift ${result.codeDefinitionsSaved == 1 ? 'code' : 'codes'}.'}'
                     '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept newer times for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
                     '${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}'
@@ -4934,6 +4939,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             else
               GuideHighlight(
                 hint: 'Choose a roster or timetable to review',
+                inset: const EdgeInsets.all(5),
                 child: FilledButton.icon(
                   key: const ValueKey('smart-import-choose-file'),
                   onPressed: _loading || _saving
@@ -7877,7 +7883,7 @@ class _ProposalCard extends StatelessWidget {
               padding: const EdgeInsets.only(left: 44, bottom: 4),
               child: Text('$codeLabel: ${item.code}'),
             ),
-          if (item.codeMeaning != null)
+          if (!isWorkPlaceholder(item.codeMeaning ?? ''))
             Padding(
               padding: const EdgeInsets.only(left: 44, bottom: 4),
               child: Text('Code assignment: ${item.codeMeaning}'),

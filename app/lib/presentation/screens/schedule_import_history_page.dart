@@ -111,7 +111,10 @@ class _ImportHistoryCard extends StatelessWidget {
         key: PageStorageKey(entry.id),
         leading: Icon(Icons.file_present_outlined, color: colors.primary),
         title: Text(entry.sourceType.label),
-        subtitle: Text('$date · $time · ${entry.acceptedCount} accepted'),
+        subtitle: Text(
+          '$date · $time · ${entry.acceptedCount} accepted '
+          '${entry.acceptedCount == 1 ? 'change' : 'changes'}',
+        ),
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: [

@@ -306,7 +306,7 @@ END:VCALENDAR''';
       find.textContaining('file names, paths and contents'),
       findsOneWidget,
     );
-    expect(find.textContaining('4 accepted'), findsOneWidget);
+    expect(find.textContaining('4 accepted changes'), findsOneWidget);
     expect(find.text('Parser 3'), findsNothing);
     expect(find.textContaining('7 proposed'), findsNothing);
     await tester.tap(find.text('CSV'));
@@ -1064,6 +1064,13 @@ Synthetic Coworker,PL,PL,OFF
           find.byKey(const ValueKey('roster-cell-correction-code')),
         );
         expect(correctionField.initialValue, 'A1');
+        expect(
+          tester.widget<TextField>(find.descendant(
+            of: find.byKey(const ValueKey('roster-cell-correction-code')),
+            matching: find.byType(TextField),
+          )).autofocus,
+          isFalse,
+        );
         final input = find.byKey(const ValueKey('roster-cell-correction-code'));
         final submit = find.byKey(
           const ValueKey('confirm-roster-cell-correction'),
@@ -1112,6 +1119,15 @@ Synthetic Coworker,PL,PL,OFF
 
         final saved = await ScheduleRepository(database).getItems();
         expect(saved, hasLength(supplyTimes ? 3 : 2));
+        final history = (await ScheduleImportHistoryRepository(database)
+                .getEntries())
+            .single;
+        // Correcting A1 saves a shift and a reusable code. Skipping A1
+        // accounts for that cell once, even though no draft row remains.
+        expect(history.proposedCount, supplyTimes ? 4 : 3);
+        expect(history.acceptedCount, supplyTimes ? 4 : 2);
+        expect(history.skippedCount, supplyTimes ? 0 : 1);
+        expect(history.rejectedCount, 0);
         expect(saved.map((item) => item.code).toSet(), {
           'VA',
           'OFF',

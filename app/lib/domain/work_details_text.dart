@@ -156,7 +156,7 @@ final _timeRange = RegExp(
   r'(?:[01]\d|2[0-3])\s*:?\s*[0-5]\d$',
 );
 
-final _workPlaceholder = RegExp(r'^[\s\-\u2013\u2014:|\u00b7]*$');
+final _workPlaceholder = RegExp(r'^[\s\-\u2013\u2014=:|\u00b7]*$');
 
 bool isWorkPlaceholder(String value) => _workPlaceholder.hasMatch(value);
 

@@ -12,6 +12,7 @@ void main() {
 
     expect(display('DA - —'), 'DA');
     expect(display('Example DA - —', 'Example'), 'Example DA');
+    expect(display('DA - ='), 'DA');
     expect(display('DA - Gate 1–3'), 'DA - Gate 1–3');
   });
 
