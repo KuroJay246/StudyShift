@@ -466,10 +466,6 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         expect(installRequests, 0);
         final action = find.text(restored ? 'Install update' : 'Update');
-        expect(
-          find.textContaining('After installation, tap Open'),
-          findsOneWidget,
-        );
         await tester.ensureVisible(action);
         await tester.tap(action);
         if (mode == 'background') {
@@ -491,6 +487,10 @@ void main() {
           findsOneWidget,
         );
 
+        expect(
+          find.textContaining('After installation, tap Open'),
+          findsOneWidget,
+        );
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump();

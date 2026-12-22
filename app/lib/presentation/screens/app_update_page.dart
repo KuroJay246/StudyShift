@@ -546,14 +546,6 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
               onOpenReleaseNotes: _openReleaseNotes,
             ),
             const SizedBox(height: StudyShiftSpacing.x2),
-            if (!_installerOpened && _installerReturnMessage == null)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8),
-                child: Text(
-                  'After installation, tap Open in Android or open StudyShift '
-                  'from your home screen.',
-                ),
-              ),
             if (_downloading) ...[
               _DownloadProgress(
                 receivedBytes: _downloadedBytes,
@@ -627,7 +619,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                     leading: Icon(Icons.verified_user_outlined),
                     title: Text('Android is waiting for your confirmation'),
                     subtitle: Text(
-                      'Review the update and confirm it in Android. Your saved schedule remains on this device.',
+                      'After installation, tap Open or reopen StudyShift from your home screen.',
                     ),
                   ),
                 )
