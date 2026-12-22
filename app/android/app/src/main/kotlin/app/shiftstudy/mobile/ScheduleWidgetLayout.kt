@@ -546,6 +546,29 @@ internal fun scheduleWidgetTextScaleForType(
     }
 }
 
+// A single entry can use the full surface even when the host fits three rows.
+internal fun singleWidgetTextScale(
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float,
+    dayOff: Boolean,
+): ScheduleWidgetTextScale {
+    val scale = fontScale.coerceAtLeast(1f)
+    val width = widthDp / scale
+    val height = (heightDp - 24f) / scale
+    if (dayOff) {
+        val title = minOf(width / 6f, height / 3f).coerceIn(16f, 30f)
+        return ScheduleWidgetTextScale((title * .55f).coerceIn(12f, 16f), 12f, 10f, title, 12f,
+            if (height >= 100f) 2 else 1, 1)
+    }
+    return when {
+        height >= 200f && width >= 155f -> ScheduleWidgetTextScale(15f, 14f, 12f, 23f, 16f, 2, 2)
+        height >= 160f && width >= 145f -> ScheduleWidgetTextScale(14f, 13f, 11f, 20f, 15f, 2, 2)
+        height >= 126f -> ScheduleWidgetTextScale(12f, 11f, 10f, 17f, 13f, 2, 1)
+        else -> ScheduleWidgetTextScale.COMPACT
+    }
+}
+
 internal fun scheduleWidgetHeadingMaxLines(
     @Suppress("UNUSED_PARAMETER")
     widgetType: Int,

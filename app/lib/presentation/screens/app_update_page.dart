@@ -62,6 +62,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   // Deliberately route-local. A restored download never initiates an install.
   bool _resumeInstall = false;
   bool _installerOpened = false;
+  Timer? _installerRecheck;
   bool _refreshingInstallerResult = false;
   bool _installPermissionRequired = false;
   bool _skippedAnnouncement = false;
@@ -90,6 +91,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _installerRecheck?.cancel();
     if (_transfer == null) _cancellation?.cancel();
     super.dispose();
   }
@@ -104,7 +106,8 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     } else if ((_installerOpened || _installerReturnMessage != null) &&
         !_refreshingInstallerResult &&
         !_installing) {
-      _refreshAfterInstallerReturn();
+      _scheduleInstallerRecheck();
+      unawaited(_refreshAfterInstallerReturn());
     }
   }
 
@@ -147,6 +150,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   }
 
   Future<void> _checkForUpdate({required bool manual}) async {
+    _installerRecheck?.cancel();
     setState(() {
       _checking = true;
       _error = null;
@@ -352,6 +356,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     final release = _release;
     final file = _downloadedFile;
     if (release == null || file == null || _installing) return;
+    _installerRecheck?.cancel();
     setState(() {
       _resumeInstall = false;
       _installing = true;
@@ -384,6 +389,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       );
       if (!mounted) return;
       setState(() => _installerOpened = true);
+      _scheduleInstallerRecheck();
     } on Object catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
     } finally {
@@ -414,6 +420,20 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     }
   }
 
+  // Session commit does not guarantee Android presented confirmation. A
+  // rejected session can leave us in the foreground with no resume event.
+  // Recheck once, also covering a return just before package replacement.
+  // Never resubmit the downloaded package on a timer.
+  void _scheduleInstallerRecheck() {
+    _installerRecheck?.cancel();
+    _installerRecheck = Timer(const Duration(seconds: 12), () {
+      if (!_canPresentInstaller || _installing || _checking) return;
+      if (_installerOpened || _installerReturnMessage != null) {
+        unawaited(_refreshAfterInstallerReturn());
+      }
+    });
+  }
+
   Future<void> _refreshAfterInstallerReturn() async {
     final release = _release;
     if (release == null || _refreshingInstallerResult) return;
@@ -441,10 +461,11 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
           _installerReturnMessage =
               'Update not yet confirmed. If Android is still installing, '
               'wait for it to finish and reopen StudyShift. '
-              'If you cancelled, you can try again.';
+              'If no prompt appeared or you cancelled, try again.';
         }
       });
       if (installed) {
+        _installerRecheck?.cancel();
         await _pendingApkStore().clear();
       }
     } on Object catch (error) {

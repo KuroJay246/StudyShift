@@ -374,7 +374,7 @@ internal object ScheduleWidgetViews {
         val compact = layout == ScheduleWidgetLayout.COMPACT
         val shortWide = layout == ScheduleWidgetLayout.SHORT_WIDE
         val tallNarrow = layout == ScheduleWidgetLayout.TALL_NARROW
-        val textScale = scheduleWidgetTextScaleForType(widgetType, layout)
+        var textScale = scheduleWidgetTextScaleForType(widgetType, layout)
         val shortEmptyCopy = scheduleWidgetUsesCompactEmptyCopy(widthDp, layout)
         val paddingDp = if (scheduleWidgetShowsSecondTodayEvent(widgetType, layout)) 12 else when (layout) {
             ScheduleWidgetLayout.COMPACT, ScheduleWidgetLayout.SHORT_WIDE -> 10
@@ -623,6 +623,9 @@ internal object ScheduleWidgetViews {
                 View.VISIBLE
             },
         )
+        // Launcher hosts reapply RemoteViews in place after a day off or layout switch.
+        views.setViewVisibility(R.id.widget_heading, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_detail, View.VISIBLE)
         views.setViewVisibility(R.id.widget_today_count, View.GONE)
         views.setViewVisibility(R.id.widget_category, View.GONE)
         views.setViewVisibility(R.id.widget_second_category, View.GONE)
@@ -679,15 +682,7 @@ internal object ScheduleWidgetViews {
             }
             isTodayScheduleWidgetType(widgetType) && todayEvents.isNotEmpty() -> {
                 val agenda = todayWidgetAgenda(todayEvents, layout)
-                views.setTextViewText(
-                    R.id.widget_date,
-                    agenda.heading,
-                )
-                views.setTextViewTextSize(
-                    R.id.widget_date,
-                    android.util.TypedValue.COMPLEX_UNIT_SP,
-                    minOf(textScale.dateSp, 12f),
-                )
+                if (todayEvents.size > 1) views.setTextViewText(R.id.widget_date, agenda.heading)
                 agenda.rows.forEachIndexed { index, event ->
                     writeTodayEventLine(context, views, event, position = index, onLightSurface = onLightSurface, categoryOverrideColor = categoryOverrideColor)
                 }
@@ -825,6 +820,26 @@ internal object ScheduleWidgetViews {
                     "$formattedTime – ${endTime.format(dateFormatter)} ${endTime.format(timeFormatter(context))}"
                 }
                 views.setTextViewText(R.id.widget_detail, detail)
+            }
+        }
+
+        val singleToday = isTodayScheduleWidgetType(widgetType) && todayEvents.size == 1
+        val singleNext = widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT &&
+            (next != null || nextEventDayOffFallback(todayEvents) != null)
+        if (!unavailable && upcoming != null && !stale && (singleToday || singleNext)) {
+            val dayOff = (singleToday || next == null) && todayEvents.firstOrNull()?.let {
+                it.event.isDayOff && it.event.actualWork == null && it.startMillis == null
+            } == true
+            views.setInt(R.id.widget_card, "setGravity", Gravity.CENTER_VERTICAL)
+            if (dayOff || (!compact && !shortWide)) {
+                textScale = singleWidgetTextScale(
+                    widthDp, heightDp, context.resources.configuration.fontScale, dayOff,
+                )
+            }
+            if (dayOff) {
+                views.setViewVisibility(R.id.widget_date, View.VISIBLE)
+                views.setViewVisibility(R.id.widget_category, View.GONE)
+                views.setViewVisibility(R.id.widget_detail, View.GONE)
             }
         }
 

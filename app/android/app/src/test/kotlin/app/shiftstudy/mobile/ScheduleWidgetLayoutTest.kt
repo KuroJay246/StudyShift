@@ -9,6 +9,17 @@ import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
     @Test
+    fun singleEntryUsesAvailableHeightAndRespectsLargeFonts() {
+        val narrow = singleWidgetTextScale(172f, 224f, 1f, false)
+        val large = singleWidgetTextScale(172f, 224f, 1.5f, false)
+        assertTrue(narrow.headingSp > large.headingSp)
+        assertTrue(large.headingSp * 1.5f > narrow.headingSp)
+        assertEquals(2, narrow.detailMaxLines)
+        assertTrue(singleWidgetTextScale(172f, 224f, 1f, true).headingSp > narrow.headingSp)
+        assertEquals(1, singleWidgetTextScale(140f, 105f, 1.5f, true).headingMaxLines)
+    }
+
+    @Test
     fun nextEventUsesCalendarDatesAndAvoidsZeroMinuteCountdown() {
         val zone = java.time.ZoneId.of("America/Barbados")
         val now = LocalDate.of(2026, 12, 14).atTime(12, 15).atZone(zone)

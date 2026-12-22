@@ -383,10 +383,13 @@ void main() {
     expect(find.text('Update'), findsNothing);
   });
 
-  for (final mode in ['foreground', 'background', 'restored']) {
+  for (final mode in ['foreground', 'background', 'restored', 'silent', 'delayed']) {
     final restored = mode == 'restored';
+    final fallback = mode == 'silent' || mode == 'delayed';
     testWidgets(
-      '$mode update opens the installer only in foreground and supports retry',
+      fallback
+          ? '$mode installer reconciles without a second resume'
+          : '$mode update opens the installer only in foreground and supports retry',
       (tester) async {
         final bytes = utf8.encode('synthetic signed package bytes');
         final release = _testRelease(bytes);
@@ -491,8 +494,13 @@ void main() {
           find.textContaining('After installation, tap Open'),
           findsOneWidget,
         );
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        if (mode == 'silent') {
+          // No Android confirmation activity opened. Keep the APK for retry.
+          await tester.pump(const Duration(seconds: 13));
+        } else {
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -511,9 +519,9 @@ void main() {
           isNotNull,
         );
 
-        // Foreground: package replacement finishes after the first resume.
+        // Package replacement can finish after the first resume.
         // Other cases: the user cancelled and explicitly retries.
-        if (mode != 'foreground') {
+        if (mode != 'foreground' && !fallback) {
           await tester.ensureVisible(find.text('Install update'));
           await tester.tap(find.text('Install update'));
           await tester.pump();
@@ -523,8 +531,12 @@ void main() {
           await tester.pumpAndSettle();
         }
         installedVersion = release.versionCode;
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        if (mode == 'delayed') {
+          await tester.pump(const Duration(seconds: 13));
+        } else {
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -532,7 +544,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text(release.version), findsOneWidget);
-        expect(installRequests, mode == 'foreground' ? 1 : 2);
+        expect(installRequests, mode == 'foreground' || fallback ? 1 : 2);
         expect(find.textContaining('Update not yet confirmed'), findsNothing);
         expect(
           find.text('You have the latest accepted version.'),
