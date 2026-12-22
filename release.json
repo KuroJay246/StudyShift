@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "releaseDate": "2026-12-21",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62232,
+  "versionCode": 62235,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1kQHizzS5oL1V4sj4POducHd3cY6c5Cym&export=download&confirm=t",
-  "apkSha256": "3C34FEE0420CE0D135EBFB18647BDE4878B3087345E557ABFE05E56AA21ECF5A",
-  "apkSizeBytes": 57633504,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1S3MvOgYZupRPRfJGKvUMcfPO4qgdhy1e&export=download&confirm=t",
+  "apkSha256": "01260E454D1A7B396C73261D7DFCFA147BEB197D30392AC61D30B49D51A46954",
+  "apkSizeBytes": 57634724,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Smart Import keeps the date you are correcting in view when you add a shift code.",
-    "The Work summary includes completed standalone overtime. Shift details keep rostered time separate from tracked hours.",
-    "Today widgets count remaining events and refresh for the next day. Completed shifts no longer schedule new reminders.",
-    "Reopen the quick guide from More. Planner setup keeps the last typed course and suggests your workplace for new shift codes.",
-    "Background downloads report interruptions and keep the previous verified file until its replacement is ready."
+    "Today switches to the new day at midnight and keeps a date you selected.",
+    "Smart Import avoids linking coworkers to the wrong employer when shift codes overlap.",
+    "Widget previews scale more accurately to match your home screen.",
+    "Try highlighted actions in the Quick Guide without changing your schedule.",
+    "StudyShift checks again when Android takes longer to confirm an update."
   ]
 }
