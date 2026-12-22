@@ -140,6 +140,10 @@ Future<void> openImportSection(WidgetTester tester, String key) async {
         .descendant(of: list, matching: find.byType(Scrollable))
         .first;
     final scrollable = tester.state<ScrollableState>(scrollableFinder);
+    // The review group may now be above the currently visible list items.
+    if (section.evaluate().isEmpty && scrollable.position.pixels > 0) {
+      await jumpToSmartImportListStart(tester);
+    }
     for (
       var attempt = 0;
       attempt < 24 && section.evaluate().isEmpty;
@@ -790,7 +794,7 @@ END:VCALENDAR''';
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
-  testWidgets('Review shortcut reaches six offscreen roster decisions', (
+  testWidgets('Review shortcut opens six roster decisions above optional sections', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -833,10 +837,9 @@ END:VCALENDAR''';
     await selectRosterStaffRow(tester, 'Synthetic Owner');
     await showBuildRosterReview(tester);
     expect(find.textContaining('6 shifts need review'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('smart-import-group-issues')),
-      findsNothing,
-    );
+    expect(find.text('Check shift codes'), findsOneWidget);
+    expect(find.text('Nothing is ready to save'), findsNothing);
+    expect(find.byKey(const ValueKey('correct-roster-cell-0')), findsNothing);
 
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
@@ -850,6 +853,10 @@ END:VCALENDAR''';
     final screenHeight =
         tester.view.physicalSize.height / tester.view.devicePixelRatio;
     expect(top, lessThan(screenHeight));
+    expect(
+      find.byKey(const ValueKey('correct-roster-cell-0')).hitTestable(),
+      findsOneWidget,
+    );
     expect(await ScheduleRepository(database).getItems(), isEmpty);
 
     for (var index = 0; index < 6; index++) {
@@ -4697,7 +4704,7 @@ Taylor Reed
       await tester.pumpAndSettle();
       expect(find.text('Synthetic Coworker'), findsOneWidget);
       await openImportSection(tester, 'smart-import-group-issues');
-      expect(find.textContaining('Items that need attention'), findsOneWidget);
+      expect(find.text('Check shift codes'), findsOneWidget);
       expect(find.textContaining('UNMAPPED'), findsOneWidget);
       final saved = await ScheduleRepository(database).getItems();
       expect(saved, hasLength(1));
@@ -4878,7 +4885,7 @@ Taylor Reed
       await openImportSection(tester, 'smart-import-group-coworkers');
       expect(find.text('1 coworker to add'), findsNWidgets(2));
       await openImportSection(tester, 'smart-import-group-issues');
-      expect(find.textContaining('Items that need attention'), findsWidgets);
+      expect(find.text('Check shift codes'), findsWidgets);
       expect(await repository.getItems(), hasLength(2));
       await excludeAllUnresolvedRosterCells(tester);
 

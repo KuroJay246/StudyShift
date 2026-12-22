@@ -469,6 +469,7 @@ void main() {
         var installedVersion = 62003;
         var installRequests = 0;
         var pendingSession = mode == 'pending';
+        var failStatusCheck = false;
         if (restored) {
           final pendingApk = File(
             '${updates.path}/studyshift-update-${release.versionCode}.apk',
@@ -487,6 +488,9 @@ void main() {
             .setMockMethodCallHandler(channel, (call) async {
               switch (call.method) {
                 case 'deviceProfile':
+                  if (failStatusCheck) {
+                    throw PlatformException(code: 'unavailable');
+                  }
                   return {
                     'packageName': 'app.shiftstudy.mobile',
                     'versionName': installedVersion >= release.versionCode
@@ -566,7 +570,7 @@ void main() {
         );
 
         expect(
-          find.textContaining('If StudyShift closes, tap the update notification'),
+          find.textContaining('tap the StudyShift icon to open the app'),
           findsOneWidget,
         );
         if (mode == 'silent') {
@@ -591,9 +595,19 @@ void main() {
           expect(find.text('Install update'), findsNothing);
           expect(find.text('Update'), findsNothing);
           expect(find.textContaining('try again'), findsNothing);
+          failStatusCheck = true;
           await tester.ensureVisible(find.text('Check installation status'));
           await tester.tap(find.text('Check installation status'));
           await tester.pumpAndSettle();
+          final unavailable = find.textContaining('Could not check installation status');
+          expect(unavailable, findsOneWidget);
+          expect(find.text('Install update'), findsNothing);
+          failStatusCheck = false;
+          await tester.ensureVisible(find.text('Check installation status'));
+          await tester.tap(find.text('Check installation status'));
+          await tester.pumpAndSettle();
+          expect(unavailable, findsNothing);
+          expect(find.textContaining('tap the StudyShift icon'), findsOneWidget);
           expect(installRequests, 1);
           expect(find.text('Install update'), findsNothing);
           // Android removed the cancelled session. Retry the saved APK once.

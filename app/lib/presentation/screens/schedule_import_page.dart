@@ -32,6 +32,7 @@ import '../../platform/schedule_import_file_bridge.dart';
 import '../../platform/local_pdf_text_extractor.dart';
 import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
+import '../widgets/import_code_row.dart';
 import 'schedule_import_history_page.dart';
 import 'work_code_legend_page.dart';
 
@@ -1943,6 +1944,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final newLabel = newSelections == 1
         ? 'new supervisor selected'
         : 'new supervisors selected';
+    if (savedMatches == 0 && newSelections == 0) {
+      return 'Select supervisors if needed';
+    }
     if (savedMatches == 0) return '$newSelections $newLabel';
     if (newSelections == 0) return '$savedMatches $savedLabel';
     return '$savedMatches $savedLabel · $newSelections $newLabel';
@@ -6024,22 +6028,68 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   dense: true,
                 ),
               ),
-            if (pendingRosterReviewCount > 0) ...[
-              const SizedBox(height: 8),
-              Card(
-                key: const ValueKey('smart-import-review-attention-summary'),
-                child: ListTile(
-                  leading: const Icon(Icons.warning_amber_rounded),
-                  title: Text(
-                    '$pendingRosterReviewCount '
-                    '${pendingRosterReviewCount == 1 ? 'shift needs' : 'shifts need'} review',
-                  ),
-                  subtitle: const Text(
-                    'Check the shift codes or skip those dates.',
-                  ),
-                ),
+            if (_unresolvedRosterCells.isNotEmpty ||
+                _notices.isNotEmpty ||
+                _rosterLegendConflicts.isNotEmpty ||
+                _rows.any((row) => row.ambiguousMatch) ||
+                hasAmbiguousOcrTime)
+              _reviewGroup(
+                key: const ValueKey('smart-import-group-issues'),
+                anchorKey: _unresolvedReviewKey,
+                controller: _issuesReviewController,
+                icon: Icons.warning_amber_rounded,
+                title: pendingRosterReviewCount > 0
+                    ? 'Check shift codes'
+                    : 'Items that need attention',
+                summary: issueSummary,
+                initiallyExpanded:
+                    pendingRosterReviewCount <= 2 && _notices.length <= 2,
+                children: [
+                  if (_rows.any((row) => row.ambiguousMatch))
+                    const ListTile(
+                      leading: Icon(Icons.error_outline_rounded),
+                      title: Text('Ambiguous saved matches need a decision.'),
+                    ),
+                  if (_unresolvedRosterCells.isNotEmpty) ...[
+                    if (pendingRosterReviewCount > 0)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: Text('Correct each code or exclude the date to leave it out.'),
+                      ),
+                    for (
+                      var index = 0;
+                      index < _unresolvedRosterCells.length;
+                      index++
+                    )
+                      _rosterCellReviewTile(index),
+                  ],
+                  if (_rosterLegendConflicts.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: Text(
+                        'This roster contains conflicting times for the same code. Review the affected dates; unclear patterns stay out of the import.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    for (final conflict in _rosterLegendConflicts)
+                      _rosterLegendConflictTile(conflict),
+                  ],
+                  if (hasAmbiguousOcrTime)
+                    const ListTile(
+                      leading: Icon(Icons.schedule_outlined),
+                      title: Text('Some scanned code times need verification.'),
+                    ),
+                  for (final notice in _notices)
+                    ListTile(
+                      leading: const Icon(Icons.info_outline_rounded),
+                      title: Text(
+                        notice.uid == null
+                            ? notice.message
+                            : '${notice.uid}: ${notice.message}',
+                      ),
+                    ),
+                ],
               ),
-            ],
             if (_unresolvedRosterCells.isEmpty) ...[
               const SizedBox(height: 16),
               Text(
@@ -6070,7 +6120,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 label: const Text('Add another file'),
               ),
             ],
-            if (!hasChanges && _error == null)
+            if (!hasChanges && pendingRosterReviewCount == 0 && _error == null)
               Card(
                 key: const ValueKey('smart-import-empty-review'),
                 child: ListTile(
@@ -6149,9 +6199,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       ),
                     ),
                   for (final definition in _rosterLegendProposals)
-                    CheckboxListTile(
+                    ImportCodeRow(
                       key: ValueKey('roster-legend-${definition.id}'),
-                      contentPadding: EdgeInsets.zero,
                       value: _selectedRosterLegendIds.contains(definition.id),
                       onChanged: _saving || _loading
                           ? null
@@ -6164,31 +6213,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                               }
                               _selectedRosterLegendIds = ids;
                             }),
-                      title: Text(
-                        definition.timeWindows.isEmpty
-                            ? definition.code
-                            : '${definition.code} · ${definition.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
-                      ),
-                      subtitle: Text(
-                        [
-                          ..._legendProvenanceDetails(definition),
-                          if (definition.assignmentDetails.isNotEmpty)
-                            generalizeWorkDetails(definition.assignmentDetails),
-                          if (definition.flightIds.isNotEmpty)
-                            'Work references: ${definition.flightIds.join(', ')}',
-                          if (!_rosterLegendParser.isSafeToPreselect(
-                            definition,
-                          ))
-                            'Needs review before adding this code.',
-                        ].join('\n'),
-                      ),
-                      secondary: IconButton(
-                        tooltip: 'Review or correct ${definition.code}',
-                        onPressed: _saving || _loading
-                            ? null
-                            : () => _reviewRosterLegend(definition),
-                        icon: const Icon(Icons.edit_outlined),
-                      ),
+                      code: definition.code,
+                      windows: [
+                        for (final window in definition.timeWindows)
+                          _formatLegendWindow(context, window),
+                      ],
+                      details: [
+                        ..._legendProvenanceDetails(definition),
+                        if (definition.assignmentDetails.isNotEmpty)
+                          generalizeWorkDetails(definition.assignmentDetails),
+                        if (definition.flightIds.isNotEmpty)
+                          'Work references: ${definition.flightIds.join(', ')}',
+                        if (!_rosterLegendParser.isSafeToPreselect(
+                          definition,
+                        ))
+                          'Needs review before adding this code.',
+                      ],
+                      onEdit: _saving || _loading
+                          ? null
+                          : () => _reviewRosterLegend(definition),
                     ),
                   if (_rosterLegendConflicts.isNotEmpty)
                     Padding(
@@ -6209,6 +6252,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 title: 'Supervisors',
                 summary: _supervisorReviewSummary(),
                 initiallyExpanded:
+                    pendingRosterReviewCount == 0 &&
                     _supervisorProposals.length <= 4 &&
                     manualSupervisorProfiles.length <= 4 &&
                     availableRosterSupervisorCandidates.length <= 4,
@@ -6326,66 +6370,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
-            if (_unresolvedRosterCells.isNotEmpty ||
-                _notices.isNotEmpty ||
-                _rosterLegendConflicts.isNotEmpty ||
-                _rows.any((row) => row.ambiguousMatch) ||
-                hasAmbiguousOcrTime)
-              _reviewGroup(
-                key: const ValueKey('smart-import-group-issues'),
-                anchorKey: _unresolvedReviewKey,
-                controller: _issuesReviewController,
-                icon: Icons.warning_amber_rounded,
-                title: 'Items that need attention',
-                summary: issueSummary,
-                initiallyExpanded:
-                    pendingRosterReviewCount <= 2 && _notices.length <= 2,
-                children: [
-                  if (_rows.any((row) => row.ambiguousMatch))
-                    const ListTile(
-                      leading: Icon(Icons.error_outline_rounded),
-                      title: Text('Ambiguous saved matches need a decision.'),
-                    ),
-                  if (_unresolvedRosterCells.isNotEmpty) ...[
-                    if (pendingRosterReviewCount > 0)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 8),
-                        child: Text('Correct each code or exclude the date to leave it out.'),
-                      ),
-                    for (
-                      var index = 0;
-                      index < _unresolvedRosterCells.length;
-                      index++
-                    )
-                      _rosterCellReviewTile(index),
-                  ],
-                  if (_rosterLegendConflicts.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                      child: Text(
-                        'This roster contains conflicting times for the same code. Review the affected dates; unclear patterns stay out of the import.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                    for (final conflict in _rosterLegendConflicts)
-                      _rosterLegendConflictTile(conflict),
-                  ],
-                  if (hasAmbiguousOcrTime)
-                    const ListTile(
-                      leading: Icon(Icons.schedule_outlined),
-                      title: Text('Some scanned code times need verification.'),
-                    ),
-                  for (final notice in _notices)
-                    ListTile(
-                      leading: const Icon(Icons.info_outline_rounded),
-                      title: Text(
-                        notice.uid == null
-                            ? notice.message
-                            : '${notice.uid}: ${notice.message}',
-                      ),
-                    ),
-                ],
-              ),
             if (_error != null) ...[
               const SizedBox(height: 12),
               _NoticeCard(error: true, message: _error!),
@@ -6478,10 +6462,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         : 'Scanned code: ${review.rawCode}';
     final stateLabel = review.excluded
         ? 'Excluded by you'
-        : review.visualReviewRequired && !review.visualReviewConfirmed
-        ? review.correctedCode == null
-              ? 'Colour meaning needs your decision'
-              : 'Code corrected; colour still needs your decision'
         : review.correctedCode != null
         ? 'Corrected to ${review.correctedCode}'
         : null;
@@ -6514,9 +6494,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(rawLabel),
-                    if (review.visualReviewRequired)
+                    if (review.visualReviewRequired &&
+                        !review.visualReviewConfirmed &&
+                        !review.excluded)
                       const Text(
-                        'The code is recognized, but this colour has no confirmed meaning. If you cannot confirm it from the roster legend, exclude this cell.',
+                        'Check the colour against your roster. Keep the code only if it matches.',
                       ),
                     if (stateLabel != null) Text(stateLabel),
                   ],

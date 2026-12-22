@@ -152,6 +152,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     _CodeCardData data,
     String summary,
     List<String> flights,
+    bool use24Hour,
   ) async {
     Navigator.pop(sheetContext);
     await Future<void>.delayed(Duration.zero);
@@ -193,7 +194,11 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         [
                           definition.timeWindows
                               .map(
-                                (window) => _formatWorkWindow(context, window),
+                                (window) => _formatWorkWindow(
+                                  context,
+                                  window,
+                                  use24Hour,
+                                ),
                               )
                               .join(' / '),
                         ].where((value) => value.isNotEmpty).join('\n'),
@@ -410,6 +415,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                               assignments,
                               query,
                               supervisors.asData?.value ?? const [],
+                              use24Hour,
                             ),
                           ),
                     ),
@@ -451,6 +457,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         borderRadius: BorderRadius.circular(12),
                         onTap: () => setState(() {
                           _section = section;
+                          _codeSearchScope = _CodeSearchScope.code;
                           _search.clear();
                         }),
                         child: Padding(
@@ -488,6 +495,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     List<WorkOccurrenceCoworkers> occurrenceAssignments,
     String query,
     List<SupervisorProfile> supervisorProfiles,
+    bool use24Hour,
   ) {
     SupervisorProfile? matchedSupervisorFor(
       String coworker,
@@ -674,7 +682,11 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           ),
                         );
                     final time = shift.intervals
-                        .map((interval) => _formatInterval(context, interval))
+                        .map((interval) => _formatInterval(
+                              context,
+                              interval,
+                              use24Hour: use24Hour,
+                            ))
                         .join(' · ');
                     final code = shift.code?.trim() ?? '';
                     final coworkerCounts = <String, int>{};
@@ -974,14 +986,10 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     ),
   );
 
-  static String _formatMinute(BuildContext context, int minute) =>
-      MaterialLocalizations.of(context)
-          .formatTimeOfDay(TimeOfDay(hour: minute ~/ 60, minute: minute % 60));
-
   static String _formatInterval(
     BuildContext context,
     EventInterval interval, {
-    bool use24Hour = false,
+    required bool use24Hour,
   }) {
     final start = _formatPatternOffset(context, interval.startMinute, use24Hour: use24Hour);
     final end = _formatPatternOffset(context, interval.endMinute, use24Hour: use24Hour);
@@ -994,11 +1002,12 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
   static String _formatWorkWindow(
     BuildContext context,
     WorkCodeTimeWindow window,
-  ) {
-    final start = _formatMinute(context, window.startMinute);
-    final end = _formatMinute(context, window.endMinute);
-    return '$start – $end${window.endDayOffset > 0 ? ' (+${window.endDayOffset} day)' : ''}';
-  }
+    bool use24Hour,
+  ) => _formatPatternInterval(
+    context,
+    (window.startMinute, window.endMinute, window.endDayOffset),
+    use24Hour: use24Hour,
+  );
 
   Widget _buildLegendContent(
     BuildContext context,
@@ -1037,9 +1046,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             .where((id) => id.isNotEmpty),
       );
       for (final window in definition.timeWindows) {
-        final overnight = window.endDayOffset > 0;
-        final label =
-            '${_formatMinute(context, window.startMinute)} – ${_formatMinute(context, window.endMinute)}${overnight ? ' (+${window.endDayOffset} day)' : ''}';
+        final label = _formatWorkWindow(context, window, use24Hour);
         data.addWindow(
           label,
           window.startMinute,
@@ -1049,7 +1056,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     }
     for (final reference in observed) {
       final data = dataFor(reference.code, reference.employerName);
-      data.hasRosterObservation = true;
       final hasSavedMeaning = data.definitions.any(
         (entry) =>
             entry.employer.trim().toLowerCase() ==
@@ -1085,7 +1091,11 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           employer: reference.employerName ?? '',
         );
         final window = pattern.intervals
-            .map((interval) => _formatInterval(context, interval))
+            .map((interval) => _formatInterval(
+                  context,
+                  interval,
+                  use24Hour: use24Hour,
+                ))
             .join(' / ');
         if (window.isNotEmpty) {
           data.addWindow(
@@ -1116,12 +1126,11 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         ...data.employerNames,
         ...data.details,
         ...data.sortedWindows.map((window) => window.label),
-        ...data.unclassifiedWindows.map(
-          (window) => [
-            window.employerName,
+        // Times hidden under roster history are not current shift times.
+        // Keep searching visible windows for codes without a definition.
+        if (data.definitions.isEmpty)
+          for (final window in data.unclassifiedWindows)
             _formatInterval(context, window.interval, use24Hour: use24Hour),
-          ].whereType<String>().join(' '),
-        ),
         ...data.flightIds,
       ].join(' ').toLowerCase();
       final codeMatches = data.code.trim().toLowerCase().startsWith(query);
@@ -1201,9 +1210,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
               if (cards.isNotEmpty) ...[
                 if (query.isNotEmpty) const SizedBox(height: 12),
                 Text(
-                  cards.any((card) => card.hasRosterObservation)
-                      ? 'From your work roster'
-                      : 'Saved shift codes',
+                  'Shift codes',
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
@@ -1456,13 +1463,13 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                 ],
                 const SizedBox(height: 16),
                 if (data.definitions.isNotEmpty) ...[
-                  Text(
-                    data.definitions.length > 1
-                        ? 'Saved definitions'
-                        : 'Saved definition',
-                    style: Theme.of(sheetContext).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
+                  if (data.definitions.length > 1) ...[
+                    Text(
+                      'Saved definitions',
+                      style: Theme.of(sheetContext).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   for (
                     var index = 0;
                     index < data.sortedDefinitions.length;
@@ -1525,6 +1532,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           data,
                           _groupSummary(details),
                           references,
+                          use24Hour,
                         ),
                         icon: Icon(
                           data.definitions.isEmpty
@@ -1734,18 +1742,20 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             Text(
               windows.length > 1
                   ? 'Split schedule · ${windows.length} time blocks'
-                  : 'Typical time',
+                  : 'Shift time',
               style: Theme.of(context).textTheme.labelLarge,
             ),
             const SizedBox(height: 4),
             for (var index = 0; index < windows.length; index++)
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    SizedBox(
-                      width: 116,
-                      child: Text(
+                    if (windows.length > 1)
+                      Text(
                         _timeBlockLabel(windows[index].startMinute, index, [
                           for (final window in windows) window.startMinute,
                         ]),
@@ -1753,20 +1763,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        _formatPatternInterval(
-                          context,
-                          (
-                            windows[index].startMinute,
-                            windows[index].endMinute,
-                            windows[index].endDayOffset,
-                          ),
-                          use24Hour: use24Hour,
-                        ),
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
+                    Text(
+                      _formatWorkWindow(context, windows[index], use24Hour),
+                      style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ],
                 ),
@@ -2075,7 +2074,6 @@ class _CodeCardData {
   final patternEmployers = <String, Set<String>>{};
   final windows = <(String, String), int>{};
   final flightIds = <String>{};
-  bool hasRosterObservation = false;
   bool requiresPatternReview = false;
 
   String? get employerName =>

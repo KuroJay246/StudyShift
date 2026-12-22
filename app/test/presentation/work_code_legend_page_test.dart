@@ -89,6 +89,7 @@ void main() {
       }),
     ]);
     addTearDown(container.dispose);
+    await container.read(preferencesRepositoryProvider).set24HourTime(true);
     await container.read(workCodeLegendRepositoryProvider).save(
       const WorkCodeLegend(
         id: 'legacy-split',
@@ -115,6 +116,12 @@ void main() {
       container: container,
       child: const MaterialApp(home: WorkCodeLegendPage()),
     ));
+    await tester.pumpAndSettle();
+    await _selectCodeSearchScope(tester, 'Details');
+    await tester.enterText(find.byType(TextField).first, '16:00');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching codes. Try another search.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear search'));
     await tester.pumpAndSettle();
     expect(find.text('Split shift'), findsOneWidget);
     expect(find.text('Previous assignment'), findsNothing);
@@ -597,6 +604,56 @@ void main() {
       findsOneWidget,
       reason: 'Clearing restores unfiltered code results in place.',
     );
+  });
+
+  testWidgets('directory searches displayed 24-hour times and resets scope', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(preferencesRepositoryProvider).set24HourTime(true);
+    await container.read(workCodeLegendRepositoryProvider).save(
+      const WorkCodeLegend(
+        id: 'afternoon-24h',
+        code: 'PM',
+        assignmentDetails: 'Afternoon',
+        startMinute: 870,
+        endMinute: 1110,
+      ),
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WorkCodeLegendPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('14:30'), findsOneWidget);
+    await _selectCodeSearchScope(tester, 'Details');
+    await tester.enterText(find.byType(TextField).first, '14:30');
+    await tester.pumpAndSettle();
+    expect(find.text('PM'), findsOneWidget);
+    await tester.tap(find.text('PM'));
+    await tester.pumpAndSettle();
+    expect(find.text('Shift time'), findsOneWidget);
+    expect(find.text('Afternoon block'), findsNothing);
+    expect(find.text('Saved definition'), findsNothing);
+    Navigator.pop(tester.element(find.byType(BottomSheet)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Coworkers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Codes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Search by code prefix'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('switching directory sections clears the previous search', (
@@ -1820,7 +1877,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Split shift'), findsOneWidget);
-    expect(find.text('From your work roster'), findsOneWidget);
+    expect(find.text('Shift codes'), findsOneWidget);
     expect(find.text('3 related references'), findsNothing);
     expect(find.text('2 observed shift patterns'), findsNothing);
     final morningRange = _localizedTimeRange(tester, 360, 540);
@@ -1855,7 +1912,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'ZZSAVED');
     await tester.pumpAndSettle();
-    expect(find.text('Saved shift codes'), findsOneWidget);
+    expect(find.text('Shift codes'), findsOneWidget);
     expect(find.text('From your work roster'), findsNothing);
   });
 

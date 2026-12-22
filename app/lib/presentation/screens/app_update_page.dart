@@ -468,12 +468,12 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         _device = device;
         _installerOpened = !installed && device.installPending;
         _refreshingInstallerResult = false;
+        _error = null;
         if (installed) {
           _release = null;
           _downloadedFile = null;
           _downloadedBytes = 0;
           _downloadTotal = null;
-          _error = null;
           _installerReturnMessage = null;
           _result = const AndroidUpdateCheckResult(
             AndroidUpdateStatus.upToDate,
@@ -484,9 +484,8 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         } else {
           // Android can resume the old process before package replacement.
           _installerReturnMessage =
-              'Update not yet confirmed. If Android is still installing, '
-              'wait for it to finish and reopen StudyShift. '
-              'If no prompt appeared or you cancelled, try again.';
+              'Update not yet confirmed. Wait for Android to finish. '
+              'If you cancelled, tap Install update to use the saved download.';
         }
       });
       if (installed) {
@@ -496,8 +495,11 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     } on Object catch (error) {
       if (mounted) {
         setState(() {
+          final checkingStatus = _refreshingInstallerResult;
           _refreshingInstallerResult = false;
-          _error = _friendlyError(error);
+          _error = checkingStatus
+              ? 'Could not check installation status. Android may still be installing the update.'
+              : _friendlyError(error);
           if (_installerOpened) _scheduleInstallerRecheck();
         });
       }
@@ -613,16 +615,24 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                 ),
               ),
               const SizedBox(height: StudyShiftSpacing.x2),
-              const Text(
-                'Confirm the update if Android asks. '
-                'If StudyShift closes, tap the update notification or the app icon.',
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _error ??
+                      'Confirm the update if Android asks. If you return to '
+                      'the home screen, tap the StudyShift icon to open the app.',
+                ),
               ),
               TextButton.icon(
                 onPressed: _refreshingInstallerResult
                     ? null
                     : _refreshAfterInstallerReturn,
                 icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Check installation status'),
+                label: Text(
+                  _refreshingInstallerResult
+                      ? 'Checking installation…'
+                      : 'Check installation status',
+                ),
               ),
             ] else if (_installing || _refreshingInstallerResult) ...[
               Semantics(
