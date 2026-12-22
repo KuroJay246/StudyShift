@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/schedule_backup.dart';
@@ -820,6 +822,96 @@ void main() {
       expect(restoredCoworkers.single.coworkers, ['Synthetic coworker']);
     },
   );
+
+  test('encrypted Merge rolls back a late write and retries after reopen',
+      () async {
+    final directory = await Directory.systemTemp.createTemp('merge-reopen-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/synthetic.sqlite');
+    ScheduleDatabase open() => ScheduleDatabase.forTesting(NativeDatabase(file));
+    ScheduleItem shift(String id, int day) => ScheduleItem(
+          id: id,
+          kind: ScheduleKind.work,
+          workCategory: WorkCategory.shift,
+          title: 'Synthetic shift $day',
+          startDate: CivilDate(2026, 11, day),
+          intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 960)],
+          employerName: 'Synthetic employer',
+          code: 'AM',
+        );
+    final original = shift('existing', 1);
+    final incoming = shift('incoming', 2);
+    const codec = ScheduleBackupCodec();
+    const passphrase = 'synthetic-merge-reopen';
+    final encrypted = await codec.encode(
+      [incoming],
+      passphrase: passphrase,
+      overtimeAdjustments: [
+        WorkOvertimeAdjustment(
+          shiftItemId: incoming.id,
+          occurrenceDate: incoming.startDate,
+          minutes: 25,
+        ),
+      ],
+      occurrenceCoworkers: [
+        WorkOccurrenceCoworkers(
+          shiftItemId: incoming.id,
+          occurrenceDate: incoming.startDate,
+          rosterCode: 'AM',
+          employerName: incoming.employerName,
+          coworkers: const ['Synthetic coworker'],
+        ),
+      ],
+    );
+    Future<void> merge(ScheduleDatabase db) async {
+      final backup = await codec.decode(encrypted, passphrase: passphrase);
+      await const ScheduleBackupRestoreService().restore(
+        db,
+        backup,
+        replaceExisting: false,
+      );
+    }
+
+    final first = open();
+    try {
+      await ScheduleRepository(first).save(original);
+      // TEMP confines the injected interruption to the first connection.
+      await first.customStatement('''
+        CREATE TEMP TRIGGER interrupt_merge
+        BEFORE INSERT ON work_occurrence_coworker_rows
+        BEGIN SELECT RAISE(ABORT, 'synthetic merge interruption'); END
+      ''');
+      await expectLater(
+        merge(first),
+        throwsA(predicate<Object>(
+          (error) => error.toString().contains('synthetic merge interruption'),
+        )),
+      );
+    } finally {
+      await first.close();
+    }
+
+    final reopened = open();
+    addTearDown(reopened.close);
+    final schedules = ScheduleRepository(reopened);
+    final overtime = WorkOvertimeRepository(reopened);
+    final links = WorkOccurrenceCoworkerRepository(reopened);
+    expect((await schedules.getItems()).single.id, original.id);
+    expect(await overtime.getAll(), isEmpty);
+    expect(await links.getAll(), isEmpty);
+
+    await merge(reopened);
+    expect(
+      (await schedules.getItems()).map((item) => item.id),
+      unorderedEquals([original.id, incoming.id]),
+    );
+    final adjustment = (await overtime.getAll()).single;
+    expect(adjustment.shiftItemId, incoming.id);
+    expect(adjustment.minutes, 25);
+    final link = (await links.getAll()).single;
+    expect(link.shiftItemId, incoming.id);
+    expect(link.coworkers, ['Synthetic coworker']);
+  });
 
   test('replace restore rolls back schedules and linked records after a late failure', () async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
