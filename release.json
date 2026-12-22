@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "releaseDate": "2026-12-22",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62241,
+  "versionCode": 62242,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,13 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1Id1jNwVgL8AnxR9xbOeJCiaMb06Tq1mz&export=download&confirm=t",
-  "apkSha256": "216F07EE744FFD0A0F6F0F5020C0563F52523884458770C886C256979AB9286A",
-  "apkSizeBytes": 57657708,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1BledfZwJxbQ_w2t5ze2z4O6-nZLqVJjV&export=download&confirm=t",
+  "apkSha256": "6c63cd31cfa91d8c28f91a1c6ed21221157031e88fe31088c2b8c93528854a5c",
+  "apkSizeBytes": 57659272,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Future updates show download progress more frequently, including when a fast download finishes between checks.",
-    "StudyShift checks again for an open app window as Android closes the installation prompt.",
-    "If Android returns you to the home screen, tap the StudyShift icon or the Open StudyShift notification."
+    "Smart Import recognizes shift legends split across PDF text and separates reviewed dates from unresolved choices.",
+    "Work Directory finds displayed shift times and hides stray scan marks.",
+    "Work shows tracked hours separately when only part of a day has clock records.",
+    "Schedule screens refresh when you return to the app. Update status messages explain how to reopen StudyShift if Android closes it."
   ]
 }
