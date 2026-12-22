@@ -60,6 +60,19 @@ void main() {
           await tester.tap(target);
           await tester.pumpAndSettle();
           expect(target, findsNothing);
+          if (heading == 'Track your shifts') {
+            for (final (label, state) in [
+              ('Pause shift', 'Paused'),
+              ('Resume shift', 'Working'),
+              ('Finish shift', 'Shift finished'),
+              ('Try again', 'Start shift'),
+            ]) {
+              await tester.ensureVisible(find.text(label));
+              await tester.pumpAndSettle();
+              await advance(label);
+              expect(find.text(state), findsOneWidget);
+            }
+          }
           expect(closed, 0);
         }
         await advance('Get started');

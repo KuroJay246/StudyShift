@@ -13,13 +13,17 @@ class QuickGuide extends StatefulWidget {
   State<QuickGuide> createState() => _QuickGuideState();
 }
 
+enum _PracticeShift { working, paused, finished }
+
 class _QuickGuideState extends State<QuickGuide> {
   int _index = 0;
 
   bool _tried = false;
+  _PracticeShift _shift = _PracticeShift.working;
 
   void _move(int delta) => setState(() {
     _tried = false;
+    _shift = _PracticeShift.working;
     _index += delta;
   });
 
@@ -57,7 +61,7 @@ class _QuickGuideState extends State<QuickGuide> {
           Icons.work_outline,
           'Work   /   09:00 - 17:00',
           'Start shift',
-          'Working   /   Pause or finish your shift.',
+          'Working',
           'Track your shifts',
           'Open Work to see your roster. Start a shift when you begin and finish it when you leave. Your scheduled times stay separate.',
         ),
@@ -194,12 +198,54 @@ class _QuickGuideState extends State<QuickGuide> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
-                                result,
+                                icon == Icons.work_outline
+                                    ? switch (_shift) {
+                                        _PracticeShift.working => result,
+                                        _PracticeShift.paused => 'Paused',
+                                        _PracticeShift.finished =>
+                                          'Shift finished',
+                                      }
+                                    : result,
                                 style: theme.textTheme.titleMedium,
                               ),
                             ),
                           ],
                         ),
+                      ),
+                    if (_tried && icon == Icons.work_outline)
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          if (_shift == _PracticeShift.finished)
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _tried = false;
+                                _shift = _PracticeShift.working;
+                              }),
+                              child: const Text('Try again'),
+                            )
+                          else ...[
+                            FilledButton.tonal(
+                              onPressed: () => setState(() {
+                                _shift = _shift == _PracticeShift.working
+                                    ? _PracticeShift.paused
+                                    : _PracticeShift.working;
+                              }),
+                              child: Text(
+                                _shift == _PracticeShift.working
+                                    ? 'Pause shift'
+                                    : 'Resume shift',
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => setState(
+                                () => _shift = _PracticeShift.finished,
+                              ),
+                              child: const Text('Finish shift'),
+                            ),
+                          ],
+                        ],
                       ),
                     const SizedBox(height: 16),
                     Text(body, style: theme.textTheme.bodyLarge),
