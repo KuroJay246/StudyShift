@@ -6,8 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
+import android.os.Bundle
 import android.text.format.DateFormat
 import android.util.SizeF
 import android.view.View
@@ -108,7 +110,7 @@ internal fun widgetConfigurationPreviewHeightDp(type: Int): Int = when (type) {
 }
 
 /** Aspect ratio used to preview the selected launcher layout without stretching it across the settings page. */
-internal fun widgetConfigurationPreviewBounds(type: Int, maxWidthDp: Float): ScheduleWidgetPreviewBounds {
+internal fun widgetConfigurationPreviewBounds(type: Int, maxWidthDp: Float = Float.MAX_VALUE): ScheduleWidgetPreviewBounds {
     val safeWidth = maxWidthDp.takeIf { it.isFinite() && it > 0f } ?: 110f
     val aspectRatio = when (type) {
         ScheduleWidgetConfigureActivity.TYPE_TODAY,
@@ -267,6 +269,14 @@ class MonthWidgetProvider : ScheduleWidgetProvider()
 
 class WorkSummaryWidgetProvider : ScheduleWidgetProvider()
 
+internal fun launcherWidgetBounds(context: Context, options: Bundle) = widgetOrientationBounds(
+    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH),
+    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH),
+    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT),
+    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT),
+    context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
+)
+
 internal object ScheduleWidgetViews {
     private val dateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
     private fun timeFormatter(context: Context): DateTimeFormatter =
@@ -286,8 +296,10 @@ internal object ScheduleWidgetViews {
             }
         }
 
-        val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110).toFloat()
-        val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110).toFloat()
+        val allocation = launcherWidgetBounds(context, options)
+        val (width, height) = scheduleWidgetPreviewBounds(
+            allocation.widthDp, allocation.heightDp, 110f, 110f,
+        )
         manager.updateAppWidget(widgetId, render(context, widgetId, width, height))
     }
 

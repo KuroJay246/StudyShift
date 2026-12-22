@@ -447,36 +447,14 @@ class ScheduleWidgetConfigureActivity : Activity() {
         val options = manager.getAppWidgetOptions(widgetId)
         val maxPreviewWidthDp =
             resources.displayMetrics.widthPixels / resources.displayMetrics.density - 68f
-        val bounds = if (providerKey == "schedule") {
-            scheduleWidgetConfigurationPreviewBounds(
-                hasSavedConfiguration = hasSavedScheduleConfiguration,
-                recommendedBounds = widgetConfigurationPreviewBounds(
-                    selectedType,
-                    maxPreviewWidthDp,
-                ),
-                actualWidthDp = options.getInt(
-                    AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
-                    0,
-                ).toFloat(),
-                actualHeightDp = options.getInt(
-                    AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,
-                    0,
-                ).toFloat(),
-                maxPreviewWidthDp = maxPreviewWidthDp,
-            )
-        } else {
-            val allocated = scheduleWidgetPreviewBounds(
-                actualWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).toFloat(),
-                actualHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0).toFloat(),
-                fallbackWidthDp = widgetInfo.minWidth.toFloat(),
-                fallbackHeightDp = widgetInfo.minHeight.toFloat(),
-            )
-            val scale = minOf(1f, maxPreviewWidthDp / allocated.widthDp)
-            ScheduleWidgetPreviewBounds(
-                widthDp = allocated.widthDp * scale,
-                heightDp = allocated.heightDp * scale,
-            )
-        }
+        val allocation = launcherWidgetBounds(this, options)
+        val bounds = scheduleWidgetConfigurationPreviewBounds(
+            hasSavedConfiguration = providerKey != "schedule" || hasSavedScheduleConfiguration,
+            recommendedBounds = widgetConfigurationPreviewBounds(selectedType),
+            actualWidthDp = allocation.widthDp,
+            actualHeightDp = allocation.heightDp,
+            maxPreviewWidthDp = maxPreviewWidthDp,
+        )
         previewContent.layoutParams = previewContent.layoutParams.apply {
             height = dp(bounds.heightDp.toInt().coerceAtLeast(1))
         }
@@ -490,16 +468,18 @@ class ScheduleWidgetConfigureActivity : Activity() {
         val renderedPreview = ScheduleWidgetViews.renderConfigurationPreview(
             this,
             widgetId,
-            bounds.widthDp,
-            bounds.heightDp,
+            bounds.allocation.widthDp,
+            bounds.allocation.heightDp,
             draft,
         ).apply(this, previewContent)
+        renderedPreview.scaleX = bounds.scale
+        renderedPreview.scaleY = bounds.scale
         previewContent.removeAllViews()
         previewContent.addView(
             renderedPreview,
             FrameLayout.LayoutParams(
-                dp(bounds.widthDp.toInt().coerceAtLeast(1)),
-                dp(bounds.heightDp.toInt().coerceAtLeast(1)),
+                dp(bounds.allocation.widthDp.toInt().coerceAtLeast(1)),
+                dp(bounds.allocation.heightDp.toInt().coerceAtLeast(1)),
                 Gravity.CENTER,
             ),
         )

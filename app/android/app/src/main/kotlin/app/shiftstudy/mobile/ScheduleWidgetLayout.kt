@@ -110,31 +110,42 @@ internal fun scheduleWidgetPreviewBounds(
     }
 }
 
-/** New configurable layouts use their recommended size; reconfiguration uses
- * the launcher's current allocation so the preview selects the same layout as
- * the placed widget. */
+// The legacy options describe two orientations, not one minimum-size rectangle.
+internal fun widgetOrientationBounds(
+    minWidth: Int, maxWidth: Int, minHeight: Int, maxHeight: Int, landscape: Boolean,
+): ScheduleWidgetPreviewBounds {
+    val width = if (landscape) maxWidth else minWidth
+    val height = if (landscape) minHeight else maxHeight
+    return ScheduleWidgetPreviewBounds(
+        (width.takeIf { it > 0 } ?: maxOf(minWidth, maxWidth)).toFloat(),
+        (height.takeIf { it > 0 } ?: maxOf(minHeight, maxHeight)).toFloat(),
+    )
+}
+
+internal data class WidgetPreviewGeometry(
+    val allocation: ScheduleWidgetPreviewBounds,
+    val scale: Float,
+) {
+    val widthDp get() = allocation.widthDp * scale
+    val heightDp get() = allocation.heightDp * scale
+}
+
+// Render at launcher size first. Shrinking the allocation before rendering
+// changes the row count and typography at responsive layout breakpoints.
 internal fun scheduleWidgetConfigurationPreviewBounds(
     hasSavedConfiguration: Boolean,
     recommendedBounds: ScheduleWidgetPreviewBounds,
     actualWidthDp: Float,
     actualHeightDp: Float,
     maxPreviewWidthDp: Float,
-): ScheduleWidgetPreviewBounds {
-    if (!hasSavedConfiguration) return recommendedBounds
-
-    val allocated = scheduleWidgetPreviewBounds(
-        actualWidthDp = actualWidthDp,
-        actualHeightDp = actualHeightDp,
-        fallbackWidthDp = recommendedBounds.widthDp,
-        fallbackHeightDp = recommendedBounds.heightDp,
-    )
-    val maxWidth = maxPreviewWidthDp.takeIf { it.isFinite() && it > 0f }
-        ?: allocated.widthDp
-    val scale = minOf(1f, maxWidth / allocated.widthDp)
-    return ScheduleWidgetPreviewBounds(
-        widthDp = allocated.widthDp * scale,
-        heightDp = allocated.heightDp * scale,
-    )
+): WidgetPreviewGeometry {
+    val allocated = if (hasSavedConfiguration) {
+        scheduleWidgetPreviewBounds(
+            actualWidthDp, actualHeightDp, recommendedBounds.widthDp, recommendedBounds.heightDp,
+        )
+    } else recommendedBounds
+    val maxWidth = maxPreviewWidthDp.takeIf { it.isFinite() && it > 0f } ?: allocated.widthDp
+    return WidgetPreviewGeometry(allocated, minOf(1f, maxWidth / allocated.widthDp))
 }
 
 internal data class ScheduleWidgetEvent(

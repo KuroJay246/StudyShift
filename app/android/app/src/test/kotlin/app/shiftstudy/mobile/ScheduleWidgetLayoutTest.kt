@@ -146,6 +146,27 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun legacyLauncherBoundsPairDimensionsByOrientation() {
+        val portrait = widgetOrientationBounds(160, 300, 100, 190, landscape = false)
+        val landscape = widgetOrientationBounds(160, 300, 100, 190, landscape = true)
+        assertEquals(ScheduleWidgetPreviewBounds(160f, 190f), portrait)
+        assertEquals(ScheduleWidgetPreviewBounds(300f, 100f), landscape)
+        assertEquals(ScheduleWidgetLayout.TALL_NARROW, scheduleWidgetLayout(portrait.widthDp, portrait.heightDp))
+        assertEquals(ScheduleWidgetPreviewBounds(160f, 100f), widgetOrientationBounds(160, 0, 100, 0, false))
+    }
+
+    @Test
+    fun fittingPreviewDoesNotCollapseLauncherRows() {
+        val preview = scheduleWidgetConfigurationPreviewBounds(
+            true, ScheduleWidgetPreviewBounds(160f, 160f), 400f, 180f, 280f,
+        )
+        assertEquals(0.7f, preview.scale, 0.001f)
+        assertEquals(126f, preview.heightDp, 0.01f)
+        assertEquals(ScheduleWidgetLayout.EXPANDED,
+            scheduleWidgetLayout(preview.allocation.widthDp, preview.allocation.heightDp))
+    }
+
+    @Test
     fun deadlineWidgetIncludesTheNearestDateOnlyDeadline() {
         val today = LocalDate.parse("2026-11-15")
         val selected = nextAllDayDeadline(
