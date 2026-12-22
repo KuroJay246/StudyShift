@@ -76,6 +76,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     _result = widget.initialResult;
     _release = widget.initialResult?.release;
     _downloadedFile = widget.initialDownloadedFile;
+    _installerOpened = _release != null && _device?.installPending == true;
     _restoring = _release != null && _downloadedFile == null;
     _skippedAnnouncement = widget.initialSkippedAnnouncement;
     WidgetsBinding.instance.addObserver(this);
@@ -83,6 +84,11 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       if (!mounted) return;
       if (widget.initialResult == null) {
         _checkForUpdate(manual: false);
+      } else if (_installerOpened) {
+        _scheduleInstallerRecheck();
+        if (_downloadedFile == null) {
+          unawaited(_restorePendingApk(_release));
+        }
       } else if (_downloadedFile == null) {
         _restorePendingApk(widget.initialResult!.release);
       }
@@ -140,7 +146,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         _downloadedFile = restore.file;
         _needsFreshDownload = restore.hadPending && restore.file == null;
       });
-      if (restore.file == null && Platform.isAndroid) {
+      if (!_installerOpened && restore.file == null && Platform.isAndroid) {
         unawaited(_download(attachOnly: true));
       }
     } on Object catch (error) {
@@ -205,11 +211,14 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
         _device = device;
         _result = result;
         _release = result.release;
-        _skippedAnnouncement = skipped;
+        _installerOpened = result.release != null && device.installPending;
+        _skippedAnnouncement = skipped && !_installerOpened;
         _downloadedFile = pendingFile;
         _needsFreshDownload = pendingHadFile && pendingFile == null;
       });
-      if (pendingFile == null && Platform.isAndroid && !skipped) {
+      if (_installerOpened) {
+        _scheduleInstallerRecheck();
+      } else if (pendingFile == null && Platform.isAndroid && !skipped) {
         unawaited(_download(attachOnly: true));
       }
     } on Object catch (error) {
@@ -362,7 +371,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
   Future<void> _install() async {
     final release = _release;
     final file = _downloadedFile;
-    if (release == null || file == null || _installing) return;
+    if (release == null || file == null || _installing || _installerOpened) return;
     _installerRecheck?.cancel();
     setState(() {
       _resumeInstall = false;
@@ -435,11 +444,11 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
 
   // Session commit does not guarantee Android presented confirmation. A
   // rejected session can leave us in the foreground with no resume event.
-  // Recheck once, also covering a return just before package replacement.
+  // While Android owns a pending session, poll only on the active screen.
   // Never resubmit the downloaded package on a timer.
   void _scheduleInstallerRecheck() {
     _installerRecheck?.cancel();
-    _installerRecheck = Timer(const Duration(seconds: 12), () {
+    _installerRecheck = Timer(const Duration(seconds: 4), () {
       if (!_canPresentInstaller || _installing || _checking) return;
       if (_installerOpened || _installerReturnMessage != null) {
         unawaited(_refreshAfterInstallerReturn());
@@ -457,7 +466,7 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
       final installed = device.versionCode >= release.versionCode;
       setState(() {
         _device = device;
-        _installerOpened = false;
+        _installerOpened = !installed && device.installPending;
         _refreshingInstallerResult = false;
         if (installed) {
           _release = null;
@@ -469,6 +478,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
           _result = const AndroidUpdateCheckResult(
             AndroidUpdateStatus.upToDate,
           );
+        } else if (_installerOpened) {
+          _installerReturnMessage = null;
+          _scheduleInstallerRecheck();
         } else {
           // Android can resume the old process before package replacement.
           _installerReturnMessage =
@@ -484,9 +496,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
     } on Object catch (error) {
       if (mounted) {
         setState(() {
-          _installerOpened = false;
           _refreshingInstallerResult = false;
           _error = _friendlyError(error);
+          if (_installerOpened) _scheduleInstallerRecheck();
         });
       }
     }
@@ -592,6 +604,26 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                 totalBytes: _downloadTotal,
                 onCancel: _cancelDownload,
               ),
+            ] else if (_installerOpened) ...[
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  'Update in progress',
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+              const SizedBox(height: StudyShiftSpacing.x2),
+              const Text(
+                'Confirm if Android asks. Installation can take a moment. '
+                'After installation, tap Open or the StudyShift icon.',
+              ),
+              TextButton.icon(
+                onPressed: _refreshingInstallerResult
+                    ? null
+                    : _refreshAfterInstallerReturn,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Check installation status'),
+              ),
             ] else if (_installing || _refreshingInstallerResult) ...[
               Semantics(
                 liveRegion: true,
@@ -663,16 +695,6 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
                           child: const Text('Check permission'),
                         ),
                       ],
-                    ),
-                  ),
-                )
-              else if (_installerOpened)
-                const Card(
-                  child: ListTile(
-                    leading: Icon(Icons.verified_user_outlined),
-                    title: Text('Android is waiting for your confirmation'),
-                    subtitle: Text(
-                      'After installation, tap Open or reopen StudyShift from your home screen.',
                     ),
                   ),
                 )

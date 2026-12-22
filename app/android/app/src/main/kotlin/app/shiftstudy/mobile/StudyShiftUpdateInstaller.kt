@@ -69,6 +69,19 @@ internal object StudyShiftUpdateInstaller {
             .joinToString("") { "%02X".format(it) }
     }
 
+    // mySessions survives activity/process recreation. Unsealed sessions
+    // are incomplete copies and must not block a fresh install after a crash.
+    fun hasPendingInstall(manager: PackageManager, app: String): Boolean =
+        manager.packageInstaller.mySessions.any {
+            isPendingSelfUpdate(app, it.appPackageName, it.isSealed)
+        }
+
+    internal fun isPendingSelfUpdate(app: String, target: String?, sealedSession: Boolean) =
+        sealedSession && target == app
+
+    // Called from worker threads. Serialize the check and commit so two
+    // screens cannot both observe an empty queue and submit the same APK.
+    @Synchronized
     fun validateAndOpen(
         activity: Activity,
         apkPath: String,
@@ -143,6 +156,7 @@ internal object StudyShiftUpdateInstaller {
             "Allow StudyShift to install updates in Android settings first."
         }
 
+        if (hasPendingInstall(activity.packageManager, expectedPackage)) return
         val installer = activity.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             .apply {

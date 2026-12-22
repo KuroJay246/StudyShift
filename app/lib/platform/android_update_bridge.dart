@@ -11,6 +11,7 @@ class AndroidUpdateDeviceProfile {
     required this.signingCertificateSha256,
     required this.sdk,
     required this.supportedAbis,
+    this.installPending = false,
   });
 
   final String packageName;
@@ -19,6 +20,7 @@ class AndroidUpdateDeviceProfile {
   final String? signingCertificateSha256;
   final int sdk;
   final List<String> supportedAbis;
+  final bool installPending;
 
   static AndroidUpdateDeviceProfile fromPlatformValue(Object? value) {
     if (value is! Map) {
@@ -49,6 +51,7 @@ class AndroidUpdateDeviceProfile {
       packageName: packageName,
       versionName: versionName.trim(),
       versionCode: versionCode,
+      installPending: value['installPending'] == true,
       signingCertificateSha256: (signer as String?)?.toUpperCase(),
       sdk: sdk,
       supportedAbis: List<String>.unmodifiable(abis.cast<String>()),

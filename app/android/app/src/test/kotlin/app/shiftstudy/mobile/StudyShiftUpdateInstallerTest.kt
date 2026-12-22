@@ -11,6 +11,15 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class StudyShiftUpdateInstallerTest {
+    @Test
+    fun onlySealedSelfUpdatesBlockAnotherSubmission() {
+        val pkg = "app.shiftstudy.mobile"
+        assertTrue(StudyShiftUpdateInstaller.isPendingSelfUpdate(pkg, pkg, true))
+        assertTrue(!StudyShiftUpdateInstaller.isPendingSelfUpdate(pkg, pkg, false))
+        assertTrue(!StudyShiftUpdateInstaller.isPendingSelfUpdate(pkg, null, true))
+        assertTrue(!StudyShiftUpdateInstaller.isPendingSelfUpdate(pkg, "$pkg.review", true))
+    }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 

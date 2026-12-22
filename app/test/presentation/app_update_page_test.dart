@@ -404,7 +404,7 @@ void main() {
     expect(find.text('Opening Android installer…').hitTestable(), findsOneWidget);
     installer.complete(true);
     await tester.pumpAndSettle();
-    expect(find.text('Android is waiting for your confirmation'), findsOneWidget);
+    expect(find.text('Update in progress'), findsOneWidget);
     expect(bar, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -456,7 +456,7 @@ void main() {
     expect(find.text('Update'), findsNothing);
   });
 
-  for (final mode in ['foreground', 'background', 'restored', 'silent', 'delayed']) {
+  for (final mode in ['foreground', 'background', 'restored', 'silent', 'delayed', 'pending']) {
     final restored = mode == 'restored';
     final fallback = mode == 'silent' || mode == 'delayed';
     testWidgets(
@@ -468,6 +468,7 @@ void main() {
         final release = _testRelease(bytes);
         var installedVersion = 62003;
         var installRequests = 0;
+        var pendingSession = mode == 'pending';
         if (restored) {
           final pendingApk = File(
             '${updates.path}/studyshift-update-${release.versionCode}.apk',
@@ -492,6 +493,7 @@ void main() {
                         ? release.version
                         : '0.4.1',
                     'versionCode': installedVersion,
+                    'installPending': pendingSession,
                     'signingCertificateSha256': 'A' * 64,
                     'sdk': 36,
                     'supportedAbis': ['arm64-v8a'],
@@ -559,7 +561,7 @@ void main() {
         }
         expect(installRequests, 1);
         expect(
-          find.text('Android is waiting for your confirmation'),
+          find.text('Update in progress'),
           findsOneWidget,
         );
 
@@ -579,8 +581,28 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
+        if (mode == 'pending') {
+          // Returning while Play Protect or the installer is still working
+          // must never invite another submission, even past the old timeout.
+          await tester.pump(const Duration(seconds: 21));
+          await tester.pumpAndSettle();
+          expect(installRequests, 1);
+          expect(find.text('Update in progress'), findsOneWidget);
+          expect(find.text('Install update'), findsNothing);
+          expect(find.text('Update'), findsNothing);
+          expect(find.textContaining('try again'), findsNothing);
+          await tester.ensureVisible(find.text('Check installation status'));
+          await tester.tap(find.text('Check installation status'));
+          await tester.pumpAndSettle();
+          expect(installRequests, 1);
+          expect(find.text('Install update'), findsNothing);
+          // Android removed the cancelled session. Retry the saved APK once.
+          pendingSession = false;
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
+        }
         expect(
-          find.text('Android is waiting for your confirmation'),
+          find.text('Update in progress'),
           findsNothing,
         );
         expect(find.text('Install update'), findsOneWidget);
@@ -624,7 +646,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.text('Android is waiting for your confirmation'),
+          find.text('Update in progress'),
           findsNothing,
         );
         expect(find.text('Install update'), findsNothing);

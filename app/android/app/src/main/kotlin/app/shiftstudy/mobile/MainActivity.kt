@@ -235,6 +235,10 @@ class MainActivity : FlutterActivity() {
                                 "packageName" to packageName,
                                 "versionName" to packageInfo.versionName.orEmpty(),
                                 "versionCode" to StudyShiftUpdateInstaller.versionCode(packageInfo),
+                                "installPending" to StudyShiftUpdateInstaller.hasPendingInstall(
+                                    packageManager,
+                                    packageName,
+                                ),
                                 "signingCertificateSha256" to
                                     StudyShiftUpdateInstaller.signingCertificateSha256(packageInfo),
                                 "sdk" to Build.VERSION.SDK_INT,
