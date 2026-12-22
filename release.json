@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "releaseDate": "2026-12-21",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62235,
+  "versionCode": 62236,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1S3MvOgYZupRPRfJGKvUMcfPO4qgdhy1e&export=download&confirm=t",
-  "apkSha256": "01260E454D1A7B396C73261D7DFCFA147BEB197D30392AC61D30B49D51A46954",
-  "apkSizeBytes": 57634724,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1c03K_Xe1glBFIaieA4A6pkZyG8HRoCBE&export=download&confirm=t",
+  "apkSha256": "7995F5551676A5A98ACC7FFFBDDE720F68B50FD8EC4DF3359F0F3C04AAC3A3FD",
+  "apkSizeBytes": 57636508,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Today switches to the new day at midnight and keeps a date you selected.",
-    "Smart Import avoids linking coworkers to the wrong employer when shift codes overlap.",
-    "Widget previews scale more accurately to match your home screen.",
-    "Try highlighted actions in the Quick Guide without changing your schedule.",
-    "StudyShift checks again when Android takes longer to confirm an update."
+    "The Quick Guide opens planner screens and highlights what to tap. Use Back to return to your step.",
+    "Widget previews fit the space on your home screen more closely.",
+    "Taller Today widgets show more events and adjust for larger text.",
+    "Calendar headings scroll on smaller screens so you can reach the timeline.",
+    "Update checks wait until you finish or skip the first-time guide."
   ]
 }

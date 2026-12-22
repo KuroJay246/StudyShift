@@ -118,7 +118,7 @@ test('renders a validated schema-v2 release without exposing internal build code
   assert.doesNotMatch(elements.get('downloadStatus').textContent, /62024/);
 });
 
-test('serves the current 0.4.11 manifest through its direct Drive URL', async () => {
+test('serves the current 0.4.12 manifest through its direct Drive URL', async () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(__dirname, '..', 'release.json'), 'utf8'),
   );
@@ -129,16 +129,16 @@ test('serves the current 0.4.11 manifest through its direct Drive URL', async ()
   );
 
   assert.equal(elements.get('driveFallback').href,
-    'https://drive.google.com/file/d/1S3MvOgYZupRPRfJGKvUMcfPO4qgdhy1e/view');
-  assert.equal(manifest.version, '0.4.11');
-  assert.equal(manifest.versionCode, 62235);
+    'https://drive.google.com/file/d/1c03K_Xe1glBFIaieA4A6pkZyG8HRoCBE/view');
+  assert.equal(manifest.version, '0.4.12');
+  assert.equal(manifest.versionCode, 62236);
   assert.equal(
     manifest.apkUrl,
-    'https://drive.usercontent.google.com/download?id=1S3MvOgYZupRPRfJGKvUMcfPO4qgdhy1e&export=download&confirm=t',
+    'https://drive.usercontent.google.com/download?id=1c03K_Xe1glBFIaieA4A6pkZyG8HRoCBE&export=download&confirm=t',
   );
   assert.equal(link.href, manifest.apkUrl);
   assert.equal(link.attributes['aria-disabled'], undefined);
-  assert.equal(elements.get('releaseVersion').textContent, 'Version 0.4.11');
+  assert.equal(elements.get('releaseVersion').textContent, 'Version 0.4.12');
 });
 
 test('rejects schema-v2 manifests with invalid package identity or artifact metadata', async (t) => {
