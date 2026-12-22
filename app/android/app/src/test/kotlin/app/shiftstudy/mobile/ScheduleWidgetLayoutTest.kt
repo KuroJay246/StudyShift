@@ -773,6 +773,29 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun narrowTodayUsesExtraHeightWithoutChangingShortTilesOrOtherWidgets() {
+        val todayTypes = listOf(
+            ScheduleWidgetConfigureActivity.TYPE_TODAY,
+            ScheduleWidgetConfigureActivity.TYPE_EXPANDED_TODAY,
+        )
+        for (type in todayTypes) {
+            fun capacity(height: Float, scale: Float = 1f) =
+                scheduleWidgetTodayEventLimit(scheduleWidgetLayoutForType(type, 172f, height, scale))
+            assertEquals(1, capacity(224f))
+            assertEquals(2, capacity(270f))
+            assertEquals(3, capacity(344f))
+            assertEquals(2, capacity(344f, 1.2f))
+            assertEquals(2, capacity(344f, 1.5f))
+            assertEquals(1, capacity(344f, 2f))
+            assertEquals(ScheduleWidgetLayout.EXPANDED, scheduleWidgetLayoutForType(type, 334f, 179f, 1f))
+        }
+        assertEquals(
+            ScheduleWidgetLayout.TALL_NARROW,
+            scheduleWidgetLayoutForType(ScheduleWidgetConfigureActivity.TYPE_WEEK, 172f, 344f, 1f),
+        )
+    }
+
+    @Test
     fun samsungWideTwoRowWidgetUsesExpandedLayout() {
         assertEquals(
             ScheduleWidgetLayout.EXPANDED,

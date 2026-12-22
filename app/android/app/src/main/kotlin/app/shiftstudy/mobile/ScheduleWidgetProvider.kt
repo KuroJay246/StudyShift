@@ -368,7 +368,9 @@ internal object ScheduleWidgetViews {
             backgroundPreset == WidgetBackgroundPreset.THEME
         // Use the launcher's measured bounds. Samsung's 4x2 widget is only
         // about 179dp tall; a 220dp cutoff incorrectly made it look compact.
-        val layout = scheduleWidgetLayout(widthDp, heightDp)
+        val layout = scheduleWidgetLayoutForType(
+            widgetType, widthDp, heightDp, context.resources.configuration.fontScale,
+        )
         val compact = layout == ScheduleWidgetLayout.COMPACT
         val shortWide = layout == ScheduleWidgetLayout.SHORT_WIDE
         val tallNarrow = layout == ScheduleWidgetLayout.TALL_NARROW

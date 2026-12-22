@@ -478,6 +478,28 @@ internal fun scheduleWidgetEmptyHintResource(
 }
 
 /** Classifies actual launcher-provided dp bounds, not a guessed cell count. */
+// A taller two-column Today tile has room for more rows even when its
+// width stays fixed. Budget extra height for wrapping and enlarged text.
+internal fun scheduleWidgetLayoutForType(
+    widgetType: Int,
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float,
+): ScheduleWidgetLayout {
+    val layout = scheduleWidgetLayout(widthDp, heightDp)
+    if (layout != ScheduleWidgetLayout.TALL_NARROW || !isTodayScheduleWidgetType(widgetType)) {
+        return layout
+    }
+    val scale = fontScale.coerceAtLeast(1f)
+    // Padding and gaps stay fixed when the system enlarges the text.
+    if (widthDp < 140f + 48f * (scale - 1f)) return layout
+    return when {
+        heightDp >= 300f * scale -> ScheduleWidgetLayout.TALL_EXPANDED
+        heightDp >= 250f + 160f * (scale - 1f) -> ScheduleWidgetLayout.EXPANDED
+        else -> layout
+    }
+}
+
 internal fun scheduleWidgetLayout(widthDp: Float, heightDp: Float): ScheduleWidgetLayout =
     when {
         // Some launchers give a 2x2 widget a narrow width. Only collapse its
