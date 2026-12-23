@@ -456,9 +456,9 @@ void main() {
     expect(find.text('Update'), findsNothing);
   });
 
-  for (final mode in ['foreground', 'background', 'restored', 'silent', 'delayed', 'pending']) {
+  for (final mode in ['foreground', 'background', 'restored', 'silent', 'delayed', 'settling', 'pending']) {
     final restored = mode == 'restored';
-    final fallback = mode == 'silent' || mode == 'delayed';
+    final fallback = mode == 'silent' || mode == 'delayed' || mode == 'settling';
     testWidgets(
       fallback
           ? '$mode installer reconciles without a second resume'
@@ -573,9 +573,10 @@ void main() {
           find.textContaining('tap the StudyShift icon to open the app'),
           findsOneWidget,
         );
-        if (mode == 'silent') {
-          // No Android confirmation activity opened. Keep the APK for retry.
-          await tester.pump(const Duration(seconds: 13));
+        if (mode == 'silent' || mode == 'settling') {
+          // In the settling case the package changes between the first
+          // and second status reads. No lifecycle event arrives.
+          await tester.pump(Duration(seconds: mode == 'settling' ? 4 : 13));
         } else {
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -640,8 +641,8 @@ void main() {
           await tester.pumpAndSettle();
         }
         installedVersion = release.versionCode;
-        if (mode == 'delayed') {
-          await tester.pump(const Duration(seconds: 13));
+        if (mode == 'delayed' || mode == 'settling') {
+          await tester.pump(Duration(seconds: mode == 'settling' ? 4 : 13));
         } else {
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

@@ -482,7 +482,9 @@ class _AppUpdatePageState extends ConsumerState<AppUpdatePage>
           _installerReturnMessage = null;
           _scheduleInstallerRecheck();
         } else {
-          // Android can resume the old process before package replacement.
+          // Replacement can finish after Android drops the session, even
+          // without another resume. Recheck once without resubmitting.
+          if (_installerReturnMessage == null) _scheduleInstallerRecheck();
           _installerReturnMessage =
               'Update not yet confirmed. Wait for Android to finish. '
               'If you cancelled, tap Install update to use the saved download.';
