@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.17",
-  "releaseDate": "2026-12-22",
+  "version": "0.4.18",
+  "releaseDate": "2026-12-23",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62242,
+  "versionCode": 62245,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,14 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1BledfZwJxbQ_w2t5ze2z4O6-nZLqVJjV&export=download&confirm=t",
-  "apkSha256": "6c63cd31cfa91d8c28f91a1c6ed21221157031e88fe31088c2b8c93528854a5c",
-  "apkSizeBytes": 57659272,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1GmoHVrC3JItzuDhaMErP92JQUtZ2J0VL&export=download&confirm=t",
+  "apkSha256": "771e738558155865c286aead6bf16a916bb65e15770b0745f09f2da1df35fc8c",
+  "apkSizeBytes": 57670068,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Smart Import recognizes shift legends split across PDF text and separates reviewed dates from unresolved choices.",
-    "Work Directory finds displayed shift times and hides stray scan marks.",
-    "Work shows tracked hours separately when only part of a day has clock records.",
-    "Schedule screens refresh when you return to the app. Update status messages explain how to reopen StudyShift if Android closes it."
+    "Smart Import saves selected shifts even when you skip a code or the roster repeats one.",
+    "Work Directory matches spaced shift codes and shows the latest roster times.",
+    "Mark a meal allowance as received in overtime without changing your hours.",
+    "Next event shows when its countdown was last updated.",
+    "StudyShift checks again if Android takes longer to finish an update. If you land on the home screen after installation, tap StudyShift to reopen it."
   ]
 }
