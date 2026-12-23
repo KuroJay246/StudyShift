@@ -135,6 +135,68 @@ void main() {
     expect((await repo.getItems()).map((row) => row.codeMeaning), everyElement('Previous assignment'));
   });
 
+  testWidgets('directory orders spaced codes by roster end then start', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final repository = container.read(workCodeLegendRepositoryProvider);
+    for (final (code, start, end, label) in [
+      ('PM', 18, 20, 'Earlier end'),
+      ('PM', 1, 31, 'Earlier start'),
+      ('P M', 2, 31, 'Current assignment'),
+    ]) {
+      await repository.save(
+        WorkCodeLegend(
+          id: 'period-$start',
+          code: code,
+          employer: 'Synthetic employer',
+          assignmentDetails: label,
+          effectiveStartDate: CivilDate(2026, 12, start),
+          effectiveEndDate: CivilDate(2026, 12, end),
+          startMinute: 840,
+          endMinute: 1200,
+        ),
+      );
+    }
+    await container.read(scheduleRepositoryProvider).save(
+      ScheduleItem(
+        id: 'historical-pm',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Earlier shift',
+        employerName: 'Synthetic employer',
+        code: 'PM',
+        startDate: const CivilDate(2026, 12, 19),
+        intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 540)],
+      ),
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WorkCodeLegendPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final query in ['pm', 'p M']) {
+      await tester.enterText(find.byType(TextField).first, query);
+      await tester.pumpAndSettle();
+      expect(find.text('PM'), findsOneWidget);
+      expect(find.text('Current assignment'), findsWidgets);
+      expect(find.textContaining('Earlier end'), findsNothing);
+      expect(find.textContaining('Earlier start'), findsNothing);
+      expect(find.text('1 observed shift pattern'), findsNothing);
+    }
+  });
+
   testWidgets('new roster code hides older patterns in the current directory', (
     tester,
   ) async {

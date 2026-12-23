@@ -24,21 +24,40 @@ enum _LegendSection { codes, supervisors, coworkers }
 
 enum _CodeSearchScope { code, details, all }
 
-// Older backups can include several roster periods. Keep ties visible.
+String _directoryCode(String code) =>
+    code.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+
+// Compare bounded periods by end first, just like Smart Import. Keep the
+// existing start-date policy for open-ended definitions and preserve ties.
 List<WorkCodeLegend> _currentDirectory(List<WorkCodeLegend> entries) {
-  final latest = <(String, String), CivilDate>{};
   (String, String) key(WorkCodeLegend entry) =>
-      (entry.employer.trim().toLowerCase(), entry.code.trim().toUpperCase());
+      (entry.employer.trim().toLowerCase(), _directoryCode(entry.code));
+  final latestEnd = <(String, String), CivilDate>{};
   for (final entry in entries) {
-    final start = entry.effectiveStartDate;
-    if (start == null) continue;
-    final previous = latest[key(entry)];
-    if (previous == null || start.compareTo(previous) > 0) {
-      latest[key(entry)] = start;
+    final end = entry.effectiveEndDate;
+    if (entry.effectiveStartDate == null || end == null) continue;
+    final identity = key(entry);
+    final previous = latestEnd[identity];
+    if (previous == null || end.compareTo(previous) > 0) {
+      latestEnd[identity] = end;
     }
   }
-  return entries
-      .where((entry) => entry.effectiveStartDate == latest[key(entry)])
+  final candidates = entries.where((entry) =>
+      entry.effectiveStartDate == null ||
+      entry.effectiveEndDate == null ||
+      entry.effectiveEndDate == latestEnd[key(entry)]);
+  final latestStart = <(String, String), CivilDate>{};
+  for (final entry in candidates) {
+    final start = entry.effectiveStartDate;
+    if (start == null) continue;
+    final identity = key(entry);
+    final previous = latestStart[identity];
+    if (previous == null || start.compareTo(previous) > 0) {
+      latestStart[identity] = start;
+    }
+  }
+  return candidates
+      .where((entry) => entry.effectiveStartDate == latestStart[key(entry)])
       .toList(growable: false);
 }
 
@@ -49,7 +68,7 @@ List<ScheduleItem> _currentCodeObservationItems(
 ) {
   final definedCodes = <(String, String), List<WorkCodeLegend>>{};
   (String, String) keyFor(String? employer, String code) =>
-      (employer?.trim().toLowerCase() ?? '', code.trim().toUpperCase());
+      (employer?.trim().toLowerCase() ?? '', _directoryCode(code));
   for (final definition in definitions) {
     if (definition.effectiveStartDate == null &&
         definition.timeWindows.isEmpty &&
@@ -1019,7 +1038,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     final byCode = <String, _CodeCardData>{};
     _CodeCardData dataFor(String code, String? employerName) {
       final employer = employerName?.trim() ?? '';
-      final normalizedCode = code.trim();
+      final normalizedCode = _directoryCode(code);
       final key = normalizedCode.toLowerCase();
       final data = byCode.putIfAbsent(key, () => _CodeCardData(normalizedCode));
       if (employer.isNotEmpty) data.employerNames.add(employer);
@@ -1120,6 +1139,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         ..addAll(cleanedDetails);
     }
 
+    final codeQuery = _directoryCode(query);
     final cards = <_CodeCardData>[];
     for (final data in byCode.values) {
       final detailSearchable = [
@@ -1133,7 +1153,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             _formatInterval(context, window.interval, use24Hour: use24Hour),
         ...data.flightIds,
       ].join(' ').toLowerCase();
-      final codeMatches = data.code.trim().toLowerCase().startsWith(query);
+      final codeMatches = data.code.startsWith(codeQuery);
       final matches =
           query.isEmpty ||
           switch (_codeSearchScope) {
