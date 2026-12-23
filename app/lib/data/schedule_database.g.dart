@@ -4678,6 +4678,21 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _mealAllowanceReceivedMeta =
+      const VerificationMeta('mealAllowanceReceived');
+  @override
+  late final GeneratedColumn<bool> mealAllowanceReceived =
+      GeneratedColumn<bool>(
+        'meal_allowance_received',
+        aliasedName,
+        false,
+        type: DriftSqlType.bool,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("meal_allowance_received" IN (0, 1))',
+        ),
+        defaultValue: const Constant(false),
+      );
   static const VerificationMeta _actualWorkingTimesMeta =
       const VerificationMeta('actualWorkingTimes');
   @override
@@ -4739,6 +4754,7 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
     minutes,
     isCompleted,
     completedAt,
+    mealAllowanceReceived,
     actualWorkingTimes,
     flightAssignment,
     supervisorName,
@@ -4802,6 +4818,15 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
         completedAt.isAcceptableOrUnknown(
           data['completed_at']!,
           _completedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('meal_allowance_received')) {
+      context.handle(
+        _mealAllowanceReceivedMeta,
+        mealAllowanceReceived.isAcceptableOrUnknown(
+          data['meal_allowance_received']!,
+          _mealAllowanceReceivedMeta,
         ),
       );
     }
@@ -4876,6 +4901,10 @@ class $WorkOvertimeRowsTable extends WorkOvertimeRows
         DriftSqlType.string,
         data['${effectivePrefix}completed_at'],
       ),
+      mealAllowanceReceived: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}meal_allowance_received'],
+      )!,
       actualWorkingTimes: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}actual_working_times'],
@@ -4911,6 +4940,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
   final int minutes;
   final bool isCompleted;
   final String? completedAt;
+  final bool mealAllowanceReceived;
   final String? actualWorkingTimes;
   final String? flightAssignment;
   final String? supervisorName;
@@ -4922,6 +4952,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     required this.minutes,
     required this.isCompleted,
     this.completedAt,
+    required this.mealAllowanceReceived,
     this.actualWorkingTimes,
     this.flightAssignment,
     this.supervisorName,
@@ -4938,6 +4969,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     if (!nullToAbsent || completedAt != null) {
       map['completed_at'] = Variable<String>(completedAt);
     }
+    map['meal_allowance_received'] = Variable<bool>(mealAllowanceReceived);
     if (!nullToAbsent || actualWorkingTimes != null) {
       map['actual_working_times'] = Variable<String>(actualWorkingTimes);
     }
@@ -4963,6 +4995,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       completedAt: completedAt == null && nullToAbsent
           ? const Value.absent()
           : Value(completedAt),
+      mealAllowanceReceived: Value(mealAllowanceReceived),
       actualWorkingTimes: actualWorkingTimes == null && nullToAbsent
           ? const Value.absent()
           : Value(actualWorkingTimes),
@@ -4990,6 +5023,9 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       minutes: serializer.fromJson<int>(json['minutes']),
       isCompleted: serializer.fromJson<bool>(json['isCompleted']),
       completedAt: serializer.fromJson<String?>(json['completedAt']),
+      mealAllowanceReceived: serializer.fromJson<bool>(
+        json['mealAllowanceReceived'],
+      ),
       actualWorkingTimes: serializer.fromJson<String?>(
         json['actualWorkingTimes'],
       ),
@@ -5008,6 +5044,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       'minutes': serializer.toJson<int>(minutes),
       'isCompleted': serializer.toJson<bool>(isCompleted),
       'completedAt': serializer.toJson<String?>(completedAt),
+      'mealAllowanceReceived': serializer.toJson<bool>(mealAllowanceReceived),
       'actualWorkingTimes': serializer.toJson<String?>(actualWorkingTimes),
       'flightAssignment': serializer.toJson<String?>(flightAssignment),
       'supervisorName': serializer.toJson<String?>(supervisorName),
@@ -5022,6 +5059,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     int? minutes,
     bool? isCompleted,
     Value<String?> completedAt = const Value.absent(),
+    bool? mealAllowanceReceived,
     Value<String?> actualWorkingTimes = const Value.absent(),
     Value<String?> flightAssignment = const Value.absent(),
     Value<String?> supervisorName = const Value.absent(),
@@ -5033,6 +5071,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     minutes: minutes ?? this.minutes,
     isCompleted: isCompleted ?? this.isCompleted,
     completedAt: completedAt.present ? completedAt.value : this.completedAt,
+    mealAllowanceReceived: mealAllowanceReceived ?? this.mealAllowanceReceived,
     actualWorkingTimes: actualWorkingTimes.present
         ? actualWorkingTimes.value
         : this.actualWorkingTimes,
@@ -5060,6 +5099,9 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
       completedAt: data.completedAt.present
           ? data.completedAt.value
           : this.completedAt,
+      mealAllowanceReceived: data.mealAllowanceReceived.present
+          ? data.mealAllowanceReceived.value
+          : this.mealAllowanceReceived,
       actualWorkingTimes: data.actualWorkingTimes.present
           ? data.actualWorkingTimes.value
           : this.actualWorkingTimes,
@@ -5084,6 +5126,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
           ..write('minutes: $minutes, ')
           ..write('isCompleted: $isCompleted, ')
           ..write('completedAt: $completedAt, ')
+          ..write('mealAllowanceReceived: $mealAllowanceReceived, ')
           ..write('actualWorkingTimes: $actualWorkingTimes, ')
           ..write('flightAssignment: $flightAssignment, ')
           ..write('supervisorName: $supervisorName, ')
@@ -5100,6 +5143,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
     minutes,
     isCompleted,
     completedAt,
+    mealAllowanceReceived,
     actualWorkingTimes,
     flightAssignment,
     supervisorName,
@@ -5115,6 +5159,7 @@ class WorkOvertimeRow extends DataClass implements Insertable<WorkOvertimeRow> {
           other.minutes == this.minutes &&
           other.isCompleted == this.isCompleted &&
           other.completedAt == this.completedAt &&
+          other.mealAllowanceReceived == this.mealAllowanceReceived &&
           other.actualWorkingTimes == this.actualWorkingTimes &&
           other.flightAssignment == this.flightAssignment &&
           other.supervisorName == this.supervisorName &&
@@ -5128,6 +5173,7 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
   final Value<int> minutes;
   final Value<bool> isCompleted;
   final Value<String?> completedAt;
+  final Value<bool> mealAllowanceReceived;
   final Value<String?> actualWorkingTimes;
   final Value<String?> flightAssignment;
   final Value<String?> supervisorName;
@@ -5140,6 +5186,7 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     this.minutes = const Value.absent(),
     this.isCompleted = const Value.absent(),
     this.completedAt = const Value.absent(),
+    this.mealAllowanceReceived = const Value.absent(),
     this.actualWorkingTimes = const Value.absent(),
     this.flightAssignment = const Value.absent(),
     this.supervisorName = const Value.absent(),
@@ -5153,6 +5200,7 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     required int minutes,
     this.isCompleted = const Value.absent(),
     this.completedAt = const Value.absent(),
+    this.mealAllowanceReceived = const Value.absent(),
     this.actualWorkingTimes = const Value.absent(),
     this.flightAssignment = const Value.absent(),
     this.supervisorName = const Value.absent(),
@@ -5168,6 +5216,7 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     Expression<int>? minutes,
     Expression<bool>? isCompleted,
     Expression<String>? completedAt,
+    Expression<bool>? mealAllowanceReceived,
     Expression<String>? actualWorkingTimes,
     Expression<String>? flightAssignment,
     Expression<String>? supervisorName,
@@ -5181,6 +5230,8 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
       if (minutes != null) 'minutes': minutes,
       if (isCompleted != null) 'is_completed': isCompleted,
       if (completedAt != null) 'completed_at': completedAt,
+      if (mealAllowanceReceived != null)
+        'meal_allowance_received': mealAllowanceReceived,
       if (actualWorkingTimes != null)
         'actual_working_times': actualWorkingTimes,
       if (flightAssignment != null) 'flight_assignment': flightAssignment,
@@ -5197,6 +5248,7 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     Value<int>? minutes,
     Value<bool>? isCompleted,
     Value<String?>? completedAt,
+    Value<bool>? mealAllowanceReceived,
     Value<String?>? actualWorkingTimes,
     Value<String?>? flightAssignment,
     Value<String?>? supervisorName,
@@ -5210,6 +5262,8 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
       minutes: minutes ?? this.minutes,
       isCompleted: isCompleted ?? this.isCompleted,
       completedAt: completedAt ?? this.completedAt,
+      mealAllowanceReceived:
+          mealAllowanceReceived ?? this.mealAllowanceReceived,
       actualWorkingTimes: actualWorkingTimes ?? this.actualWorkingTimes,
       flightAssignment: flightAssignment ?? this.flightAssignment,
       supervisorName: supervisorName ?? this.supervisorName,
@@ -5236,6 +5290,11 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
     }
     if (completedAt.present) {
       map['completed_at'] = Variable<String>(completedAt.value);
+    }
+    if (mealAllowanceReceived.present) {
+      map['meal_allowance_received'] = Variable<bool>(
+        mealAllowanceReceived.value,
+      );
     }
     if (actualWorkingTimes.present) {
       map['actual_working_times'] = Variable<String>(actualWorkingTimes.value);
@@ -5266,6 +5325,7 @@ class WorkOvertimeRowsCompanion extends UpdateCompanion<WorkOvertimeRow> {
           ..write('minutes: $minutes, ')
           ..write('isCompleted: $isCompleted, ')
           ..write('completedAt: $completedAt, ')
+          ..write('mealAllowanceReceived: $mealAllowanceReceived, ')
           ..write('actualWorkingTimes: $actualWorkingTimes, ')
           ..write('flightAssignment: $flightAssignment, ')
           ..write('supervisorName: $supervisorName, ')
@@ -10146,6 +10206,7 @@ typedef $$WorkOvertimeRowsTableCreateCompanionBuilder =
       required int minutes,
       Value<bool> isCompleted,
       Value<String?> completedAt,
+      Value<bool> mealAllowanceReceived,
       Value<String?> actualWorkingTimes,
       Value<String?> flightAssignment,
       Value<String?> supervisorName,
@@ -10160,6 +10221,7 @@ typedef $$WorkOvertimeRowsTableUpdateCompanionBuilder =
       Value<int> minutes,
       Value<bool> isCompleted,
       Value<String?> completedAt,
+      Value<bool> mealAllowanceReceived,
       Value<String?> actualWorkingTimes,
       Value<String?> flightAssignment,
       Value<String?> supervisorName,
@@ -10226,6 +10288,11 @@ class $$WorkOvertimeRowsTableFilterComposer
 
   ColumnFilters<String> get completedAt => $composableBuilder(
     column: $table.completedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get mealAllowanceReceived => $composableBuilder(
+    column: $table.mealAllowanceReceived,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -10307,6 +10374,11 @@ class $$WorkOvertimeRowsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get mealAllowanceReceived => $composableBuilder(
+    column: $table.mealAllowanceReceived,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get actualWorkingTimes => $composableBuilder(
     column: $table.actualWorkingTimes,
     builder: (column) => ColumnOrderings(column),
@@ -10380,6 +10452,11 @@ class $$WorkOvertimeRowsTableAnnotationComposer
 
   GeneratedColumn<String> get completedAt => $composableBuilder(
     column: $table.completedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get mealAllowanceReceived => $composableBuilder(
+    column: $table.mealAllowanceReceived,
     builder: (column) => column,
   );
 
@@ -10465,6 +10542,7 @@ class $$WorkOvertimeRowsTableTableManager
                 Value<int> minutes = const Value.absent(),
                 Value<bool> isCompleted = const Value.absent(),
                 Value<String?> completedAt = const Value.absent(),
+                Value<bool> mealAllowanceReceived = const Value.absent(),
                 Value<String?> actualWorkingTimes = const Value.absent(),
                 Value<String?> flightAssignment = const Value.absent(),
                 Value<String?> supervisorName = const Value.absent(),
@@ -10477,6 +10555,7 @@ class $$WorkOvertimeRowsTableTableManager
                 minutes: minutes,
                 isCompleted: isCompleted,
                 completedAt: completedAt,
+                mealAllowanceReceived: mealAllowanceReceived,
                 actualWorkingTimes: actualWorkingTimes,
                 flightAssignment: flightAssignment,
                 supervisorName: supervisorName,
@@ -10491,6 +10570,7 @@ class $$WorkOvertimeRowsTableTableManager
                 required int minutes,
                 Value<bool> isCompleted = const Value.absent(),
                 Value<String?> completedAt = const Value.absent(),
+                Value<bool> mealAllowanceReceived = const Value.absent(),
                 Value<String?> actualWorkingTimes = const Value.absent(),
                 Value<String?> flightAssignment = const Value.absent(),
                 Value<String?> supervisorName = const Value.absent(),
@@ -10503,6 +10583,7 @@ class $$WorkOvertimeRowsTableTableManager
                 minutes: minutes,
                 isCompleted: isCompleted,
                 completedAt: completedAt,
+                mealAllowanceReceived: mealAllowanceReceived,
                 actualWorkingTimes: actualWorkingTimes,
                 flightAssignment: flightAssignment,
                 supervisorName: supervisorName,

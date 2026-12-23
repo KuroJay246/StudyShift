@@ -170,6 +170,7 @@ class ScheduleBackupCodec {
               'minutes': adjustment.minutes,
               'isCompleted': adjustment.isCompleted,
               'completedAt': adjustment.completedAt?.toUtc().toIso8601String(),
+              'mealAllowanceReceived': adjustment.mealAllowanceReceived,
               'actualWorkingTimes': adjustment.actualWorkingTimes,
               'flightAssignment': adjustment.flightAssignment,
               'supervisorName': adjustment.supervisorName,
@@ -422,6 +423,10 @@ class ScheduleBackupCodec {
     try {
       for (final raw in rawOvertime) {
         final value = _readObject(raw, 'Backup overtime entry is invalid.');
+        final mealReceived = value['mealAllowanceReceived'];
+        if (mealReceived != null && mealReceived is! bool) {
+          throw const FormatException('Invalid meal allowance status.');
+        }
         final isCompleted = value['isCompleted'];
         if (isCompleted != null && isCompleted is! bool) {
           throw const FormatException(
@@ -447,6 +452,7 @@ class ScheduleBackupCodec {
             minutes: _requiredInt(value, 'minutes'),
             isCompleted: isCompleted == true,
             completedAt: completedAt,
+            mealAllowanceReceived: mealReceived == true,
             actualWorkingTimes: _optionalString(
               value,
               'actualWorkingTimes',

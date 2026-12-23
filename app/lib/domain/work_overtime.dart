@@ -67,6 +67,7 @@ class WorkOvertimeAdjustment {
     required this.minutes,
     this.isCompleted = false,
     this.completedAt,
+    this.mealAllowanceReceived = false,
     this.actualWorkingTimes,
     this.flightAssignment,
     this.supervisorName,
@@ -104,6 +105,7 @@ class WorkOvertimeAdjustment {
 
   /// Human-readable actual intervals, retained separately from extra duration.
   final String? actualWorkingTimes;
+  final bool mealAllowanceReceived;
   final String? flightAssignment;
   final String? supervisorName;
   final WorkOvertimeSubmissionStatus submissionStatus;
@@ -117,6 +119,7 @@ class WorkOvertimeAdjustment {
       other.minutes == minutes &&
       other.isCompleted == isCompleted &&
       other.completedAt == completedAt &&
+      other.mealAllowanceReceived == mealAllowanceReceived &&
       other.actualWorkingTimes == actualWorkingTimes &&
       other.flightAssignment == flightAssignment &&
       other.supervisorName == supervisorName &&
@@ -130,6 +133,7 @@ class WorkOvertimeAdjustment {
     minutes,
     isCompleted,
     completedAt,
+    mealAllowanceReceived,
     actualWorkingTimes,
     flightAssignment,
     supervisorName,

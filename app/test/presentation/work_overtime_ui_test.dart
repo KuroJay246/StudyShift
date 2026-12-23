@@ -193,6 +193,76 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('meal allowance toggles without changing overtime minutes', (
+    tester,
+  ) async {
+    final shift = ScheduleItem(
+      id: 'synthetic-meal',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Synthetic shift',
+      startDate: CivilDate(2026, 11, 23),
+      intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 720)],
+    );
+    await scheduleRepository.save(shift);
+    await overtimeRepository.setForOccurrence(shift, shift.startDate, 60);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: createContainer(),
+        child: MaterialApp(
+          home: Consumer(
+            builder: (context, ref, _) => Scaffold(
+              body: TextButton(
+                onPressed: () => showScheduleDetails(context, ref, shift),
+                child: const Text('Open shift'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Future<void> tapVisible(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tapVisible(find.text('Open shift'));
+    for (final received in [true, false]) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -1200));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('schedule-details-more-actions')),
+      );
+      await tester.pumpAndSettle();
+      await tapVisible(find.text('Edit overtime hours'));
+      await tapVisible(find.text('Optional details'));
+      final meal = find.widgetWithText(
+        CheckboxListTile,
+        'Meal allowance received',
+      );
+      expect(tester.widget<CheckboxListTile>(meal).value, !received);
+      await tapVisible(meal);
+      await tapVisible(find.text('Save overtime'));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      final saved = await overtimeRepository.getForOccurrence(
+        shift.id,
+        shift.startDate,
+      );
+      expect(saved?.mealAllowanceReceived, received);
+      expect(saved?.minutes, 60);
+      await tapVisible(find.text('Overtime details'));
+      expect(
+        find.text('Meal allowance'),
+        received ? findsOneWidget : findsNothing,
+      );
+      await tapVisible(find.text('Overtime details'));
+    }
+  });
+
   testWidgets('hides legacy overtime submission fields from current UI', (
     tester,
   ) async {

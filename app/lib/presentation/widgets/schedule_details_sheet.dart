@@ -162,6 +162,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
           shift,
           date,
           minutes: draft.minutes,
+          mealAllowanceReceived: draft.mealAllowanceReceived,
           actualWorkingTimes: draft.actualWorkingTimes,
           flightAssignment: draft.flightAssignment,
           supervisorName: draft.supervisorName,
@@ -2134,6 +2135,11 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 ),
                               ],
                             ],
+                            if (overtimeAdjustment.mealAllowanceReceived)
+                              const _OvertimeDetailLine(
+                                label: 'Meal allowance',
+                                value: 'Received',
+                              ),
                             _OvertimeDetailLine(
                               label: 'Supervisor',
                               value: overtimeAdjustment.supervisorName,
@@ -3206,6 +3212,7 @@ class _OvertimeSubmissionDraft {
     required this.actualWorkingTimes,
     required this.flightAssignment,
     required this.supervisorName,
+    required this.mealAllowanceReceived,
     required this.submissionStatus,
     required this.notes,
   });
@@ -3214,6 +3221,7 @@ class _OvertimeSubmissionDraft {
   final String? actualWorkingTimes;
   final String? flightAssignment;
   final String? supervisorName;
+  final bool mealAllowanceReceived;
   final WorkOvertimeSubmissionStatus submissionStatus;
   final String? notes;
 }
@@ -3312,6 +3320,8 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
         ? ''
         : '${widget.current!.minutes % 60}',
   );
+  late bool _mealAllowanceReceived =
+      widget.current?.mealAllowanceReceived ?? false;
   late final _supervisorController = TextEditingController(
     text: widget.current?.supervisorName ?? widget.shift.supervisorName ?? '',
   );
@@ -3347,6 +3357,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
         actualWorkingTimes: widget.current?.actualWorkingTimes,
         flightAssignment: widget.current?.flightAssignment,
         supervisorName: _supervisorController.text,
+        mealAllowanceReceived: _mealAllowanceReceived,
         submissionStatus:
             widget.current?.submissionStatus ??
             WorkOvertimeSubmissionStatus.draft,
@@ -3365,6 +3376,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
       actualWorkingTimes: null,
       flightAssignment: null,
       supervisorName: null,
+      mealAllowanceReceived: false,
       submissionStatus: WorkOvertimeSubmissionStatus.draft,
       notes: null,
     ),
@@ -3577,12 +3589,20 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                 childrenPadding: const EdgeInsets.only(bottom: 8),
                 initiallyExpanded: false,
                 title: const Text('Optional details'),
-                subtitle: const Text('Supervisor, if needed'),
+                subtitle: const Text('Supervisor and meal allowance'),
                 children: [
                   const SizedBox(height: 12),
                   TextField(
                     controller: _supervisorController,
                     decoration: const InputDecoration(labelText: 'Supervisor'),
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Meal allowance received'),
+                    value: _mealAllowanceReceived,
+                    onChanged: (value) => setState(
+                      () => _mealAllowanceReceived = value ?? false,
+                    ),
                   ),
                 ],
               ),

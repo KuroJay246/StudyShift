@@ -10,6 +10,42 @@ import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  test('version 31 preserves overtime and starts meal receipts unchecked', () async {
+    final database = ScheduleDatabase.forTesting(
+      NativeDatabase.memory(
+        setup: (db) {
+          db.execute('''
+            CREATE TABLE work_overtime_rows (
+              shift_item_id TEXT NOT NULL,
+              occurrence_date TEXT NOT NULL,
+              minutes INTEGER NOT NULL,
+              is_completed INTEGER NOT NULL DEFAULT 0,
+              completed_at INTEGER,
+              actual_working_times TEXT,
+              flight_assignment TEXT,
+              supervisor_name TEXT,
+              submission_status TEXT NOT NULL DEFAULT 'draft',
+              notes TEXT,
+              PRIMARY KEY (shift_item_id, occurrence_date)
+            )
+          ''');
+          db.execute('''
+            INSERT INTO work_overtime_rows
+              (shift_item_id, occurrence_date, minutes, is_completed, notes)
+            VALUES ('synthetic-shift', '2026-11-25', 45, 1, 'Synthetic note')
+          ''');
+          db.execute('PRAGMA user_version = 31');
+        },
+      ),
+    );
+    addTearDown(database.close);
+    final row = await database.select(database.workOvertimeRows).getSingle();
+    expect(row.mealAllowanceReceived, isFalse);
+    expect(row.minutes, 45);
+    expect(row.isCompleted, isTrue);
+    expect(row.notes, 'Synthetic note');
+  });
+
   test(
     'version 29 adds work sessions and occurrence uniqueness safely',
     () async {
