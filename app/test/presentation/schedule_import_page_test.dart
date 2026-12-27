@@ -1040,7 +1040,7 @@ Synthetic Coworker,PL,PL,OFF
         await ensureImportListVisible(tester, correction);
 
         expect(
-          find.textContaining('1 shift needs review · 2 new entries selected'),
+          find.textContaining('1 shift needs review · 2 new entries ready'),
           findsOneWidget,
         );
         expect(
@@ -1060,7 +1060,7 @@ Synthetic Coworker,PL,PL,OFF
         await tester.pumpAndSettle();
         expect(
           find.text(
-            'Keep this code if it matches your roster, or enter the correct one.',
+            'Enter the code for this date. Select it under Shift codes to keep it in Work Directory.',
           ),
           findsOneWidget,
         );
@@ -1112,8 +1112,8 @@ Synthetic Coworker,PL,PL,OFF
         expect(
           find.text(
             supplyTimes
-                ? '3 new entries selected · 1 shift code selected'
-                : '2 new entries selected · 1 skipped',
+                ? '3 new entries ready · 1 code for Work Directory'
+                : '2 new entries ready · 1 shift skipped',
           ),
           findsOneWidget,
         );
@@ -1127,6 +1127,9 @@ Synthetic Coworker,PL,PL,OFF
           await tester.tap(checkbox);
           await tester.pumpAndSettle();
           expect(find.textContaining('0 of 1 selected'), findsOneWidget);
+          await jumpToSmartImportListStart(tester);
+          expect(find.text('3 new entries ready'), findsOneWidget);
+          expect(find.textContaining('1 code for Work Directory'), findsNothing);
         }
         await tester.ensureVisible(find.text('Save changes'));
         await tester.tap(find.text('Save changes'));
@@ -6488,16 +6491,30 @@ Synthetik Coworker,A1,A1,A1
           )
           .first,
     );
-    // The fixed Continue button sits beneath the scrollable employee list.
-    // Keep the selected row above that footer so the tap reaches the radio
-    // tile rather than the button when the picker is at a short viewport.
-    await tester.drag(
-      find.byKey(const ValueKey('smart-import-employee-list')),
-      const Offset(0, -160),
-    );
+    final search = find.byKey(const ValueKey('smart-import-employee-search'));
+    final next = find.byKey(const ValueKey('smart-import-continue-employee'));
+    await tester.ensureVisible(search);
+    await tester.enterText(search, ' lEe ');
+    await tester.pumpAndSettle();
+    expect(find.byType(RadioListTile<String>), findsNWidgets(2));
+    await tester.enterText(search, 'staff-1');
+    await tester.pumpAndSettle();
+    expect(find.byType(RadioListTile<String>), findsOneWidget);
+    expect(tester.widget<FilledButton>(next).onPressed, isNull);
+    await tester.ensureVisible(employeeOption);
     await tester.pumpAndSettle();
     await tester.tap(employeeOption);
     await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
+    await tester.enterText(search, 'STAFF-2');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(next).onPressed, isNull);
+    await tester.enterText(search, 'no-match');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No match.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear employee search'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
     await tester.ensureVisible(
       find.byKey(const ValueKey('smart-import-continue-employee')),
     );

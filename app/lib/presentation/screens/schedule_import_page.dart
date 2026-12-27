@@ -236,7 +236,7 @@ class _RosterCellCorrectionDialogState
                   ? 'Choose the code on your roster or type it below.'
                   : review.alternatives.length == 1
                   ? 'Check the code against your roster or select the suggestion.'
-                  : 'Keep this code if it matches your roster, or enter the correct one.',
+                  : 'Enter the code for this date. Select it under Shift codes to keep it in Work Directory.',
             ),
             if (review.alternatives.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -516,6 +516,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   Map<String, String> _pendingHeaderMapping = const {};
   List<EmployeeImportChoice> _pendingEmployees = const [];
   String? _selectedEmployeeKey;
+  final _employeeSearch = TextEditingController();
   RosterGridDetection? _rosterDetection;
   ScheduleImportPreview? _supplementalTimetablePreview;
   RosterLegendDetection? _rosterLegendDetection;
@@ -2422,6 +2423,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         setState(() {
           _pendingHeaderMapping = mapping;
           _pendingEmployees = employees;
+          _employeeSearch.clear();
           _selectedEmployeeKey = null;
           _step = _SmartImportStep.chooseStaff;
         });
@@ -5800,7 +5802,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   Widget _buildEmployeeRowPage() {
-    final selected = _selectedEmployeeKey;
+    final query = _employeeSearch.text.trim().toLowerCase();
+    final employees = query.isEmpty
+        ? _pendingEmployees
+        : _pendingEmployees.where((employee) =>
+            employee.name.toLowerCase().contains(query) ||
+            employee.identityValue.toLowerCase().contains(query),
+          ).toList(growable: false);
+    // Filtering never chooses someone or advances with a hidden selection.
+    final selected = employees.any((e) => e.selectionKey == _selectedEmployeeKey)
+        ? _selectedEmployeeKey
+        : null;
     return Scaffold(
       appBar: _smartImportAppBar(onBack: _goBackOneStep),
       body: SafeArea(
@@ -5821,38 +5833,58 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Choose the employee whose shifts belong in your schedule. Other employees’ shifts stay out of your calendar.',
+                    'Choose the employee whose shifts belong in your schedule. '
+                    'For duplicate names, map a staff ID in Optional fields.',
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'If names repeat, map a staff ID or a context that distinguishes them (such as team) in Optional fields.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 16),
-                  Card(
-                    child: RadioGroup<String>(
-                      groupValue: selected,
-                      onChanged: (value) =>
-                          setState(() => _selectedEmployeeKey = value),
-                      child: Column(
-                        children: [
-                          for (final employee in _pendingEmployees)
-                            RadioListTile<String>(
-                              key: ValueKey(
-                                'smart-import-employee-${employee.widgetKeySuffix}',
-                              ),
-                              value: employee.selectionKey,
-                              title: Text(employee.label),
-                              subtitle: Text(
-                                employee.sourceRows.length > 1
-                                    ? 'Source rows ${employee.sourceRows.map((row) => row.replaceFirst('Row ', '')).join(', ')}'
-                                    : employee.sourceRows.single,
-                              ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('smart-import-employee-search'),
+                    controller: _employeeSearch,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'Search by name or staff ID',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _employeeSearch.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear employee search',
+                              onPressed: () => setState(_employeeSearch.clear),
+                              icon: const Icon(Icons.clear),
                             ),
-                        ],
-                      ),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  if (employees.isEmpty)
+                    const Text(
+                      'No match. Try another name or check the staff ID column.',
+                    )
+                  else
+                    Card(
+                      child: RadioGroup<String>(
+                        groupValue: selected,
+                        onChanged: (value) =>
+                            setState(() => _selectedEmployeeKey = value),
+                        child: Column(
+                          children: [
+                            for (final employee in employees)
+                              RadioListTile<String>(
+                                key: ValueKey(
+                                  'smart-import-employee-${employee.widgetKeySuffix}',
+                                ),
+                                value: employee.selectionKey,
+                                title: Text(employee.label),
+                                subtitle: Text(
+                                  employee.sourceRows.length > 1
+                                      ? 'Source rows ${employee.sourceRows.map((row) => row.replaceFirst('Row ', '')).join(', ')}'
+                                      : employee.sourceRows.single,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -6020,8 +6052,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .length;
     final rosterCounts = <String>[
       if (selectedNewEntries > 0)
-        '$selectedNewEntries new ${selectedNewEntries == 1 ? 'entry' : 'entries'} selected',
-      if (skippedCells > 0) '$skippedCells skipped',
+        '$selectedNewEntries new ${selectedNewEntries == 1 ? 'entry' : 'entries'} ready',
+      if (skippedCells > 0) '$skippedCells ${skippedCells == 1 ? 'shift' : 'shifts'} skipped',
     ];
     final issueSummary = <String>[
       if (pendingRosterReviewCount > 0)
@@ -6038,7 +6070,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (_unresolvedRosterCells.isNotEmpty) ...[
         ...rosterCounts,
         if (selectedDefinitions > 0)
-          '$selectedDefinitions shift ${selectedDefinitions == 1 ? 'code' : 'codes'} selected',
+          '$selectedDefinitions ${selectedDefinitions == 1 ? 'code' : 'codes'} for Work Directory',
       ] else if (scheduleRows.isNotEmpty)
         '${scheduleRows.length} schedule $scheduleItemNoun ready to review',
       if (relationshipOnlyCount > 0)
@@ -7295,6 +7327,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _elapsedLabel.dispose();
     _processingTimer?.cancel();
     if (_draftReady && _hasStagedImport) unawaited(_persistDraft());
+    _employeeSearch.dispose();
     _rosterStaffSearchController.dispose();
     _reviewScrollController.dispose();
     super.dispose();
