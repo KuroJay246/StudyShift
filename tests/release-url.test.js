@@ -118,7 +118,7 @@ test('renders a validated schema-v2 release without exposing internal build code
   assert.doesNotMatch(elements.get('downloadStatus').textContent, /62024/);
 });
 
-test('serves the current 0.4.18 manifest through its direct Drive URL', async () => {
+test('serves the current 0.4.19 manifest through its direct Drive URL', async () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(__dirname, '..', 'release.json'), 'utf8'),
   );
@@ -129,16 +129,16 @@ test('serves the current 0.4.18 manifest through its direct Drive URL', async ()
   );
 
   assert.equal(elements.get('driveFallback').href,
-    'https://drive.google.com/file/d/1GmoHVrC3JItzuDhaMErP92JQUtZ2J0VL/view');
-  assert.equal(manifest.version, '0.4.18');
-  assert.equal(manifest.versionCode, 62245);
+    'https://drive.google.com/file/d/1c4WHkPvxQ_8D_kLT2jwEIHQTcIDUEZP9/view');
+  assert.equal(manifest.version, '0.4.19');
+  assert.equal(manifest.versionCode, 62248);
   assert.equal(
     manifest.apkUrl,
-    'https://drive.usercontent.google.com/download?id=1GmoHVrC3JItzuDhaMErP92JQUtZ2J0VL&export=download&confirm=t',
+    'https://drive.usercontent.google.com/download?id=1c4WHkPvxQ_8D_kLT2jwEIHQTcIDUEZP9&export=download&confirm=t',
   );
   assert.equal(link.href, manifest.apkUrl);
   assert.equal(link.attributes['aria-disabled'], undefined);
-  assert.equal(elements.get('releaseVersion').textContent, 'Version 0.4.18');
+  assert.equal(elements.get('releaseVersion').textContent, 'Version 0.4.19');
 });
 
 test('rejects schema-v2 manifests with invalid package identity or artifact metadata', async (t) => {
@@ -256,7 +256,7 @@ test('the download page keeps release information concise and manifest-driven', 
   assert.doesNotMatch(html, /studyshift-approved-mark\.png/);
   assert.doesNotMatch(html, /studyshift-symbol\.svg/);
   assert.match(html, /studyshift-wordmark\.svg\?v=20261205-mark2/);
-  assert.match(html, /release\.js\?v=20261221-visitor/);
+  assert.match(html, /release\.js\?v=20261227-counts/);
   assert.match(html, /id="downloadLink"/);
   assert.match(html, /id="releaseNotes"/);
   assert.match(html, /id="fileSize"/);

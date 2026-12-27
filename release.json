@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.18",
-  "releaseDate": "2026-12-23",
+  "version": "0.4.19",
+  "releaseDate": "2026-12-27",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62245,
+  "versionCode": 62248,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1GmoHVrC3JItzuDhaMErP92JQUtZ2J0VL&export=download&confirm=t",
-  "apkSha256": "771e738558155865c286aead6bf16a916bb65e15770b0745f09f2da1df35fc8c",
-  "apkSizeBytes": 57670068,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1c4WHkPvxQ_8D_kLT2jwEIHQTcIDUEZP9&export=download&confirm=t",
+  "apkSha256": "272b39a01b178be0450154cd7ac75cb13f1c74c8f146c368018665347b671d5d",
+  "apkSizeBytes": 57693692,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Smart Import saves selected shifts even when you skip a code or the roster repeats one.",
-    "Work Directory matches spaced shift codes and shows the latest roster times.",
-    "Mark a meal allowance as received in overtime without changing your hours.",
-    "Next event shows when its countdown was last updated.",
-    "StudyShift checks again if Android takes longer to finish an update. If you land on the home screen after installation, tap StudyShift to reopen it."
+    "Delayed reminders now disappear when the event ends. Expired reminders stay silent.",
+    "Smart Import processes large roster files in the background and makes progress easier to read.",
+    "Work Directory handles long shift codes and announces search results.",
+    "You can opt in to monthly installation counts in Security & privacy. This is off by default and sends no schedule details.",
+    "If Android returns to your home screen after installing, tap StudyShift to reopen it."
   ]
 }
