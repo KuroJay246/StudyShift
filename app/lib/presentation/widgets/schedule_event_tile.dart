@@ -16,6 +16,7 @@ class ScheduleEventTile extends StatefulWidget {
     this.conflict = false,
     this.reviewTime = false,
     this.dateLabel,
+    this.showEndDayOffset = true,
     this.countdownLabel,
     this.statusLabel,
     this.isNext = false,
@@ -29,6 +30,7 @@ class ScheduleEventTile extends StatefulWidget {
   final bool conflict;
   final bool reviewTime;
   final String? dateLabel;
+  final bool showEndDayOffset;
   final String? countdownLabel;
   final String? statusLabel;
   final bool isNext;
@@ -134,8 +136,11 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
         ? 'Time needs review'
         : widget.item.intervals
               .map(
-                (interval) =>
-                    formatInterval(interval, use24Hour: widget.use24Hour),
+                (interval) => formatInterval(
+                  interval,
+                  use24Hour: widget.use24Hour,
+                  includeEndDay: widget.showEndDayOffset,
+                ),
               )
               .join(splitWork ? '\n' : ' · ');
     final semanticsLabel = <String>[

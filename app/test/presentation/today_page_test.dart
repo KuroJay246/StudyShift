@@ -758,7 +758,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Today does not duplicate a future event outside its agenda', (
+  testWidgets('empty Today shows the next event once with its actual date', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -805,9 +805,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('QA next-day shift'), findsNothing);
-    expect(find.text('Next up'), findsNothing);
-    expect(find.text('Nothing planned today'), findsOneWidget);
+    expect(find.text('QA next-day shift'), findsOneWidget);
+    expect(find.text('Next up'), findsOneWidget);
+    expect(find.text('Nothing scheduled today.'), findsOneWidget);
+    final context = tester.element(find.byType(TodayPage));
+    final date = MaterialLocalizations.of(context).formatShortDate(
+      DateTime(tomorrow.year, tomorrow.month, tomorrow.day),
+    );
+    expect(find.textContaining(date), findsOneWidget);
+    expect(find.text('0 events'), findsOneWidget);
   });
 
   testWidgets('shows one clear empty state on an empty day', (tester) async {
@@ -841,7 +847,7 @@ void main() {
 
     expect(find.text('Next up'), findsNothing);
     expect(find.text('Good Morning'), findsOneWidget);
-    expect(find.text('Nothing planned today'), findsOneWidget);
+    expect(find.text('Nothing scheduled today.'), findsOneWidget);
     expect(find.text('Your schedule is saved on this device.'), findsNothing);
     final todayList = tester.widget<CustomScrollView>(
       find.byKey(const ValueKey('today-schedule-list')),
@@ -899,7 +905,7 @@ void main() {
 
     final headerBottom = tester.getBottomLeft(find.text('Today’s schedule')).dy;
     final emptyStateCenter = tester
-        .getCenter(find.text('Nothing planned today'))
+        .getCenter(find.text('Nothing scheduled today.'))
         .dy;
 
     expect(
@@ -1008,11 +1014,23 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Available'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.textContaining('Available')).dy,
+      lessThan(tester.getTopLeft(find.text('Synthetic afternoon shift')).dy),
+    );
     expect(find.text('Plan 60-minute study block'), findsNothing);
     expect(
       await container.read(scheduleRepositoryProvider).getItems(),
       hasLength(1),
     );
+    await WorkSessionRepository(database).startUnscheduled(
+      title: 'Synthetic call-out',
+      category: WorkCategory.callOut,
+      startedAt: DateTime(today.year, today.month, today.day, 8).toUtc(),
+      occurrenceDate: today,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Available'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -2308,7 +2326,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1300));
 
     expect(find.text('Goodnight'), findsOneWidget);
-    expect(find.text('Nothing planned tonight'), findsOneWidget);
+    expect(find.text('Nothing scheduled today.'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (widget) =>
@@ -2318,7 +2336,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Nothing planned today'), findsNothing);
+    expect(find.text('Nothing planned tonight'), findsNothing);
     expect(TodayHero.isNightForHour(21), isTrue);
     expect(TodayHero.isNightForHour(20), isTrue);
     expect(TodayHero.isNightForHour(19), isTrue);
@@ -2383,7 +2401,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Goodnight'), findsOneWidget);
-      expect(find.text('Nothing planned tonight'), findsOneWidget);
+      expect(find.text('Nothing scheduled today.'), findsOneWidget);
       expect(find.text('26°'), findsOneWidget);
       expect(find.byKey(const ValueKey('today-weather-moon')), findsOneWidget);
       expect(find.byKey(const ValueKey('today-weather-cloud')), findsOneWidget);

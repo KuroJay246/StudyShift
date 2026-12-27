@@ -602,7 +602,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Work overview'), findsOneWidget);
+      expect(find.text('Work overview'), findsNothing);
       expect(find.text('Hours worked'), findsOneWidget);
       expect(find.text('7h'), findsOneWidget);
       final overviewSummary = find.byKey(
@@ -639,7 +639,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('Synthetic future Tuesday shift'), findsOneWidget);
-      expect(find.textContaining('Work overview'), findsOneWidget);
+      expect(find.byKey(const ValueKey('work-overview-month-label')), findsOneWidget);
       expect(find.textContaining('This week'), findsNothing);
       expect(tester.takeException(), isNull);
     },

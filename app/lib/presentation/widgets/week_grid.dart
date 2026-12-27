@@ -9,7 +9,13 @@ import '../schedule_format.dart';
 import 'schedule_event_tile.dart';
 import 'shift_icon.dart';
 
-typedef _TimedWeekBlock = ({EventOccurrence occurrence, int start, int end});
+typedef _TimedWeekBlock = ({
+  EventOccurrence occurrence,
+  int start,
+  int end,
+  bool carryIn,
+  bool carryOut,
+});
 typedef _TimedWeekLane = ({_TimedWeekBlock block, int lane, int laneCount});
 
 const double _minimumWeekOverlapLaneWidth = 72;
@@ -31,6 +37,57 @@ double weekGridInitialScrollOffset({
   return (minute / 60 * hourHeight - hourHeight).clamp(0, double.infinity);
 }
 
+class CalendarDateMarkers extends StatelessWidget {
+  const CalendarDateMarkers({
+    super.key,
+    required this.events,
+    required this.conflict,
+    this.onPrimary = false,
+  });
+
+  final List<EventOccurrence> events;
+  final bool conflict;
+  final bool onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Theme.of(context).extension<SchedulePalette>()!;
+    final scheme = Theme.of(context).colorScheme;
+    final marks = <(IconData, Color)>{
+      if (conflict) (Icons.warning_rounded, scheme.error),
+      for (final event in events)
+        if (event.item.isDayOff)
+          (Icons.remove_circle_outline_rounded, scheme.onSurfaceVariant)
+        else if (event.item.workCategory == WorkCategory.training)
+          (Icons.change_history_rounded, palette.training)
+        else
+          switch (event.item.kind) {
+            ScheduleKind.work => (Icons.circle, palette.work),
+            ScheduleKind.classSession => (Icons.square, palette.school),
+            ScheduleKind.deadline => (Icons.diamond, palette.deadline),
+            ScheduleKind.personal => (Icons.circle_outlined, palette.personal),
+          },
+    };
+    return SizedBox(
+      height: 10,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (icon, color) in marks.take(3))
+              Icon(
+                icon,
+                size: icon == Icons.circle || icon == Icons.square ? 7 : 10,
+                color: onPrimary ? scheme.onPrimary : color,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class WeekGrid extends StatefulWidget {
   const WeekGrid({
     super.key,
@@ -38,6 +95,7 @@ class WeekGrid extends StatefulWidget {
     required this.focusDate,
     required this.occurrences,
     required this.conflictedIds,
+    this.conflictedOccurrences,
     required this.use24Hour,
     required this.onSelect,
     this.onFocusDateChanged,
@@ -46,6 +104,11 @@ class WeekGrid extends StatefulWidget {
   final CivilDate focusDate;
   final List<EventOccurrence> occurrences;
   final Set<String> conflictedIds;
+  final Set<(String, CivilDate)>? conflictedOccurrences;
+
+  bool hasConflict(EventOccurrence event) =>
+      conflictedOccurrences?.contains((event.item.id, event.date)) ??
+      conflictedIds.contains(event.item.id);
   final bool use24Hour;
   final ValueChanged<EventOccurrence> onSelect;
   final ValueChanged<CivilDate>? onFocusDateChanged;
@@ -105,7 +168,14 @@ class _WeekGridState extends State<WeekGrid> {
         final start = day == startDate ? interval.startMinute : 0;
         final end = day == endDate ? interval.endMinute : 1440;
         if (end > start) {
-          blocks.add((occurrence: occurrence, start: start, end: end));
+          blocks.add((
+            occurrence: occurrence,
+            start: start,
+            end: end,
+            carryIn: day != startDate,
+            carryOut: day != endDate &&
+                (interval.endMinute != 0 || day.addDays(1) != endDate),
+          ));
         }
       }
     }
@@ -170,9 +240,7 @@ class _WeekGridState extends State<WeekGrid> {
                             return ScheduleEventTile(
                               item: occurrence.item,
                               use24Hour: widget.use24Hour,
-                              conflict: widget.conflictedIds.contains(
-                                occurrence.item.id,
-                              ),
+                              conflict: widget.hasConflict(occurrence),
                               onTap: () {
                                 Navigator.of(sheetContext).pop();
                                 widget.onSelect(occurrence);
@@ -330,8 +398,9 @@ class _WeekGridState extends State<WeekGrid> {
     final hourHeight = weekGridHourHeight(size.height);
     final dayHeaderHeight = MediaQuery.textScalerOf(context)
         .scale(72)
-        .clamp(56.0, double.infinity);
+        .clamp(70.0, double.infinity);
     final days = [for (var i = 0; i < 7; i++) widget.weekStart.addDays(i)];
+    final byDay = {for (final day in days) day: _eventsForDay(day)};
     final today = CivilDate.fromDateTime(DateTime.now());
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -398,7 +467,13 @@ class _WeekGridState extends State<WeekGrid> {
                                       ),
                                   selected: day == widget.focusDate,
                                   button: true,
-                                  hint: day == today ? 'Today' : null,
+                                  hint: [
+                                    if (day == today) 'Today',
+                                    if (byDay[day]!.isNotEmpty)
+                                      '${byDay[day]!.length} events',
+                                    if (byDay[day]!.any(widget.hasConflict))
+                                      'Schedule conflict',
+                                  ].join(', '),
                                   onTap: () => _showDayAgenda(context, day),
                                   child: ExcludeSemantics(
                                     child: Column(
@@ -416,7 +491,7 @@ class _WeekGridState extends State<WeekGrid> {
                                             child: Padding(
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                    horizontal: 8,
+                                                  horizontal: 2,
                                                     vertical: 2,
                                                   ),
                                               child: Column(
@@ -478,6 +553,12 @@ class _WeekGridState extends State<WeekGrid> {
                                                                       .onPrimary
                                                                 : null,
                                                           ),
+                                                    ),
+                                                  ),
+                                                  CalendarDateMarkers(
+                                                    events: byDay[day]!,
+                                                    conflict: byDay[day]!.any(
+                                                      widget.hasConflict,
                                                     ),
                                                   ),
                                                 ],
@@ -839,13 +920,18 @@ class _WeekGridState extends State<WeekGrid> {
     final overlapLabel = laneCount > 1
         ? ', overlap lane ${lane + 1} of $laneCount'
         : '';
-    final isConflicted = widget.conflictedIds.contains(occurrence.item.id);
+    final continuation = [
+      if (block.carryIn) 'From previous day',
+      if (block.carryOut) 'Continues tomorrow',
+    ].join(' · ');
+    final isConflicted = widget.hasConflict(occurrence);
     final conflictLabel = isConflicted ? ', schedule conflict' : '';
     // A short overlap lane can fit its normal title and time at the default
     // font size but overflow once Android enlarges text. Its semantics label
     // still exposes the complete title and interval in compact mode.
     final compactHeight =
-        height < 72 * MediaQuery.textScalerOf(context).scale(1);
+        height < (continuation.isEmpty ? 72 : 90) *
+            MediaQuery.textScalerOf(context).scale(1);
     return Positioned(
       left: left,
       top: top + 2,
@@ -857,7 +943,8 @@ class _WeekGridState extends State<WeekGrid> {
         excludeSemantics: true,
         label:
             '${scheduleKindName(occurrence.item.kind)}: ${occurrence.item.title}, '
-            '$dateLabel, $startLabel – $endLabel$overlapLabel$conflictLabel',
+            '$dateLabel, $startLabel – $endLabel$overlapLabel$conflictLabel'
+            '${continuation.isEmpty ? '' : ', $continuation'}',
         child: Material(
           color: color,
           shape: RoundedRectangleBorder(
@@ -915,7 +1002,11 @@ class _WeekGridState extends State<WeekGrid> {
                               child: Align(
                                 alignment: Alignment.topLeft,
                                 child: Text(
-                                  occurrence.item.title,
+                                  block.carryIn
+                                      ? '↳ ${occurrence.item.title}'
+                                      : block.carryOut
+                                      ? '→ ${occurrence.item.title}'
+                                      : occurrence.item.title,
                                   maxLines: 1,
                                   softWrap: false,
                                   overflow: TextOverflow.ellipsis,
@@ -944,21 +1035,31 @@ class _WeekGridState extends State<WeekGrid> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          occurrence.item.title,
-                          maxLines: width < 104
-                              ? 2
-                              : allowExpandedTitle && height >= 192
-                              ? null
-                              : 3,
-                          softWrap: true,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: ink,
-                                fontWeight: FontWeight.w700,
-                              ),
+                        Flexible(
+                          child: Text(
+                            occurrence.item.title,
+                            maxLines: width < 104
+                                ? 2
+                                : allowExpandedTitle && height >= 192
+                                ? null
+                                : 3,
+                            softWrap: true,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  color: ink,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
                         ),
+                        if (continuation.isNotEmpty)
+                          Text(
+                            continuation,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: ink),
+                          ),
                         if (height > 72)
                           Text(
                             width < 104 || columnWidth <= 124

@@ -22,7 +22,6 @@ import '../../domain/work_directory_preferences.dart';
 import '../../data/preferences_repository.dart';
 import '../../data/weather_repository.dart';
 import '../../data/open_meteo_weather_service.dart';
-import '../app_theme.dart';
 import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
 import '../study_terminology.dart';
@@ -212,8 +211,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
   @override
   Widget build(BuildContext context) {
     final items = ref.watch(scheduleItemsProvider);
-    final workSessions =
-        ref.watch(workSessionsProvider).asData?.value ?? const <WorkSession>[];
+    final sessionData = ref.watch(workSessionsProvider).asData;
+    final workSessions = sessionData?.value ?? const <WorkSession>[];
     final preferences = ref.watch(appPreferencesProvider).value;
     return items.when(
       loading: () => const _PageLoading(),
@@ -415,9 +414,32 @@ class _TodayPageState extends ConsumerState<TodayPage>
             pendingPlace != null &&
             (weatherReadingValue == null ||
                 !_sameWeatherPlace(pendingPlace, weatherReadingValue.place));
-        final isNight = weatherReadingValue == null
-            ? TodayHero.isNightForHour(now.hour)
-            : !weatherReadingValue.snapshot.isDay;
+        final showAvailability = !isToday ||
+            (sessionData != null &&
+                !workSessions.any((session) => session.isActive || session.isPaused));
+        final later = isToday &&
+                agendaOccurrences.isEmpty &&
+                next != null &&
+                next.occurrence.date.compareTo(today) > 0
+            ? next.occurrence
+            : null;
+        String shortDate(CivilDate day) => localizations.formatShortDate(
+          DateTime(day.year, day.month, day.day),
+        );
+        bool endsTomorrow(EventOccurrence entry) =>
+            isToday &&
+            entry.date == today &&
+            entry.item.intervals.length == 1 &&
+            entry.item.intervals.single.endDayOffset == 1;
+        String? agendaDateLabel(EventOccurrence entry) {
+          if (entry.date.compareTo(selectedDay) < 0) {
+            return 'Started ${shortDate(entry.date)}';
+          }
+          if (endsTomorrow(entry)) {
+            return 'Ends tomorrow';
+          }
+          return null;
+        }
         final greetingHour = weatherReadingValue == null
             ? now.hour
             : weatherReadingValue.snapshot.localClockAt(now).hour;
@@ -552,7 +574,6 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       onChooseDay: () => _chooseDay(context),
                       onToday: () => onSelectedDateChanged(today),
                     ),
-                    SizedBox(height: compactLayout ? 4 : 14),
                     if (analysis.conflicts.isNotEmpty) ...[
                       const SizedBox(height: 16),
                       _ConflictSummaryPanel(
@@ -577,7 +598,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         ),
                       ),
                     ],
-                    SizedBox(height: compactLayout ? 8 : 24),
+                    SizedBox(height: compactLayout ? 8 : 20),
                     GuideHighlight(
                       hint: 'Your schedule for the selected day',
                       inset: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -601,6 +622,14 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         ],
                       ),
                     ),
+                    if (showAvailability &&
+                        availability != null &&
+                        availability.isNotEmpty &&
+                        agendaOccurrences.isNotEmpty)
+                      _AvailablePeriodsPanel(
+                        periods: availability,
+                        use24Hour: use24,
+                      ),
                     SizedBox(height: compactLayout ? 4 : 12),
                   ]),
                 ),
@@ -613,14 +642,37 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     StudyShiftSpacing.pageMargin,
                     20,
                   ),
-                  sliver: SliverToBoxAdapter(
-                    child: _TodayEmptyState(
-                      icon: Icons.calendar_today_outlined,
-                      title: isNight
-                          ? 'Nothing planned tonight'
-                          : 'Nothing planned today',
-                      detail: 'Add a shift, class, or plan when you’re ready.',
-                    ),
+                  sliver: SliverList.list(
+                    children: [
+                      if (later == null)
+                        _TodayEmptyState(
+                          icon: Icons.calendar_today_outlined,
+                          title: isToday
+                              ? 'Nothing scheduled today.'
+                              : 'Nothing scheduled for this date.',
+                          detail: 'Add a shift, class, or plan when you’re ready.',
+                        )
+                      else ...[
+                        Text(
+                          'Nothing scheduled today.',
+                          style: Theme.of(context).textTheme.bodyLarge,
+                        ),
+                        const SizedBox(height: 16),
+                        ScheduleEventTile(
+                          item: later.item,
+                          use24Hour: use24,
+                          isNext: true,
+                          statusLabel: 'Next up',
+                          dateLabel: shortDate(later.date),
+                          onTap: () => showScheduleDetails(
+                            context,
+                            ref,
+                            later.item,
+                            occurrenceDate: later.date,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 )
               else
@@ -703,13 +755,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                           reviewTime: issuesById.containsKey(
                             agendaOccurrences[index].item.id,
                           ),
-                          dateLabel:
-                              agendaOccurrences[index].date.compareTo(
-                                    selectedDay,
-                                  ) <
-                                  0
-                              ? 'Started ${localizations.formatShortDate(DateTime(agendaOccurrences[index].date.year, agendaOccurrences[index].date.month, agendaOccurrences[index].date.day))}'
-                              : null,
+                          dateLabel: agendaDateLabel(agendaOccurrences[index]),
+                          showEndDayOffset: !endsTomorrow(agendaOccurrences[index]),
                           onTap: () => showScheduleDetails(
                             context,
                             ref,
@@ -719,15 +766,6 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         ),
                         if (index < agendaOccurrences.length - 1)
                           const SizedBox(height: StudyShiftSpacing.x2),
-                      ],
-                      const SizedBox(height: 22),
-                      if (availability != null &&
-                          !(isToday && workingOccurrence != null)) ...[
-                        _AvailablePeriodsPanel(
-                          periods: availability,
-                          use24Hour: use24,
-                        ),
-                        const SizedBox(height: 22),
                       ],
                     ]),
                   ),
@@ -1374,10 +1412,10 @@ class _WeekPageState extends ConsumerState<WeekPage> {
             : weekStart.addDays(6);
         final occurrences = queries.forRange(allItems, rangeStart, rangeEnd);
         final analysis = queries.analyzeRange(allItems, rangeStart, rangeEnd);
-        final conflicts = <String>{
+        final conflicts = <(String, CivilDate)>{
           for (final conflict in analysis.conflicts) ...[
-            conflict.first.item.id,
-            conflict.second.item.id,
+            (conflict.first.item.id, conflict.first.date),
+            (conflict.second.item.id, conflict.second.date),
           ],
         };
         final use24 = preferenceUses24Hour(preferences, context);
@@ -1582,7 +1620,8 @@ class _WeekPageState extends ConsumerState<WeekPage> {
                         weekStart: weekStart,
                         focusDate: focusDate,
                         occurrences: occurrences,
-                        conflictedIds: conflicts,
+                        conflictedIds: const {},
+                        conflictedOccurrences: conflicts,
                         use24Hour: use24,
                         onFocusDateChanged: widget.onFocusDateChanged,
                         onSelect: (occurrence) => showScheduleDetails(
@@ -1632,14 +1671,17 @@ class _MonthCalendar extends StatelessWidget {
   final CivilDate focusDate;
   final List<EventOccurrence> occurrences;
   final List<EventOccurrence> selectedOccurrences;
-  final Set<String> conflictedIds;
+  final Set<(String, CivilDate)> conflictedIds;
   final bool use24Hour;
   final ValueChanged<CivilDate> onSelectDate;
   final ValueChanged<EventOccurrence> onSelectEvent;
 
   @override
   Widget build(BuildContext context) {
-    final palette = Theme.of(context).extension<SchedulePalette>()!;
+    final today = CivilDate.fromDateTime(DateTime.now());
+    final cellCount = ((month.weekday - 1 + month.daysInMonth + 6) ~/ 7) * 7;
+    bool hasConflict(EventOccurrence event) =>
+        conflictedIds.contains((event.item.id, event.date));
     const weekdays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
     final localizations = MaterialLocalizations.of(context);
     final dayEvents = <CivilDate, List<EventOccurrence>>{};
@@ -1650,7 +1692,8 @@ class _MonthCalendar extends StatelessWidget {
         )
         .toList(growable: false);
     final monthSummary = _monthSummary(monthOccurrences);
-    for (final day in List.generate(42, (index) => firstDay.addDays(index))) {
+    for (var index = 0; index < cellCount; index++) {
+      final day = firstDay.addDays(index);
       dayEvents[day] = occurrences.where((entry) {
         if (entry.item.hasNoTime) return entry.date == day;
         return entry.item.intervals.any((interval) {
@@ -1665,7 +1708,9 @@ class _MonthCalendar extends StatelessWidget {
     final dateLabel = localizations.formatFullDate(
       DateTime(focusDate.year, focusDate.month, focusDate.day),
     );
-    final compactHeight = MediaQuery.sizeOf(context).height < 500;
+    final compactHeight = MediaQuery.sizeOf(context).height < 750 ||
+        MediaQuery.sizeOf(context).width >= 550 ||
+        MediaQuery.textScalerOf(context).scale(16) > 20;
     final monthContents = <Widget>[
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1687,10 +1732,10 @@ class _MonthCalendar extends StatelessWidget {
         crossAxisCount: 7,
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
-        childAspectRatio: 1.05,
+        mainAxisExtent: MediaQuery.textScalerOf(context).scale(22) + 26,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         children: [
-          for (var index = 0; index < 42; index++)
+          for (var index = 0; index < cellCount; index++)
             Builder(
               builder: (context) {
                 final day = firstDay.addDays(index);
@@ -1701,7 +1746,10 @@ class _MonthCalendar extends StatelessWidget {
                   button: true,
                   selected: day == focusDate,
                   label:
-                      '${localizations.formatFullDate(DateTime(day.year, day.month, day.day))}, ${events.length} events',
+                      '${localizations.formatFullDate(DateTime(day.year, day.month, day.day))}, ${events.length} events'
+                      '${day == today ? ', Today' : ''}'
+                      '${events.any(hasConflict) ? ', Schedule conflict' : ''}'
+                      '${events.any((event) => event.item.isDayOff) ? ', Day off' : ''}',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(14),
                     onTap: () => onSelectDate(day),
@@ -1710,6 +1758,9 @@ class _MonthCalendar extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: day == focusDate
                             ? Theme.of(context).colorScheme.primary
+                            : null,
+                        border: day == today && day != focusDate
+                            ? Border.all(color: Theme.of(context).colorScheme.primary)
                             : null,
                         borderRadius: BorderRadius.circular(14),
                       ),
@@ -1734,35 +1785,10 @@ class _MonthCalendar extends StatelessWidget {
                                 ),
                           ),
                           const SizedBox(height: 3),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              for (final kind
-                                  in ScheduleKind.values
-                                      .where(
-                                        (kind) => events.any(
-                                          (event) => event.item.kind == kind,
-                                        ),
-                                      )
-                                      .take(3))
-                                Container(
-                                  width: 5,
-                                  height: 5,
-                                  margin: const EdgeInsets.symmetric(
-                                    horizontal: 1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: switch (kind) {
-                                      ScheduleKind.work => palette.work,
-                                      ScheduleKind.classSession =>
-                                        palette.school,
-                                      ScheduleKind.personal => palette.personal,
-                                      ScheduleKind.deadline => palette.deadline,
-                                    },
-                                  ),
-                                ),
-                            ],
+                          CalendarDateMarkers(
+                            events: events,
+                            conflict: events.any(hasConflict),
+                            onPrimary: day == focusDate,
                           ),
                         ],
                       ),
@@ -1836,7 +1862,7 @@ class _MonthCalendar extends StatelessWidget {
               return ScheduleEventTile(
                 item: occurrence.item,
                 use24Hour: use24Hour,
-                conflict: conflictedIds.contains(occurrence.item.id),
+                conflict: hasConflict(occurrence),
                 onTap: () => onSelectEvent(occurrence),
               );
             },
@@ -1944,6 +1970,7 @@ class _ScheduleCollectionPageState
   late CivilDate _selectedOverviewMonth;
   late CivilDate _lastCurrentMonth;
   final _filterScroll = ScrollController();
+  final _filterKeys = <String, GlobalKey>{};
   Timer? _clockRefresh;
 
   DateTime _now() => widget.clock?.call() ?? DateTime.now();
@@ -2541,6 +2568,7 @@ class _ScheduleCollectionPageState
               if (entry.date != today) return false;
               final key = '${entry.item.id}|${entry.date}';
               if (completedOccurrenceKeys.contains(key) ||
+                  startedSessionOccurrenceKeys.contains(key) ||
                   activeOccurrenceKeys.contains(key) ||
                   overtimeFor(entry) > 0) {
                 return false;
@@ -2555,11 +2583,12 @@ class _ScheduleCollectionPageState
                   total +
                   WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
             );
-        final pastUnconfirmedRosteredShiftMinutes = rosteredWorkOccurrences
+        final pendingRoster = rosteredWorkOccurrences
             .where((entry) {
               if (entry.date.compareTo(today) > 0) return false;
               final key = '${entry.item.id}|${entry.date}';
               if (completedOccurrenceKeys.contains(key) ||
+                  startedSessionOccurrenceKeys.contains(key) ||
                   activeOccurrenceKeys.contains(key)) {
                 return false;
               }
@@ -2568,7 +2597,8 @@ class _ScheduleCollectionPageState
               return intervals.isNotEmpty &&
                   intervals.every((interval) => !interval.end.isAfter(now));
             })
-            .fold<int>(
+            .toList(growable: false);
+        final pastUnconfirmedRosteredShiftMinutes = pendingRoster.fold<int>(
               0,
               (total, entry) =>
                   total +
@@ -2613,6 +2643,7 @@ class _ScheduleCollectionPageState
 
         var overtimeMinutes = 0;
         var unconfirmedOvertimeMinutes = 0;
+        final pendingExtra = <(EventOccurrence, int)>[];
         var creditedAdditionalMinutes = 0;
         var premiumEligibleMinutes = 0;
         var standardRateTopUpMinutes = 0;
@@ -2666,6 +2697,7 @@ class _ScheduleCollectionPageState
             final isActive = startedSessionOccurrenceKeys.contains(statusKey);
             if (!isActive && !completedOccurrenceKeys.contains(statusKey)) {
               unconfirmedOvertimeMinutes += loggedOvertime;
+              if (loggedOvertime > 0) pendingExtra.add((entry, loggedOvertime));
               continue;
             }
             final intervals =
@@ -2771,6 +2803,7 @@ class _ScheduleCollectionPageState
               dailyEmployerNames[dailyKey] = employer;
             } else {
               unconfirmedOvertimeMinutes += minutes;
+              if (minutes > 0) pendingExtra.add((entry, minutes));
             }
           } else if (category == WorkCategory.training) {
             final key = '${entry.item.id}|${entry.date}';
@@ -2864,6 +2897,88 @@ class _ScheduleCollectionPageState
           return 'Not marked complete';
         }
 
+        String? historyHoursLabel(EventOccurrence entry) {
+          if (widget.kind != ScheduleKind.work || !isShift(entry)) return null;
+          if (activeFilter == 'Overtime') return overtimeHoursLabel(entry);
+          final tracked = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+            item: entry.item,
+            occurrenceDate: entry.date,
+            sessions: workSessions,
+            now: now,
+          );
+          final scheduled = WorkHoursSummary.sumIntervalMinutes(entry.item.intervals);
+          return [
+            if (entry.item.workCategory == WorkCategory.callOut) 'Call-out',
+            shiftStatus(entry),
+            if (tracked != null)
+              '${_hoursLabel(tracked)} tracked'
+            else
+              '${_hoursLabel(scheduled)} rostered',
+          ].join(' · ');
+        }
+
+        Widget pendingReview(String label, List<(EventOccurrence, int)> rows) {
+          return TextButton(
+            onPressed: () async {
+              final selected = await showModalBottomSheet<EventOccurrence>(
+                context: context,
+                isScrollControlled: true,
+                showDragHandle: true,
+                builder: (sheet) => SafeArea(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(sheet).height * .72,
+                    ),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: rows.length + 1,
+                      itemBuilder: (_, index) {
+                        if (index == 0) {
+                          return ListTile(
+                            title: Text(label),
+                            subtitle: Text(monthTitle),
+                            trailing: const CloseButton(),
+                          );
+                        }
+                        final (entry, minutes) = rows[index - 1];
+                        return ListTile(
+                          title: Text(scheduleDisplayTitle(entry.item)),
+                          subtitle: Text([
+                            reportDate(entry.date),
+                            if (entry.item.workCategory == WorkCategory.callOut)
+                              'Call-out',
+                            for (final block in entry.item.intervals)
+                              formatInterval(block, use24Hour: use24),
+                            _hoursLabel(minutes),
+                          ].join(' · ')),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => Navigator.pop(sheet, entry),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              );
+              if (selected == null || !context.mounted) return;
+              showScheduleDetails(
+                context,
+                ref,
+                selected.item,
+                occurrenceDate: selected.date,
+              );
+            },
+            child: Row(
+              children: [
+                const Icon(Icons.pending_actions_outlined, size: 20),
+                const SizedBox(width: 8),
+                Expanded(child: Text(label)),
+                const SizedBox(width: 8),
+                const Text('Review'),
+              ],
+            ),
+          );
+        }
+
         return ListView(
           padding: const EdgeInsets.fromLTRB(
             StudyShiftSpacing.pageMargin,
@@ -2873,17 +2988,6 @@ class _ScheduleCollectionPageState
           ),
           children: [
             if (widget.kind == ScheduleKind.work) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Work overview',
-                      style: Theme.of(context).textTheme.titleLarge
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ],
-              ),
               Row(
                 children: [
                   IconButton(
@@ -2929,13 +3033,12 @@ class _ScheduleCollectionPageState
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
+                    horizontal: 4,
+                    vertical: 2,
                   ),
-                  child: Row(
+                  child: _WorkMetrics(
                     children: [
-                      Expanded(
-                        child: _WorkSummary(
+                        _WorkSummary(
                           label: 'Hours worked',
                           value: _hoursLabel(totalWorkMinutes),
                           onTap: () => _showWorkSummarySheet(
@@ -3014,13 +3117,7 @@ class _ScheduleCollectionPageState
                             ],
                           ),
                         ),
-                      ),
-                      const SizedBox(
-                        height: 36,
-                        child: VerticalDivider(width: 1, thickness: 1),
-                      ),
-                      Expanded(
-                        child: _WorkSummary(
+                        _WorkSummary(
                           label: 'Shifts & call-outs',
                           value: '$shiftCount',
                           onTap: () {
@@ -3113,13 +3210,7 @@ class _ScheduleCollectionPageState
                             );
                           },
                         ),
-                      ),
-                      const SizedBox(
-                        height: 36,
-                        child: VerticalDivider(width: 1, thickness: 1),
-                      ),
-                      Expanded(
-                        child: _WorkSummary(
+                        _WorkSummary(
                           label: 'Training',
                           value: _hoursLabel(trainingMinutes),
                           onTap: () => _showWorkSummarySheet(
@@ -3154,21 +3245,23 @@ class _ScheduleCollectionPageState
                             ],
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
               ),
-              if (pastUnconfirmedRosteredShiftMinutes > 0) ...[
-                const SizedBox(height: 6),
-                Text(
-                  '${_hoursLabel(pastUnconfirmedRosteredShiftMinutes)} from past shifts '
-                  'excluded until confirmed.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+              if (pastUnconfirmedRosteredShiftMinutes > 0)
+                pendingReview(
+                  '${_hoursLabel(pastUnconfirmedRosteredShiftMinutes)} rostered awaiting confirmation',
+                  [
+                    for (final entry in pendingRoster)
+                      (entry, WorkHoursSummary.sumIntervalMinutes(entry.item.intervals)),
+                  ],
                 ),
-              ],
+              if (unconfirmedOvertimeMinutes > 0)
+                pendingReview(
+                  '${_hoursLabel(unconfirmedOvertimeMinutes)} extra awaiting confirmation',
+                  pendingExtra,
+                ),
               if (activeFilter == 'Overtime' &&
                   (standardRateTopUpMinutes > 0 ||
                       premiumEligibleMinutes > 0)) ...[
@@ -3192,7 +3285,7 @@ class _ScheduleCollectionPageState
             if (filters.isNotEmpty) ...[
               Scrollbar(
                 controller: _filterScroll,
-                thumbVisibility: true,
+                thumbVisibility: false,
                 thickness: 2,
                 child: SingleChildScrollView(
                   controller: _filterScroll,
@@ -3205,7 +3298,12 @@ class _ScheduleCollectionPageState
                         if (index > 0)
                           const SizedBox(width: StudyShiftSpacing.x2),
                         ChoiceChip(
+                          key: _filterKeys.putIfAbsent(
+                            filters[index],
+                            () => GlobalKey(),
+                          ),
                           label: Text(filters[index]),
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
                           selected: activeFilter == filters[index],
                           selectedColor: Theme.of(context).colorScheme.primary,
                           labelStyle: Theme.of(context).textTheme.labelLarge
@@ -3220,6 +3318,19 @@ class _ScheduleCollectionPageState
                             _selectedFilter = filters[index];
                             _showAllWork = false;
                             _showAllPastEntries = false;
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (!mounted || !_filterScroll.hasClients) return;
+                              final chip = _filterKeys[_selectedFilter]
+                                  ?.currentContext
+                                  ?.findRenderObject();
+                              if (chip != null && chip.attached) {
+                                _filterScroll.position.ensureVisible(
+                                  chip,
+                                  alignment: .5,
+                                  duration: const Duration(milliseconds: 180),
+                                );
+                              }
+                            });
                           }),
                           showCheckmark: false,
                         ),
@@ -3404,16 +3515,14 @@ class _ScheduleCollectionPageState
                     ),
                 ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                activeFilter == 'Overtime'
-                    ? 'Extra hours are recorded against completed shifts and call-outs.'
-                    : 'Older entries remain available in your schedule history.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              if (widget.kind != ScheduleKind.work)
+                Text(
+                  'Older entries remain available in your schedule history.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               for (
                 var index = 0;
                 index < visiblePastEntries.length;
@@ -3423,7 +3532,7 @@ class _ScheduleCollectionPageState
                   item: visiblePastEntries[index].item,
                   use24Hour: use24,
                   showExtendedWorkDetails: widget.kind != ScheduleKind.work,
-                  workHoursLabel: overtimeHoursLabel(visiblePastEntries[index]),
+                  workHoursLabel: historyHoursLabel(visiblePastEntries[index]),
                   conflict: conflicts.contains(
                     visiblePastEntries[index].item.id,
                   ),
@@ -3445,7 +3554,7 @@ class _ScheduleCollectionPageState
                   ),
                 ),
                 if (index < visiblePastEntries.length - 1)
-                  const SizedBox(height: 10),
+                  SizedBox(height: widget.kind == ScheduleKind.work ? 4 : 10),
               ],
             ],
           ],
@@ -3453,6 +3562,33 @@ class _ScheduleCollectionPageState
       },
     );
   }
+}
+
+class _WorkMetrics extends StatelessWidget {
+  const _WorkMetrics({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(288)) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        );
+      }
+      return Row(
+        children: [
+          for (final (index, metric) in children.indexed) ...[
+            if (index > 0)
+              const SizedBox(height: 36, child: VerticalDivider(width: 1)),
+            Expanded(child: metric),
+          ],
+        ],
+      );
+    },
+  );
 }
 
 class _WorkSummary extends StatelessWidget {
@@ -3469,21 +3605,27 @@ class _WorkSummary extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        padding: const EdgeInsets.all(4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, size: 16),
+              ],
             ),
             Text(
               label,
@@ -3591,13 +3733,10 @@ class WorkPage extends ConsumerWidget {
                 ? null
                 : Card(
                     child: ListTile(
+                      dense: true,
+                      minVerticalPadding: 4,
                       leading: const Icon(Icons.folder_open_outlined),
                       title: Text(directory.title),
-                      subtitle: Text(
-                        sections.map((section) => section.label).join(' · '),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(

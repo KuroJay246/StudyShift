@@ -703,6 +703,81 @@ void main() {
     expect(find.text('QA overnight shift').hitTestable(), findsOneWidget);
   });
 
+  testWidgets('year-end overnight halves open the same occurrence', (
+    tester,
+  ) async {
+    const start = CivilDate(2026, 12, 31);
+    final occurrence = EventOccurrence(
+      date: start,
+      item: ScheduleItem(
+        id: 'year-end',
+        kind: ScheduleKind.work,
+        title: 'Year-end duty',
+        startDate: start,
+        intervals: [
+          EventInterval.overnight(startMinute: 21 * 60, endMinute: 3 * 60),
+        ],
+        timeZoneId: 'America/Barbados',
+      ),
+    );
+    final selections = <EventOccurrence>[];
+    for (final day in [start, start.addDays(1)]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WeekGrid(
+              key: ValueKey(day),
+              weekStart: const CivilDate(2026, 12, 28),
+              focusDate: day,
+              occurrences: [occurrence],
+              conflictedIds: const {},
+              use24Hour: true,
+              onFocusDateChanged: (_) {},
+              onSelect: selections.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final label = day == start ? 'Continues tomorrow' : 'From previous day';
+      expect(find.text(label).hitTestable(), findsOneWidget);
+      await tester.tap(find.text(label));
+      expect(selections.last, same(occurrence));
+      expect(tester.takeException(), isNull);
+    }
+    expect(selections, hasLength(2));
+  });
+
+  testWidgets('selected date markers distinguish day off and conflict', (
+    tester,
+  ) async {
+    const date = CivilDate(2028, 2, 29);
+    final item = ScheduleItem(
+      id: 'off',
+      kind: ScheduleKind.work,
+      title: 'Day off',
+      startDate: date,
+      isDayOff: true,
+      intervals: const [],
+      timeZoneId: 'America/Barbados',
+    );
+    final theme = AppTheme.light();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: CalendarDateMarkers(
+          events: [EventOccurrence(item: item, date: date)],
+          conflict: true,
+          onPrimary: true,
+        ),
+      ),
+    );
+    for (final icon in [Icons.remove_circle_outline_rounded, Icons.warning_rounded]) {
+      expect(tester.widget<Icon>(find.byIcon(icon)).color, theme.colorScheme.onPrimary);
+    }
+  });
+
   testWidgets('keeps split-shift intervals as separate timeline blocks', (
     tester,
   ) async {

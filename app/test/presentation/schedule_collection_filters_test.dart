@@ -72,6 +72,17 @@ void main() {
     );
     expect(find.text('Rostered total'), findsOneWidget);
     expect(find.text('Unconfirmed extra hours'), findsOneWidget);
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1h extra awaiting confirmation'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Synthetic unstarted shift'),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -311,8 +322,9 @@ void main() {
           'Work totals should fit the compact overview strip in the concept.',
     );
 
+    expect(find.text('Work overview'), findsNothing);
     expect(
-      tester.getTopLeft(find.textContaining('Work overview')).dy,
+      tester.getTopLeft(overviewSummary).dy,
       lessThan(tester.getTopLeft(find.text('Work directory')).dy),
     );
     expect(
@@ -498,7 +510,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.text('6h from past shifts excluded until confirmed.'),
+        find.text('6h rostered awaiting confirmation'),
         findsOneWidget,
       );
       final hoursWorked = find.text('Hours worked').first;
@@ -1893,6 +1905,18 @@ void main() {
       find.descendant(of: pastUnconfirmedRow, matching: find.byType(Text)).last,
     );
     expect(value.data, '3h');
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Not marked complete · 3h rostered'), findsOneWidget);
+    await tester.tap(find.text('3h rostered awaiting confirmation'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Synthetic shift ended today'),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 

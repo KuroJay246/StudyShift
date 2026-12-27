@@ -1167,9 +1167,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final emptyTitle = TodayHero.isNightForHour(DateTime.now().hour)
-        ? 'Nothing planned tonight'
-        : 'Nothing planned today';
+    const emptyTitle = 'Nothing scheduled today.';
     expect(find.byType(TodayHero), findsOneWidget);
     expect(
       find.text(greetingForLocalHour(DateTime.now().hour)),
