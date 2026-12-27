@@ -1,9 +1,16 @@
 const site = "https://kurojay246.github.io";
-const purge = "DELETE FROM monthly_tokens WHERE month < strftime('%Y-%m', 'now')";
+const purge = (db) => [
+  db.prepare("DELETE FROM monthly_tokens WHERE month < strftime('%Y-%m', 'now')"),
+  db.prepare("DELETE FROM build_receipts WHERE month < strftime('%Y-%m', 'now')"),
+];
 // Recheck UTC at write time so a delayed request cannot reinsert expired tokens.
 const register = `
   INSERT INTO monthly_tokens (month, token)
   SELECT ?, ? WHERE ? = strftime('%Y-%m', 'now')
+  ON CONFLICT (month, token) DO NOTHING`;
+const firstOpen = `
+  INSERT INTO build_receipts (month, token, build, kind)
+  SELECT ?, ?, ?, ? WHERE ? = strftime('%Y-%m', 'now')
   ON CONFLICT (month, token) DO NOTHING`;
 const click = `
   INSERT INTO monthly_usage (month, download_clicks)
@@ -27,7 +34,7 @@ async function readBody(request, size) {
 export default {
   async fetch(request, env) {
     const { pathname, search } = new URL(request.url);
-    if (search || !["/active", "/download"].includes(pathname)) {
+    if (search || !["/active", "/installed", "/download"].includes(pathname)) {
       return new Response(null, { status: 404 });
     }
     if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -45,13 +52,23 @@ export default {
       } else {
         const type = request.headers.get("content-type") ?? "";
         if (!/^text\/plain(?:\s*;\s*charset=utf-8)?$/i.test(type)) return reply(415);
-        const body = await readBody(request, 40);
-        if (body === null || !/^\d{4}-\d{2}:[0-9a-f]{32}$/.test(body)) return reply(400);
-        const [month, token] = body.split(":");
-        if (month !== new Date().toISOString().slice(0, 7)) return reply(400);
-        write = env.DB.prepare(register).bind(month, token, month);
+        const installed = pathname === "/installed";
+        const body = await readBody(request, installed ? 48 : 40);
+        if (body === null) return reply(400);
+        const month = new Date().toISOString().slice(0, 7);
+        if (installed) {
+          const match = /^(\d{4}-\d{2}):(\d{6})([iu]):([0-9a-f]{32})$/.exec(body);
+          if (!match || match[1] !== month || match[2] === "000000") return reply(400);
+          const [, , build, kind, token] = match;
+          write = env.DB.prepare(firstOpen).bind(month, token, Number(build), kind, month);
+        } else {
+          if (!/^\d{4}-\d{2}:[0-9a-f]{32}$/.test(body)) return reply(400);
+          const [reported, token] = body.split(":");
+          if (reported !== month) return reply(400);
+          write = env.DB.prepare(register).bind(month, token, month);
+        }
       }
-      await env.DB.batch([env.DB.prepare(purge), write]);
+      await env.DB.batch([...purge(env.DB), write]);
       return reply(204);
     } catch {
       return reply(503);
@@ -59,6 +76,6 @@ export default {
   },
 
   async scheduled(_event, env) {
-    await env.DB.prepare(purge).run();
+    await env.DB.batch(purge(env.DB));
   },
 };

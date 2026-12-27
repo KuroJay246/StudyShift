@@ -12,7 +12,11 @@ const now = new Date();
 const month = now.toISOString().slice(0,7);
 const sql = 'SELECT month, active_installations, download_clicks FROM monthly_usage ORDER BY month DESC LIMIT 12';
 
-async function counts() {
+const buildSql = `SELECT month, build, installs, updates FROM build_usage
+  WHERE month IN (SELECT DISTINCT month FROM build_usage ORDER BY month DESC LIMIT 12)
+  ORDER BY month DESC, build DESC`;
+
+async function counts(sql, fields) {
   const local = process.env.LOCALAPPDATA;
   const env = { ...process.env, XDG_CONFIG_HOME: join(local,'StudyShift','Cloudflare'), WRANGLER_SEND_METRICS: 'false' };
   const cli = process.env.STUDYSHIFT_WRANGLER_JS ||
@@ -20,8 +24,9 @@ async function counts() {
   const {stdout} = await promisify(execFile)(process.execPath,[cli,'d1','execute','studyshift-usage','--remote','--json','--command',sql],
       {cwd:output, env, timeout:35000, windowsHide:true});
   const rows = JSON.parse(stdout)[0].results;
-  if (!Array.isArray(rows) || !rows.every(r=>/^\d{4}-(0[1-9]|1[012])$/.test(r.month) &&
-        [r.active_installations,r.download_clicks].every(n=>Number.isSafeInteger(n)&&n>=0))) throw Error('Invalid aggregate report');
+  if (!Array.isArray(rows) || !rows.every(r=>typeof r.month==='string' &&
+        /^\d{4}-(0[1-9]|1[012])$/.test(r.month) &&
+        fields.every(key=>Number.isSafeInteger(r[key]) && r[key]>=(key==='build'?1:0)))) throw Error('Invalid aggregate report');
   return rows;
 }
 
@@ -31,8 +36,9 @@ async function check(path, parse) {
   return parse(await res.text());
 }
 await mkdir(output,{recursive:true});
-const [rows, home, feed] = await Promise.all([
-  counts().catch(()=>null),
+const [rows, builds, home, feed] = await Promise.all([
+  counts(sql, ['active_installations','download_clicks']).catch(()=>null),
+  counts(buildSql, ['build','installs','updates']).catch(()=>null),
   check('',text=>text.includes('StudyShift') && /<title>StudyShift/.test(text)).catch(()=>false),
   check('release.json',text=>{
     const v=JSON.parse(text);
@@ -61,6 +67,12 @@ table{width:100%;border-collapse:collapse}td,th{padding:13px 4px;text-align:righ
 ${current?'':'<p class="warning">'+(rows?'No monthly report received yet.':'Usage unavailable. Check the private Cloudflare login and connection.')+'</p>'}
 <section><article>Participating installations<em>${metric(current?.active_installations)}</em><p>Only installations that opt in and report this month. One person may use several devices.</p></article>
 <article>Download clicks<em>${metric(current?.download_clicks)}</em><p>Includes repeat clicks and fallback links. A click does not confirm a completed download or install.</p></article></section>
+<h2>Android first opens by build</h2>
+<p>Opt-in reports confirm the app opened after a fresh install or update. One installation can report several builds. These counts cannot establish how many people currently use the app.</p>
+${builds===null?'<p class="warning">Build reporting unavailable. Check the database schema and connection.</p>':
+  !builds.length?'<p>No first opens reported yet.</p>':
+  '<div style="overflow-x:auto"><table aria-label="Android first opens"><thead><tr><th>Month (UTC)</th><th>Build</th><th>Fresh installs</th><th>Updates</th></tr></thead><tbody>'+
+  builds.map(r=>'<tr><td>'+dateLabel(r.month)+'</td><td>'+r.build+'</td><td>'+metric(r.installs)+'</td><td>'+metric(r.updates)+'</td></tr>').join('')+'</tbody></table></div>'}
 <h2>Service checks</h2><section>
 <article><div class="line"><a href="${site}">Download website</a>${status(home)}</div><p>Checked the public StudyShift page.</p></article>
 <article><div class="line"><a href="${site}release.json">Update manifest</a>${status(feed)}</div><p>${feed?'Stable '+feed.version+' · Build '+feed.versionCode:'Release details unavailable'}</p></article></section>
@@ -71,4 +83,4 @@ ${rows?.length?'<table><thead><tr><th>Month (UTC)</th><th>Participating installs
 const file = join(output,'StudyShift-dashboard.html');
 await writeFile(file+'.tmp',html);
 await rename(file+'.tmp',file);
-console.log('Dashboard refreshed. Website:',home,'Update feed:',feed?.version ?? 'unavailable','Usage:',rows ? 'loaded' : 'unavailable');
+console.log('Dashboard refreshed. Website:',home,'Update feed:',feed?.version ?? 'unavailable','Usage:',rows ? 'loaded' : 'unavailable','First opens:',builds ? 'loaded' : 'unavailable');

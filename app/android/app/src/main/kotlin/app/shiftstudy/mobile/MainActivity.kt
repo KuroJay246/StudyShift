@@ -203,6 +203,7 @@ class MainActivity : FlutterActivity() {
                         result.success(
                             mapOf(
                                 "name" to packageInfo.versionName.orEmpty(),
+                                "updated" to (packageInfo.lastUpdateTime > packageInfo.firstInstallTime),
                                 "code" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                                     packageInfo.longVersionCode
                                 } else {

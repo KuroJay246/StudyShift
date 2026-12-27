@@ -139,6 +139,41 @@ class SecurityPrivacyPage extends ConsumerWidget {
                           }
                         : null,
                   ),
+                if (usageAvailable)
+                  SwitchListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                    secondary: Icon(
+                      Icons.system_update_alt,
+                      color: colors.primary,
+                    ),
+                    title: const Text('Report installs and updates'),
+                    subtitle: const Text(
+                      'When you open a new build, send its number, install or update status, month and a random code. Includes this build. No schedule or device ID.',
+                    ),
+                    value: ref.watch(installationEnabledProvider).value ?? false,
+                    onChanged: ref.watch(installationEnabledProvider).hasValue
+                        ? (enabled) async {
+                            try {
+                              final counter = ref.read(installationCounterProvider);
+                              await counter.setEnabled(enabled);
+                              if (context.mounted) {
+                                ref.invalidate(installationEnabledProvider);
+                              }
+                              if (enabled) await counter.refresh();
+                            } on Exception {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Could not save this choice. Try again.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          }
+                        : null,
+                  ),
                 const ListTile(
                   minTileHeight: 64,
                   contentPadding: EdgeInsets.symmetric(horizontal: 8),

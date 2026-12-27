@@ -17,6 +17,16 @@ or hosted scheduling.
   digits. Generate a fresh random 16-byte value locally each month and reuse it
   only within that month. Never derive it from a device, account or schedule.
   A new token counts once. Both new and duplicate submissions return 204.
+- POST /installed accepts exactly 48 ASCII bytes of text/plain. The format
+  is YYYY-MM:BBBBBBK:token. B is the six-digit padded Android version code,
+  K is i for fresh or u for update based on the running Android package's
+  install and update times. The 32-character lowercase hex token is random
+  per build and independent of monthly participation. This requires separate
+  opt-in. It reports the currently running build on consent and on subsequent
+  updates when opened. Failed attempts reuse the receipt within the UTC
+  month. Unacknowledged receipts expire rather than replaying across months.
+  Apply the additive schema before upgrading the Worker. Both purges depend
+  on the receipts table. No old release reports build counts retroactively.
 - POST /download accepts a simple empty POST from https://kurojay246.github.io.
   Use no custom headers or credentials. The Worker declines preflights.
   Every accepted click counts separately and returns 204. Do not wait for
@@ -43,6 +53,19 @@ SELECT month, active_installations, download_clicks
 FROM monthly_usage
 ORDER BY month DESC;
 ```
+
+For Android first opens, query the separate build aggregates when available.
+
+```sql
+SELECT month, build, installs, updates
+FROM build_usage
+ORDER BY month DESC, build DESC;
+```
+
+These are opt-in first opens after a fresh install or an update, grouped by
+UTC month and Android build number. One installation can appear across
+multiple builds. Keep these events separate from monthly activity and
+download clicks. They cannot establish current user totals.
 
 A missing month indicates no recorded events. Avoid exporting token rows.
 The Worker has no endpoint to read the totals.
@@ -75,7 +98,10 @@ StudyShift Wrangler login. The default CLI is the user-installed Wrangler
 JavaScript entry point. For a project-specific installation set
 `STUDYSHIFT_WRANGLER_JS` to the trusted absolute path of its `bin/wrangler.js`.
 The command uses the StudyShift Cloudflare configuration and reads only
-monthly aggregates. It writes an ignored local snapshot to
+monthly and per-build aggregates for up to 12 reported months each. If the
+older schema lacks `build_usage`, the dashboard marks first opens unavailable
+and still shows the monthly report. An empty build table displays a separate
+no-reports message. It writes an ignored local snapshot to
 `output/StudyShift-dashboard.html`. Regenerate to refresh.
 
 The website and update feed checks represent a single point in time. Missing

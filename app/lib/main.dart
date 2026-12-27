@@ -66,7 +66,10 @@ class _MainAppState extends ConsumerState<MainApp> {
             .finishIfMatches(transitioningMode);
       }
     });
-    if (usageAvailable) ref.watch(usageCounterProvider);
+    if (usageAvailable) {
+      ref.watch(usageCounterProvider);
+      ref.watch(installationCounterProvider);
+    }
     ref.watch(widgetSnapshotSyncProvider);
     ref.watch(localReminderSyncProvider);
     final preferences = ref.watch(appPreferencesProvider);
