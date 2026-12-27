@@ -5464,7 +5464,11 @@ END:VCALENDAR''';
     expect(await ScheduleRepository(database).getItems(), isEmpty);
     await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Review or correct'));
+    final edit = find.byTooltip(
+      RegExp(r'^Review or correct Weekly review class · '),
+    );
+    await tester.ensureVisible(edit);
+    await tester.tap(edit);
     await tester.pumpAndSettle();
     expect(find.textContaining('Repeat pattern'), findsOneWidget);
     await tester.ensureVisible(find.text('Save review'));
@@ -5793,7 +5797,14 @@ roster-revised,2026-11-17,Example Employer - Day off,day_off,X,Example Employer,
 
     await tester.drag(find.byType(ListView), const Offset(0, -900));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Review or correct'));
+    final edit = find.byTooltip(
+      RegExp(r'^Review or correct Sample work shift · '),
+    );
+    await tester.ensureVisible(edit);
+    final button = find.ancestor(of: edit, matching: find.byType(IconButton));
+    expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+    expect(find.text('Review or correct'), findsNothing);
+    await tester.tap(edit);
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(const ValueKey('import-event-code')));
     await tester.enterText(
@@ -5916,7 +5927,7 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
 
       await tester.tap(find.byType(CheckboxListTile).last);
       await tester.pumpAndSettle();
-      expect(find.text('1 update'), findsOneWidget);
+      expect(find.text('1 matched · keeping saved events'), findsOneWidget);
       await tester.ensureVisible(find.byType(SwitchListTile));
       await tester.pumpAndSettle();
       await tester.tap(
@@ -5926,7 +5937,7 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('1 update'), findsOneWidget);
+      expect(find.text('1 to replace after confirmation'), findsOneWidget);
       await tester.drag(find.byType(ListView), const Offset(0, -700));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save changes'));

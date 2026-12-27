@@ -5,6 +5,24 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_import_processing.dart';
 
 void main() {
+  test('multiple dates in event and coworker files do not create staff rows', () async {
+    for (final pad in ['', ' ' * 17000]) {
+      final events = await inspectCsvRoster(
+        'date,title,category,start,end,time_zone,employer,code\n'
+        '2026-12-30,Sample work shift,shift,21:00,05:00,America/Barbados,Demo,S1\n'
+        '2026-12-31,Sample morning shift,shift,08:00,12:00,America/Barbados,Demo,S2$pad',
+      );
+      expect(events.matrix.candidates, isEmpty);
+      expect(events.headers, contains('title'));
+      expect(events.coworkers, isNull);
+    }
+    final links = await inspectCsvRoster(
+      'date,roster_code,coworkers\n2026-12-30,A1,Alex\n2026-12-31,B2,Taylor',
+    );
+    expect(links.matrix.candidates, isEmpty);
+    expect(links.coworkers!.assignments, hasLength(2));
+  });
+
   test('inline and background CSV preserve coworker routing', () async {
     for (final pad in ['', ' ' * 17000]) {
       final result = await inspectCsvRoster(

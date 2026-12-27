@@ -6013,9 +6013,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final hasAmbiguousOcrTime = _rosterLegendProposals.any(
       (entry) => !_rosterLegendParser.isSafeToPreselect(entry),
     );
-    final duplicateCount = _rows
-        .where((row) => row.included && row.existing != null)
-        .length;
+    final hasScheduleMatches = scheduleRows.any(_selectedEventMatch);
+    final hasStudyMatches = studyRows.any(_selectedEventMatch);
     final hasChanges =
         _rows.any((row) => row.included && !row.ambiguousMatch) ||
         _rosterLegendProposals.any(
@@ -6102,7 +6101,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             if (pendingRosterReviewCount == 0 &&
                 (hasChanges || relationshipOnlyCount > 0))
               Card(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: Theme.of(context).colorScheme.surfaceContainer,
                 child: ListTile(
                   leading: const Icon(Icons.info_outline_rounded),
                   title: const Text('Draft · Not saved'),
@@ -6258,7 +6257,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 initiallyExpanded: scheduleRows.length <= 4,
                 children: [
                   ..._proposalRows(scheduleRows),
-                  if (duplicateCount > 0)
+                  if (hasScheduleMatches)
                     SwitchListTile(
                       key: const ValueKey('replace-matching-import-events'),
                       contentPadding: EdgeInsets.zero,
@@ -6432,7 +6431,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 initiallyExpanded: studyRows.length <= 4,
                 children: [
                   ..._proposalRows(studyRows),
-                  if (duplicateCount > 0 && scheduleRows.isEmpty)
+                  if (hasStudyMatches && !hasScheduleMatches)
                     SwitchListTile(
                       key: const ValueKey('replace-matching-import-events'),
                       contentPadding: EdgeInsets.zero,
@@ -6640,7 +6639,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (index > 0) const Divider(height: 1),
       _ProposalCard(
         row: rows[index],
-        compact: true,
+        enabled: !_saving && !_loading,
         onSelected: (selected) {
           final rowIndex = _rows.indexOf(rows[index]);
           if (rowIndex < 0 || _rows[rowIndex].ambiguousMatch) return;
@@ -6659,17 +6658,26 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ],
   ];
 
+  bool _selectedEventMatch(_ImportRow row) =>
+      row.included &&
+      !row.ambiguousMatch &&
+      !row.coworkerOnly &&
+      row.existing != null;
+
   String _reviewRowSummary(List<_ImportRow> rows) {
     final selected = rows.where((row) => row.included && !row.ambiguousMatch);
     final newCount = selected.where((row) => row.existing == null).length;
-    final updateCount = selected.where((row) => row.existing != null).length;
-    if (newCount > 0 && updateCount > 0) {
-      return '$newCount new · $updateCount updates';
+    final matches = rows.where(_selectedEventMatch).length;
+    if (matches > 0) {
+      return [
+        if (newCount > 0) '$newCount new',
+        if (_replaceMatches)
+          '$matches to replace after confirmation'
+        else
+          '$matches matched · keeping saved events',
+      ].join(' · ');
     }
     if (newCount > 0) return '$newCount ${newCount == 1 ? 'item' : 'items'}';
-    if (updateCount > 0) {
-      return '$updateCount ${updateCount == 1 ? 'update' : 'updates'}';
-    }
     return '${rows.length} ${rows.length == 1 ? 'item' : 'items'} · none selected';
   }
 
@@ -7838,13 +7846,13 @@ class _ProposalCard extends StatelessWidget {
     required this.row,
     required this.onSelected,
     required this.onEdit,
-    this.compact = false,
+    required this.enabled,
   });
 
   final _ImportRow row;
   final ValueChanged<bool> onSelected;
   final VoidCallback onEdit;
-  final bool compact;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -7883,19 +7891,37 @@ class _ProposalCard extends StatelessWidget {
               .toSet()
               .toList(growable: false)
         : const <String>[];
-    final content = Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: row.included,
-            onChanged: row.ambiguousMatch
-                ? null
-                : (value) => onSelected(value ?? false),
-            title: Text(item.title),
-            subtitle: Text('$date · $time · $category'),
+          Row(
+            children: [
+              Expanded(
+                child: CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: row.included,
+                  onChanged: !enabled || row.ambiguousMatch
+                      ? null
+                      : (value) => onSelected(value ?? false),
+                  title: Text(item.title),
+                  subtitle: Text([
+                    date,
+                    time,
+                    if (item.title.trim().toLowerCase() != category.toLowerCase())
+                      category,
+                  ].join(' · ')),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Review or correct ${item.title} · $date',
+                constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+                onPressed: enabled ? onEdit : null,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+            ],
           ),
           if (row.ambiguousMatch)
             Padding(
@@ -7994,18 +8020,9 @@ class _ProposalCard extends StatelessWidget {
                 ),
               ),
             ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: onEdit,
-              icon: const Icon(Icons.edit_outlined),
-              label: const Text('Review or correct'),
-            ),
-          ),
         ],
       ),
     );
-    return compact ? content : Card(child: content);
   }
 }
 

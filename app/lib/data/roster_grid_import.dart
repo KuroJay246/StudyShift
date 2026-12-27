@@ -1325,6 +1325,18 @@ class RosterGridImportParser {
       return null;
     }
 
+    // A date in the first column is also normal for row-based event and
+    // coworker files. Their field names must never become staff identities.
+    final fields = matrix.first.skip(1).map(
+      (value) => value.trim().toLowerCase().replaceAll(' ', '_'),
+    ).toSet();
+    if ((fields.contains('title') && fields.contains('category')) ||
+        (fields.contains('start') && fields.contains('end')) ||
+        (fields.any(const {'code', 'shift_code', 'roster_code'}.contains) &&
+            fields.any(const {'coworker', 'coworkers', 'colleagues'}.contains))) {
+      return null;
+    }
+
     var activeColumnCount = 0;
     for (final row in matrix) {
       for (var columnIndex = 0; columnIndex < row.length; columnIndex++) {
