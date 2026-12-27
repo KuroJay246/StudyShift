@@ -383,6 +383,17 @@ class ScheduleDatabase extends _$ScheduleDatabase {
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      // Include existing v32 databases, which need no table migration.
+      // Partial legacy schemas may not contain the interval table.
+      final intervals = await customSelect(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interval_rows'",
+      ).getSingleOrNull();
+      if (intervals != null) {
+        await customStatement('''
+          CREATE INDEX IF NOT EXISTS interval_item_start_idx
+          ON interval_rows (item_id, start_day_offset, start_minute)
+        ''');
+      }
     },
   );
 
@@ -505,21 +516,25 @@ class ScheduleDatabase extends _$ScheduleDatabase {
             ]))
           .get();
 
+  /// Full schedule reads need no IN list or per-shift SQLite bind parameters.
+  Future<Map<String, List<IntervalRow>>> getAllIntervalsByItem() =>
+      _groupIntervals(null);
+
   Future<Map<String, List<IntervalRow>>> getIntervalsForItems(
     Iterable<String> itemIds,
-  ) async {
-    final ids = itemIds.toSet();
-    if (ids.isEmpty) return const {};
+  ) => _groupIntervals(itemIds.toSet());
 
-    final rows =
-        await (select(intervalRows)
-              ..where((row) => row.itemId.isIn(ids))
-              ..orderBy([
-                (row) => OrderingTerm.asc(row.itemId),
-                (row) => OrderingTerm.asc(row.startDayOffset),
-                (row) => OrderingTerm.asc(row.startMinute),
-              ]))
-            .get();
+  Future<Map<String, List<IntervalRow>>> _groupIntervals(Set<String>? ids) async {
+    if (ids != null && ids.isEmpty) return const {};
+
+    final query = select(intervalRows);
+    if (ids != null) query.where((row) => row.itemId.isIn(ids));
+    query.orderBy([
+      (row) => OrderingTerm.asc(row.itemId),
+      (row) => OrderingTerm.asc(row.startDayOffset),
+      (row) => OrderingTerm.asc(row.startMinute),
+    ]);
+    final rows = await query.get();
     final intervalsByItem = <String, List<IntervalRow>>{};
     for (final row in rows) {
       intervalsByItem.putIfAbsent(row.itemId, () => []).add(row);

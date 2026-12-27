@@ -1223,9 +1223,12 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
               if (query.isNotEmpty)
-                Text(
-                  '${cards.length} ${cards.length == 1 ? 'result' : 'results'}',
-                  style: Theme.of(context).textTheme.labelLarge,
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    '${cards.length} ${cards.length == 1 ? 'result' : 'results'}',
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
                 ),
               if (cards.isNotEmpty) ...[
                 if (query.isNotEmpty) const SizedBox(height: 12),
@@ -1283,40 +1286,45 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    constraints: const BoxConstraints(minWidth: 44),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      data.code,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
-                        fontWeight: FontWeight.w700,
+              LayoutBuilder(
+                builder: (context, constraints) => Row(
+                  children: [
+                    Container(
+                      constraints: BoxConstraints(
+                        minWidth: 44,
+                        maxWidth: constraints.maxWidth * 0.5,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        data.code,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: Theme.of(context).colorScheme.onPrimaryContainer,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: summary.isEmpty
-                        ? const SizedBox.shrink()
-                        : Text(
-                            summary,
-                            style: Theme.of(context).textTheme.titleMedium,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                  ),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: summary.isEmpty
+                          ? const SizedBox.shrink()
+                          : Text(
+                              summary,
+                              style: Theme.of(context).textTheme.titleMedium,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
               ),
               if (showEmployer && data.employerName != null)
                 Padding(

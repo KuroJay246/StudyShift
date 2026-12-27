@@ -208,7 +208,7 @@ void main() {
           .customSelect('PRAGMA table_info(work_code_legend_rows)')
           .get();
 
-      expect(version.read<int>('user_version'), 31);
+      expect(version.read<int>('user_version'), database.schemaVersion);
       expect(preserved.read<String>('title'), 'Existing record');
       expect(history, isEmpty);
       expect(occurrenceCoworkers, isEmpty);

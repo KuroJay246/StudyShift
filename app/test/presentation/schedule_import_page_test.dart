@@ -2687,6 +2687,14 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       await tester.pumpAndSettle();
       await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
+      // A real worker isolate delivers its result outside the fake test clock.
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.text("We couldn't read the roster dates.").evaluate().isNotEmpty) {
+          break;
+        }
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      }
       await tester.pumpAndSettle();
       await tester.drag(
         find.byKey(const ValueKey('smart-import-list')),
@@ -4928,7 +4936,7 @@ Taylor Reed
       await tester.pump(const Duration(milliseconds: 300));
       expect(
         find.text(
-          'Added 1, replaced 0, skipped 0. Updated coworkers for 1 saved shift entry.',
+          'Added 1, replaced 0, skipped 1. Updated coworkers for 1 saved shift entry.',
         ),
         findsOneWidget,
       );
@@ -7801,8 +7809,9 @@ Synthetic Agent Golf,A1,A1,VA
             (ref) async => 'America/Barbados',
           ),
         ],
-        child: const MaterialApp(
-          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        child: MaterialApp(
+          darkTheme: ThemeData.dark(),
+          home: const SettingsPage(mode: ScheduleMode.workAndSchool),
         ),
       ),
     );
@@ -7822,6 +7831,14 @@ Synthetic Agent Golf,A1,A1,VA
     expect(find.text('Opening file'), findsNothing);
     expect(find.text('Preparing review'), findsNothing);
     expect(find.textContaining('review the results before saving'), findsOneWidget);
+    final platform = tester.platformDispatcher;
+    addTearDown(platform.clearTextScaleFactorTestValue);
+    addTearDown(platform.clearPlatformBrightnessTestValue);
+    platform.textScaleFactorTestValue = 1.75;
+    platform.platformBrightnessTestValue = Brightness.dark;
+    await tester.pump();
+    await tester.ensureVisible(find.text('Show steps'));
+    await tester.pump();
     await tester.tap(find.text('Show steps'));
     await tester.pump();
     expect(find.text('Opening file'), findsOneWidget);
@@ -7839,10 +7856,18 @@ Synthetic Agent Golf,A1,A1,VA
     expect(heading.style?.fontSize, lessThanOrEqualTo(20));
     expect(tester.takeException(), isNull);
 
+    expect(
+      tester.getTopLeft(find.text('Processing')).dy,
+      greaterThan(tester.getTopLeft(find.text('Reading image regions')).dy),
+    );
+    await tester.ensureVisible(find.text('Hide steps'));
+    await tester.pump();
     await tester.tap(find.text('Hide steps'));
     await tester.pump();
     expect(find.text('Reading image regions'), findsOneWidget);
     expect(find.text('Opening file'), findsNothing);
+    await tester.ensureVisible(find.text('Cancel processing'));
+    await tester.pump();
     await tester.tap(find.text('Cancel processing'));
     await tester.pump();
     expect(

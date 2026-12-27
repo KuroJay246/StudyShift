@@ -27,7 +27,7 @@ void main() {
       );
       addTearDown(container.dispose);
       final codes = container.read(workCodeLegendRepositoryProvider);
-      for (final code in ['AM', 'PM', 'PM2']) {
+      for (final code in ['AM', 'PM', 'PM2-LONGSYNTHETICCODE']) {
         await codes.save(
           WorkCodeLegend(
             id: 'synthetic-accessible-$code',
@@ -57,6 +57,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('2 results'), findsOneWidget);
       expect(find.text('AM'), findsNothing);
+
+      final code = find.text('PM2-LONGSYNTHETICCODE');
+      await tester.ensureVisible(code);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(code).right, lessThan(360));
+      expect(tester.takeException(), isNull);
 
       final clear = find.semantics.byPredicate(
         (node) => node.tooltip == 'Clear search' || node.label == 'Clear search',

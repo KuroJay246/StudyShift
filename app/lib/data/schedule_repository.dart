@@ -23,9 +23,8 @@ class ScheduleRepository {
       _load(await database.getItems());
 
   Future<List<ScheduleItem>> _load(List<ScheduleRow> rows) async {
-    final intervalsByItem = await database.getIntervalsForItems(
-      rows.map((row) => row.id),
-    );
+    if (rows.isEmpty) return <ScheduleItem>[];
+    final intervalsByItem = await database.getAllIntervalsByItem();
     final items = <ScheduleItem>[];
     for (final row in rows) {
       final parts = intervalsByItem[row.id] ?? const <IntervalRow>[];

@@ -285,6 +285,7 @@ void main() {
         'minutes',
         'is_completed',
         'completed_at',
+        'meal_allowance_received',
         'actual_working_times',
         'flight_assignment',
         'supervisor_name',

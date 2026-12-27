@@ -16,7 +16,7 @@ import '../../data/roster_grid_import.dart';
 import '../../data/roster_review_snapshot.dart';
 import '../../data/roster_grid_selection_resolver.dart';
 import '../../data/roster_legend_import.dart';
-import '../../data/roster_supervisor_import.dart';
+import '../../data/roster_import_processing.dart';
 import '../../data/xlsx_schedule_import.dart';
 import '../../data/schedule_import_models.dart';
 import '../../data/schedule_import_history_repository.dart';
@@ -478,8 +478,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   final _xlsxParser = const XlsxScheduleImportParser();
   final _ocrParser = const OcrScheduleImportParser();
   final _rosterLegendParser = const RosterLegendImportParser();
-  final _supervisorRosterParser = const SupervisorRosterParser();
-  final _positionedSupervisorParser = const RosterSupervisorImportParser();
   final _fileBridge = const ScheduleImportFileBridge();
   List<_ImportRow> _rows = const [];
   List<ScheduleImportNotice> _notices = const [];
@@ -1253,7 +1251,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ),
           append: append,
         );
-        if (_processingCancelRequested) return;
+        if (!mounted || _processingCancelRequested) return;
         _setProcessingStage('Preparing the document review');
         if (detection.candidates.isNotEmpty) {
           if (!mounted) return;
@@ -1397,7 +1395,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       } else if (fileName.endsWith('.csv')) {
         sourceType = ScheduleImportSourceType.csv;
         final text = utf8.decode(selected.bytes!, allowMalformed: false);
-        final matrix = _csvParser.detectRosterGrid(text);
+        final inspection = await inspectCsvRoster(text);
+        if (!mounted || _processingCancelRequested) return;
+        final matrix = inspection.matrix;
         if (matrix.candidates.isNotEmpty) {
           final supplementalPreview = await _csvParser
               .parseSupplementalTimetableTables(
@@ -1420,11 +1420,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
           return;
         }
-        final headers = _csvParser.inspectHeaders(text);
-        if (_isCoworkerRosterHeaders(headers)) {
-          final preview = _csvParser.parseCoworkerRoster(text);
+        final headers = inspection.headers;
+        final previewRoster = inspection.coworkers;
+        if (previewRoster != null) {
           await _stageCoworkerRoster(
-            preview,
+            previewRoster,
             sourceName: sourceName,
             sourceType: sourceType,
             append: append,
@@ -1453,7 +1453,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         preview = await _csvParser.parse(text, sourceName: sourceName);
       } else if (fileName.endsWith('.xlsx')) {
         sourceType = ScheduleImportSourceType.xlsx;
-        final matrix = _xlsxParser.detectRosterGrid(selected.bytes!);
+        final inspection = await inspectXlsxRoster(selected.bytes!);
+        if (!mounted || _processingCancelRequested) return;
+        final matrix = inspection.matrix;
         if (matrix.candidates.isNotEmpty) {
           final supplementalPreview = await _csvParser
               .parseSupplementalTimetableTables(
@@ -1476,11 +1478,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
           return;
         }
-        final headers = _xlsxParser.inspectHeaders(selected.bytes!);
-        if (_isCoworkerRosterHeaders(headers)) {
-          final preview = _xlsxParser.parseCoworkerRoster(selected.bytes!);
+        final headers = inspection.headers;
+        final previewRoster = inspection.coworkers;
+        if (previewRoster != null) {
           await _stageCoworkerRoster(
-            preview,
+            previewRoster,
             sourceName: sourceName,
             sourceType: sourceType,
             append: append,
@@ -1541,7 +1543,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         setState(() => _error = 'This calendar has no events to review.');
       }
     } on Object catch (error) {
-      if (mounted) {
+      if (mounted && !_processingCancelRequested) {
         setState(() {
           _error = _friendlyError(error);
         });
@@ -1631,33 +1633,45 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       'Not needed' => colors.onSurfaceVariant,
       _ => colors.outline,
     };
+    final label = Text(
+      _processingSteps[index],
+      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+        color: index == _processingStepIndex
+            ? colors.onSurface
+            : colors.onSurfaceVariant,
+        fontWeight: index == _processingStepIndex
+            ? FontWeight.w600
+            : FontWeight.normal,
+      ),
+    );
+    final state = Text(
+      status,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: colors.onSurfaceVariant,
+      ),
+    );
+    final stack = MediaQuery.textScalerOf(context).scale(14) >= 20;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        key: ValueKey('smart-import-processing-step-$index'),
-        children: [
-          Icon(icon, size: 20, color: color),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              _processingSteps[index],
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: index == _processingStepIndex
-                    ? colors.onSurface
-                    : colors.onSurfaceVariant,
-                fontWeight: index == _processingStepIndex
-                    ? FontWeight.w600
-                    : FontWeight.normal,
-              ),
+      child: Semantics(
+        container: true,
+        liveRegion: index == _processingStepIndex,
+        child: Row(
+          key: ValueKey('smart-import-processing-step-$index'),
+          children: [
+            Icon(icon, size: 20, color: color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: stack
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [label, state],
+                    )
+                  : label,
             ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            status,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: color),
-          ),
-        ],
+            if (!stack) ...[const SizedBox(width: 8), state],
+          ],
+        ),
       ),
     );
   }
@@ -1699,7 +1713,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
                   child: Semantics(
-                    liveRegion: true,
+                    container: true,
+                    explicitChildNodes: true,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1859,24 +1874,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }.contains(normalized);
   }
 
-  bool _isCoworkerRosterHeaders(List<String> headers) {
-    final normalized = headers
-        .map((header) => header.trim().toLowerCase().replaceAll(' ', '_'))
-        .toSet();
-    const dateFields = {'date', 'shift_date', 'work_date'};
-    const codeFields = {'code', 'shift_code', 'roster_code'};
-    const coworkerFields = {'coworkers', 'coworker', 'colleagues'};
-    return normalized.any(dateFields.contains) &&
-        normalized.any(codeFields.contains) &&
-        normalized.any(coworkerFields.contains) &&
-        !normalized.contains('title') &&
-        !normalized.contains('category') &&
-        !normalized.contains('start') &&
-        !normalized.contains('end');
-  }
-
   Future<List<SupervisorProfile>> _newSupervisorProfiles(String text) async {
-    return _profilesFromEntries(_supervisorRosterParser.parse(text));
+    return _profilesFromEntries(await parseRosterSupervisors(text));
   }
 
   Future<List<SupervisorProfile>> _newSupervisorProfilesFromTokens(
@@ -1884,14 +1883,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     required String fallbackText,
   }) async {
     if (tokens.isEmpty) return _newSupervisorProfiles(fallbackText);
-    return _profilesFromEntries(_positionedSupervisorParser.parse(tokens));
+    return _profilesFromEntries(await parsePositionedSupervisors(tokens));
   }
 
   Future<List<SupervisorProfile>> _profilesFromEntries(
     Iterable<ParsedSupervisorRosterEntry> entries,
   ) async {
-    if (entries.isEmpty) return const [];
+    if (!mounted || _processingCancelRequested || entries.isEmpty) {
+      return const [];
+    }
     final existing = await ref.read(supervisorRepositoryProvider).getItems();
+    if (!mounted || _processingCancelRequested) return const [];
     _savedSupervisorProfiles = existing;
     final existingNames = {
       for (final profile in existing) _normalizeStaffName(profile.name),
@@ -2178,9 +2180,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     required bool append,
   }) async {
     final savedItems = await ref.read(scheduleRepositoryProvider).getItems();
+    if (!mounted || _processingCancelRequested) return;
     final occurrenceRows = await ref
         .read(workOccurrenceCoworkerRepositoryProvider)
         .getAll();
+    if (!mounted || _processingCancelRequested) return;
     final occurrenceCoworkersByKey = {
       for (final row in occurrenceRows)
         '${row.shiftItemId}|${row.occurrenceDate}': row,
