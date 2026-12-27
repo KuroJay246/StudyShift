@@ -122,7 +122,7 @@ class WorkDirectorySettingsPage extends ConsumerWidget {
   }
 
   static String _description(WorkDirectorySectionId id) => switch (id) {
-    WorkDirectorySectionId.codes => 'Reusable schedule codes and patterns',
+    WorkDirectorySectionId.codes => 'Shift codes, times and assignments',
     WorkDirectorySectionId.supervisors => 'People who supervise your work',
     WorkDirectorySectionId.coworkers => 'People linked to your work shifts',
   };

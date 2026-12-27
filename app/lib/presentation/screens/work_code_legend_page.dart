@@ -210,17 +210,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                             : definition.employer,
                       ),
                       subtitle: Text(
-                        [
-                          definition.timeWindows
-                              .map(
-                                (window) => _formatWorkWindow(
-                                  context,
-                                  window,
-                                  use24Hour,
-                                ),
-                              )
-                              .join(' / '),
-                        ].where((value) => value.isNotEmpty).join('\n'),
+                        _variantLabel(selectionContext, definition, use24Hour),
                       ),
                       onTap: () => Navigator.pop(selectionContext, definition),
                     ),
@@ -279,13 +269,35 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     }
   }
 
-  Future<void> _delete(WorkCodeLegend item) async {
+  // Codes and times can match even when assignments or references differ.
+  static String _variantLabel(
+    BuildContext context,
+    WorkCodeLegend item,
+    bool use24Hour,
+  ) {
+    final windows = [...item.timeWindows]
+      ..sort((a, b) => a.startMinute.compareTo(b.startMinute));
+    return [
+      item.assignmentDetails.trim(),
+      windows
+          .map((window) => _formatWorkWindow(context, window, use24Hour))
+          .join(' / '),
+      item.flightIds.join(', '),
+    ].where((text) => text.isNotEmpty).join('\n');
+  }
+
+  Future<void> _delete(WorkCodeLegend item, bool use24Hour) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Remove shift code?'),
+        title: Text('Remove ${item.code}?'),
+        scrollable: true,
         content: Text(
-          '${item.code} will be removed from your shift legend. Saved shifts will keep their saved details.',
+          [
+            item.employer.trim(),
+            _variantLabel(context, item, use24Hour),
+            '\nSaved shifts will keep their original details.',
+          ].where((line) => line.isNotEmpty).join('\n'),
         ),
         actions: [
           TextButton(
@@ -1584,7 +1596,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                           Future<void>.delayed(Duration.zero, () {
                             for (final definition in data.definitions) {
                               if (definition.id == definitionId) {
-                                _delete(definition);
+                                _delete(definition, use24Hour);
                                 break;
                               }
                             }
@@ -1595,7 +1607,12 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                             PopupMenuItem(
                               value: definition.id,
                               child: Text(
-                                'Remove ${definition.employer.trim().isEmpty ? 'general' : definition.employer} variant',
+                                data.definitions.length == 1
+                                    ? 'Remove ${definition.code}'
+                                    : 'Remove ${definition.employer.trim().isEmpty ? definition.code : definition.employer.trim()}\n'
+                                          '${_variantLabel(sheetContext, definition, use24Hour)}',
+                                maxLines: 5,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                         ],

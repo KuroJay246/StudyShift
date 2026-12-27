@@ -2156,6 +2156,69 @@ void main() {
     expect(find.text('Split shift - morning block'), findsNothing);
   });
 
+  testWidgets('same-time code actions identify the assignment before removal', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final legends = container.read(workCodeLegendRepositoryProvider);
+    for (final duty in ['Arrivals', 'Departures']) {
+      await legends.save(
+        WorkCodeLegend(
+          id: 'synthetic-$duty',
+          employer: 'Terminal',
+          code: 'PM',
+          assignmentDetails: duty,
+          flightIds: [duty == 'Arrivals' ? 'SYN100' : 'SYN200'],
+          startMinute: 840,
+          endMinute: 1080,
+        ),
+      );
+    }
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WorkCodeLegendPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('PM').first);
+    await tap(find.text('Edit a variant'));
+    Finder choice(String duty) => find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.textContaining(duty),
+    );
+    expect(choice('Arrivals'), findsOneWidget);
+    expect(choice('Departures'), findsOneWidget);
+    await tap(find.text('Cancel'));
+    await tap(find.text('PM').first);
+    await tap(find.byTooltip('Actions for PM'));
+    await tap(find.descendant(
+      of: find.byType(PopupMenuItem<String>),
+      matching: find.textContaining('SYN200'),
+    ));
+    expect(choice('Departures'), findsOneWidget);
+    expect(choice('SYN200'), findsOneWidget);
+    expect(choice('Arrivals'), findsNothing);
+    await tap(find.text('Keep'));
+    expect(await legends.getItems(), hasLength(2));
+  });
+
   testWidgets('same code groups its employer variants without losing details', (
     tester,
   ) async {
