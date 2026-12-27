@@ -9,6 +9,7 @@ import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
 import '../../domain/work_overtime.dart';
 import '../../domain/work_session.dart';
+import '../../domain/work_session_projection.dart';
 import '../../domain/work_details_text.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../../platform/clock_alarm_bridge.dart';
@@ -140,6 +141,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     int dailyScheduledMinutes,
     int otherDailyOvertimeMinutes,
     int doubleDayMinutes,
+    int? trackedMinutes,
+    bool pendingHours,
   ) async {
     final draft = await showDialog<_OvertimeSubmissionDraft>(
       context: context,
@@ -152,6 +155,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         dailyScheduledMinutes: dailyScheduledMinutes,
         otherDailyOvertimeMinutes: otherDailyOvertimeMinutes,
         doubleDayMinutes: doubleDayMinutes,
+        trackedMinutes: trackedMinutes,
+        pendingHours: pendingHours,
       ),
     );
     if (draft == null || !context.mounted) return;
@@ -922,17 +927,15 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         detailItem.isCompleted ||
         overtimeAdjustment?.isCompleted == true ||
         workSession?.isCompleted == true;
-    final callOutHasTrackedTime =
-        workSession != null || detailItem.actualIntervals != null;
-    final callOutActualMinutes = workSession != null
-        ? workSession
-              .workedDurationAt(
-                workSession.completedAt ?? DateTime.now().toUtc(),
-              )
-              .inMinutes
-        : detailItem.actualIntervals != null
-        ? WorkHoursSummary.sumIntervalMinutes(detailItem.actualIntervals!)
-        : null;
+    final callOutActualMinutes =
+        WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+          item: detailItem,
+          occurrenceDate: detailDate,
+          sessions: workSessions,
+          now: DateTime.now().toUtc(),
+        );
+    final callOutHasTrackedTime = callOutActualMinutes != null;
+    final pendingHours = !occurrenceCompleted && !callOutHasTrackedTime;
     final callOutScheduledMinutes = WorkHoursSummary.sumIntervalMinutes(
       detailItem.intervals,
     );
@@ -963,16 +966,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                 overtimeMinutes: overtimeMinutes,
               )
         : null;
-    final rosteredMinutes = hoursSummary == null
-        ? 0
-        : dailyHoursSummary == null
-        ? WorkHoursSummary.sumIntervalMinutes(detailItem.intervals)
-        : sameEmployerShifts.fold<int>(
-            0,
-            (total, entry) =>
-                total +
-                WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
-          );
+    final workedMinutes = callOutActualMinutes ??
+        (occurrenceCompleted ? callOutScheduledMinutes + overtimeMinutes : null);
     final sameDateWork = ref
         .read(scheduleQueriesProvider)
         .forRange(savedItems ?? const <ScheduleItem>[], detailDate, detailDate);
@@ -1208,6 +1203,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                             ? 0
                             : otherDailyOvertimeMinutes,
                         doubleDayMinutes,
+                        callOutActualMinutes,
+                        pendingHours,
                       )
                     : null,
                 icon: const Icon(Icons.more_time_rounded),
@@ -1324,6 +1321,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                             ? 0
                                             : otherDailyOvertimeMinutes,
                                         doubleDayMinutes,
+                                        callOutActualMinutes,
+                                        pendingHours,
                                       );
                                     }
                                   : null,
@@ -1999,9 +1998,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 builder: (_) => WorkHoursPage(
                                   shiftTitle: displayTitle,
                                   date: detailDate,
-                                  rosteredMinutes: rosteredMinutes,
-                                  extraMinutes: hoursSummary.overtimeMinutes,
-                                  totalMinutes: hoursSummary.totalMinutes,
+                                  rosteredMinutes: callOutScheduledMinutes,
+                                  extraMinutes: overtimeMinutes,
+                                  totalMinutes: workedMinutes,
                                   trainingMinutes: trainingMinutes,
                                   dailySummary: dailyHoursSummary,
                                   overtimeMultiplier: overtimeMultiplier,
@@ -2042,19 +2041,19 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     final metrics = [
                                       _HoursMetric(
                                         label: 'Rostered',
-                                        value: _hoursText(rosteredMinutes),
+                                        value: _hoursText(callOutScheduledMinutes),
                                       ),
                                       _HoursMetric(
-                                        label: 'Extra',
-                                        value: _hoursText(
-                                          hoursSummary.overtimeMinutes,
-                                        ),
+                                        label: pendingHours && overtimeMinutes > 0
+                                            ? 'Pending extra'
+                                            : 'Logged extra',
+                                        value: _hoursText(overtimeMinutes),
                                       ),
                                       _HoursMetric(
-                                        label: 'Total',
-                                        value: _hoursText(
-                                          hoursSummary.totalMinutes,
-                                        ),
+                                        label: 'Actual',
+                                        value: workedMinutes == null
+                                            ? 'Pending'
+                                            : _hoursText(workedMinutes),
                                       ),
                                     ];
                                     if (constraints.maxWidth < 280) {
@@ -2129,6 +2128,12 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                           children: [
                             if (hoursSummary != null &&
                                 overtimeAdjustment.minutes > 0) ...[
+                              Text(
+                                dailyHoursSummary == null
+                                    ? 'Shift credit preview'
+                                    : 'Daily credit preview for this employer',
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
                               _OvertimeDetailLine(
                                 label: 'Additional hours credited',
                                 value: _hoursText(
@@ -3329,6 +3334,8 @@ class _OvertimeHoursDialog extends StatefulWidget {
     required this.dailyScheduledMinutes,
     required this.otherDailyOvertimeMinutes,
     required this.doubleDayMinutes,
+    required this.trackedMinutes,
+    required this.pendingHours,
   });
 
   final ScheduleItem shift;
@@ -3339,6 +3346,8 @@ class _OvertimeHoursDialog extends StatefulWidget {
   final int dailyScheduledMinutes;
   final int otherDailyOvertimeMinutes;
   final int doubleDayMinutes;
+  final int? trackedMinutes;
+  final bool pendingHours;
 
   @override
   State<_OvertimeHoursDialog> createState() => _OvertimeHoursDialogState();
@@ -3466,7 +3475,11 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
     );
 
     return AlertDialog(
-      title: Text(isCallOut ? 'Log extra call-out time' : 'Log overtime hours'),
+      title: Text(
+        isCallOut
+            ? 'Log extra call-out time'
+            : ((widget.current?.minutes ?? 0) > 0 ? 'Edit overtime' : 'Log overtime'),
+      ),
       content: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: 400, maxHeight: maxContentHeight),
         child: SingleChildScrollView(
@@ -3507,7 +3520,11 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
               ),
               const SizedBox(height: 4),
               Text(
-                'For double day, leave extra time blank unless you worked longer.',
+                widget.trackedMinutes != null
+                          ? '${_hoursText(widget.trackedMinutes!)} tracked. Extra time is classified separately and is not added to tracked hours.'
+                          : widget.pendingHours
+                          ? 'Extra time stays pending until you confirm the work.'
+                          : 'For double day, leave extra time blank unless you worked longer.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -3594,18 +3611,18 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                       _OvertimeSummaryRow(
                         label: isCallOut
                             ? 'Scheduled call-out hours'
-                            : 'Rostered hours today',
+                            : 'Daily base for this employer',
                         value: _hoursText(scheduledMinutes),
                       ),
                       _OvertimeSummaryRow(
                         label: isCallOut
                             ? 'Extra time logged'
-                            : 'Actual extra time today',
+                            : 'Daily extra including this entry',
                         value: _hoursText(combinedDailyOvertimeMinutes),
                       ),
                       if (!isCallOut) ...[
                         _OvertimeSummaryRow(
-                          label: 'Extra hours credited today',
+                          label: 'Daily extra credit preview',
                           value: _hoursText(preview.creditedAdditionalMinutes),
                         ),
                         if (widget.standardDayMinutes != null) ...[
@@ -3679,8 +3696,34 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        if (widget.current != null)
-          TextButton(onPressed: _clear, child: const Text('Clear')),
+        if ((widget.current?.minutes ?? 0) > 0 ||
+            widget.current?.doubleDay == true ||
+            widget.current?.mealAllowanceReceived == true)
+          TextButton(
+            onPressed: () async {
+              final remove = await showDialog<bool>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  title: const Text('Remove saved overtime?'),
+                  content: const Text(
+                    'This removes the extra time and optional details for this occurrence. The schedule and tracked work stay saved.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dialog, true),
+                      child: const Text('Remove overtime'),
+                    ),
+                  ],
+                ),
+              );
+              if (remove == true && mounted) _clear();
+            },
+            child: const Text('Remove'),
+          ),
         FilledButton(onPressed: _save, child: const Text('Save overtime')),
       ],
     );

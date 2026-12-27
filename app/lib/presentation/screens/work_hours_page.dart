@@ -22,7 +22,7 @@ class WorkHoursPage extends StatelessWidget {
   final CivilDate date;
   final int rosteredMinutes;
   final int extraMinutes;
-  final int totalMinutes;
+  final int? totalMinutes;
   final int trainingMinutes;
   final WorkHoursSummary? dailySummary;
   final double overtimeMultiplier;
@@ -58,22 +58,25 @@ class WorkHoursPage extends StatelessWidget {
                 children: [
                   _HoursRow(label: 'Rostered hours', minutes: rosteredMinutes),
                   _HoursRow(
-                    label: 'Additional time worked',
+                    label: totalMinutes == null && extraMinutes > 0 ? 'Pending extra' : 'Logged extra',
                     minutes: extraMinutes,
                   ),
                   const Divider(height: 20),
-                  _HoursRow(
-                    label: 'Total actual hours worked',
-                    minutes: totalMinutes,
-                    emphasized: true,
-                  ),
+                  if (totalMinutes == null)
+                    const Text('Actual hours pending confirmation')
+                  else
+                    _HoursRow(
+                      label: 'Total actual hours worked',
+                      minutes: totalMinutes!,
+                      emphasized: true,
+                    ),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 20),
           Text(
-            'Overtime classification',
+            dailySummary == null ? 'Overtime classification' : 'Daily credit preview for this employer',
             style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w700),
           ),
@@ -114,7 +117,7 @@ class WorkHoursPage extends StatelessWidget {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Additional hours use the 20-minute credit rule. Actual time stays in the hours above.',
+                          'Additional hours use the 20-minute credit rule. This preview includes pending entries.',
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: colors.onSurfaceVariant),
                         ),

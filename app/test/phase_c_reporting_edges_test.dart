@@ -277,6 +277,9 @@ void main() {
         );
       });
       total('3h');
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Upcoming shifts'), findsNothing);
+    expect(find.text('Past shifts'), findsNothing);
       expect(
         find.textContaining('rostered awaiting confirmation'),
         findsNothing,
@@ -299,6 +302,9 @@ void main() {
       );
     });
     total('1h');
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Upcoming shifts'), findsNothing);
+    expect(find.text('Past shifts'), findsNothing);
     await t.tap(find.text('Hours worked').first);
     await t.pumpAndSettle();
     expect(find.text('Upcoming rostered hours'), findsNothing);

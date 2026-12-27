@@ -39,14 +39,14 @@ void main() {
 
     expect(find.text('Work hours'), findsOneWidget);
     expect(find.text('Hours breakdown'), findsOneWidget);
-    expect(find.text('Additional time worked'), findsOneWidget);
+    expect(find.text('Logged extra'), findsOneWidget);
     expect(find.text('Total actual hours worked'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('Overtime classification'),
+      find.text('Daily credit preview for this employer'),
       260,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Overtime classification'), findsOneWidget);
+    expect(find.text('Daily credit preview for this employer'), findsOneWidget);
     expect(find.text('Regular hours'), findsOneWidget);
     expect(find.text('Additional hours credited'), findsOneWidget);
     expect(find.text('Total credited working hours'), findsOneWidget);
@@ -83,7 +83,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Rostered hours'), findsOneWidget);
-    expect(find.text('Additional time worked'), findsOneWidget);
+    expect(find.text('Logged extra'), findsOneWidget);
     expect(find.text('Total actual hours worked'), findsOneWidget);
     expect(find.text('Training (separate)'), findsNothing);
     expect(find.text('Training hours'), findsNothing);

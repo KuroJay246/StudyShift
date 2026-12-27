@@ -1200,11 +1200,20 @@ void main() {
       expect(tester.getTopLeft(find.textContaining('Nov 23')).dy,
           lessThan(historyY));
       expect(find.text('Weekly next shift'), findsNWidgets(2));
-      expect(find.textContaining('Nov 16'), findsNWidgets(2));
-      for (final date in find.textContaining('Nov 16').evaluate()) {
-        expect(tester.getTopLeft(find.byWidget(date.widget)).dy,
-            greaterThan(historyY));
-      }
+      final historyDate = MaterialLocalizations.of(
+        tester.element(find.text('Past shifts')),
+      ).formatFullDate(today.toDateTime());
+      final header = find.text(historyDate);
+      expect(header, findsOneWidget);
+      final headerY = tester.getTopLeft(header).dy;
+      expect(headerY, greaterThan(historyY));
+      expect(tester.getTopLeft(find.text('Expired shift today')).dy,
+          greaterThan(headerY));
+      final weeklyPositions = find.text('Weekly next shift').evaluate().map(
+        (element) => tester.getTopLeft(find.byWidget(element.widget)).dy,
+      );
+      expect(weeklyPositions.where((y) => y < historyY), hasLength(1));
+      expect(weeklyPositions.where((y) => y > headerY), hasLength(1));
       expect(tester.takeException(), isNull);
     },
   );
@@ -1474,7 +1483,10 @@ void main() {
     expect(find.text('Filter QA training'), findsNothing);
     expect(find.text('Filter QA overtime'), findsNothing);
     await tester.ensureVisible(find.text('Hours worked'));
-    expect(tester.widget<Text>(find.text('Hours worked')).maxLines, 2);
+    final hoursLabel = tester.widget<Text>(find.text('Hours worked'));
+    expect(hoursLabel.maxLines, isNull);
+    expect(hoursLabel.overflow, isNot(TextOverflow.ellipsis));
+    expect(find.text('Hours worked').hitTestable(), findsOneWidget);
     await tester.ensureVisible(find.text('Shifts').last);
     expect(find.text('Shifts and overtime are timed duties.'), findsNothing);
     expect(find.text('View full roster'), findsNothing);
@@ -1523,6 +1535,7 @@ void main() {
         ScheduleItem(
           id: 'past-${category.name}',
           kind: ScheduleKind.work,
+          code: category == WorkCategory.dayOff ? 'OFF' : null,
           title: title,
           startDate: yesterday,
           intervals:
@@ -1569,6 +1582,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(heading), findsOneWidget);
       expect(find.text(title), findsOneWidget);
+      if (filter == 'Days Off') {
+        expect(find.text('OFF · All day'), findsOneWidget);
+        expect(find.byIcon(Icons.weekend_outlined), findsNWidgets(2));
+        final date = MaterialLocalizations.of(
+          tester.element(find.text(title)),
+        ).formatFullDate(yesterday.toDateTime());
+        expect(find.text(date), findsOneWidget);
+      }
     }
     expect(tester.takeException(), isNull);
   });

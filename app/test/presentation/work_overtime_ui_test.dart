@@ -113,6 +113,7 @@ void main() {
     await tester.tap(find.text('Add overtime hours'));
     await tester.pumpAndSettle();
     expect(find.text('Extra time worked'), findsOneWidget);
+    expect(find.textContaining('Extra time stays pending'), findsOneWidget);
     expect(find.text('Hours'), findsWidgets);
     expect(find.text('Minutes'), findsWidgets);
     expect(find.text('Hours breakdown'), findsOneWidget);
@@ -160,11 +161,11 @@ void main() {
     final savedShift = (await scheduleRepository.getItems()).single;
     expect(savedShift.intervals, shift.intervals);
     expect(find.text('Rostered'), findsOneWidget);
-    expect(find.text('Extra'), findsOneWidget);
-    expect(find.text('Total'), findsOneWidget);
+    expect(find.text('Pending extra'), findsOneWidget);
+    expect(find.text('Pending'), findsOneWidget);
     expect(find.text('6h'), findsOneWidget);
     expect(find.text('2h'), findsOneWidget);
-    expect(find.text('8h'), findsOneWidget);
+    expect(find.text('8h'), findsNothing);
     await Scrollable.ensureVisible(
       tester.element(find.text('Overtime details')),
       alignment: 0,
@@ -183,7 +184,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('open-work-hours')));
     await tester.pumpAndSettle();
     expect(find.text('Work hours'), findsOneWidget);
-    expect(find.text('Total actual hours worked'), findsOneWidget);
+    expect(find.text('Actual hours pending confirmation'), findsOneWidget);
     expect(
       find.text(
         'Add an employer rule to split credited additional hours by the standard threshold.',

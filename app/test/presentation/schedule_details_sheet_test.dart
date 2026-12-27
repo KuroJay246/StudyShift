@@ -455,13 +455,13 @@ void main() {
       );
       expect(find.text('Rostered'), findsOneWidget);
       expect(find.text('Reported hours'), findsNothing);
-      expect(find.text('Extra'), findsOneWidget);
-      expect(find.text('Total'), findsOneWidget);
+      expect(find.text('Pending extra'), findsOneWidget);
+      expect(find.text('Pending'), findsOneWidget);
       expect(find.text('Standard-rate hours'), findsNothing);
       expect(find.text('Time-and-a-half hours'), findsNothing);
       expect(find.text('7h'), findsOneWidget);
       expect(find.text('3h'), findsOneWidget);
-      expect(find.text('10h'), findsOneWidget);
+      expect(find.text('10h'), findsNothing);
       expect(find.textContaining('Synthetic supervisor'), findsOneWidget);
       final locationRow = find.textContaining('Synthetic terminal');
       await tester.ensureVisible(locationRow);
@@ -1428,14 +1428,14 @@ void main() {
     expect(
       find.descendant(
         of: workHoursPage,
-        matching: find.text('Additional time worked'),
+        matching: find.text('Pending extra'),
       ),
       findsOneWidget,
     );
     expect(
       find.descendant(
         of: workHoursPage,
-        matching: find.text('Total actual hours worked'),
+        matching: find.text('Actual hours pending confirmation'),
       ),
       findsOneWidget,
     );
@@ -1464,7 +1464,7 @@ void main() {
     );
     expect(
       find.descendant(of: workHoursPage, matching: find.text('11h')),
-      findsNWidgets(2),
+      findsOneWidget,
     );
     expect(
       find.descendant(
@@ -1476,7 +1476,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('split shift details show the full daily overtime total', (
+  testWidgets('split shift details separate pending extra from daily credit', (
     tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -1533,10 +1533,10 @@ void main() {
     await tester.tap(find.text('Open split shift'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Total'), findsOneWidget);
-    expect(find.text('11h'), findsOneWidget);
+    expect(find.text('Pending'), findsOneWidget);
+    expect(find.text('11h'), findsNothing);
     expect(find.text('Time-and-a-half hours'), findsNothing);
-    expect(find.text('4h'), findsOneWidget);
+    expect(find.text('4h'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });
 
@@ -1616,14 +1616,14 @@ void main() {
       await tester.enterText(find.byType(TextField).first, '3');
       await tester.pumpAndSettle();
 
-      expect(find.text('Actual extra time today'), findsOneWidget);
+      expect(find.text('Daily extra including this entry'), findsOneWidget);
       expect(find.text('3h 20m'), findsOneWidget);
-      expect(find.text('Extra hours credited today'), findsOneWidget);
+      expect(find.text('Daily extra credit preview'), findsOneWidget);
       expect(find.text('4h'), findsOneWidget);
       expect(find.text('Standard-rate top-up'), findsOneWidget);
       expect(find.text('1h'), findsWidgets);
       expect(find.text('Time-and-a-half overtime'), findsOneWidget);
-      expect(find.text('3h'), findsOneWidget);
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('3h')), findsOneWidget);
       expect(find.text('11h'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -1689,6 +1689,12 @@ void main() {
     await tester.pumpAndSettle();
     await _tapDetailAction(tester, 'Edit overtime hours');
 
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove saved overtime?'), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    expect((await overtime.getForOccurrence(shift.id, date))?.minutes, 90);
     expect(find.text('Mark as submitted'), findsNothing);
     expect(find.text('Note (optional)'), findsNothing);
     await tester.ensureVisible(find.text('Optional details'));
@@ -1774,8 +1780,8 @@ void main() {
 
       expect(find.text('Rostered'), findsOneWidget);
       expect(find.text('Reported hours'), findsNothing);
-      expect(find.text('Extra'), findsOneWidget);
-      expect(find.text('Total'), findsOneWidget);
+      expect(find.text('Pending extra'), findsOneWidget);
+      expect(find.text('Pending'), findsOneWidget);
       expect(find.text('Standard-rate hours'), findsNothing);
       expect(find.text('Time-and-a-half hours'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('open-work-hours')));
