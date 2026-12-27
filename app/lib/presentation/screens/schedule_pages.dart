@@ -2119,10 +2119,11 @@ class _ScheduleCollectionPageState
         final overtimeByOccurrence = {
           for (final adjustment in overtimeAdjustments)
             '${adjustment.shiftItemId}|${adjustment.occurrenceDate}':
-                adjustment.minutes,
+                adjustment,
         };
         int overtimeFor(EventOccurrence occurrence) =>
-            overtimeByOccurrence['${occurrence.item.id}|${occurrence.date}'] ??
+            overtimeByOccurrence['${occurrence.item.id}|${occurrence.date}']
+                ?.minutes ??
             0;
         final completedOccurrenceKeys = {
           for (final item in allItems)
@@ -2595,6 +2596,7 @@ class _ScheduleCollectionPageState
         var extraMinutesCounted = 0;
         var unscheduledShiftMinutes = 0;
         var callOutWorkMinutes = 0;
+        var doubleDayMinutes = 0;
 
         var overtimeMinutes = 0;
         var unconfirmedOvertimeMinutes = 0;
@@ -2683,6 +2685,14 @@ class _ScheduleCollectionPageState
                     ? elapsedMinutesFor(entry)
                     : WorkHoursSummary.sumIntervalMinutes(intervals));
             scheduledMinutes += baseMinutes;
+            if (overtimeByOccurrence[statusKey]?.doubleDay == true) {
+              doubleDayMinutes += doubleDayBaseMinutes(
+                scheduledMinutes: WorkHoursSummary.sumIntervalMinutes(
+                  entry.item.intervals,
+                ),
+                actualMinutes: baseMinutes,
+              );
+            }
             if (actualMinutes == null) {
               extraMinutesCounted += loggedOvertime;
             }
@@ -2721,6 +2731,12 @@ class _ScheduleCollectionPageState
               actualMinutes: actualCallOutMinutes,
             );
             callOutWorkMinutes += workedMinutes;
+            if (overtimeByOccurrence[key]?.doubleDay == true) {
+              doubleDayMinutes += doubleDayBaseMinutes(
+                scheduledMinutes: scheduledCallOutMinutes,
+                actualMinutes: workedMinutes,
+              );
+            }
           } else if (category == WorkCategory.overtime) {
             final occurrenceKey = '${entry.item.id}|${entry.date}';
             final isActive = startedSessionOccurrenceKeys.contains(
@@ -2948,6 +2964,13 @@ class _ScheduleCollectionPageState
                                   'Extra time counted',
                                   _hoursLabel(extraMinutesCounted),
                                 ),
+                              if (doubleDayMinutes > 0) ...[
+                                ('Included in hours worked', null),
+                                (
+                                  'Double day · 2×',
+                                  _hoursLabel(doubleDayMinutes),
+                                ),
+                              ],
                               if (totalRosteredShiftMinutes !=
                                       totalWorkMinutes ||
                                   futureRosteredShiftMinutes > 0 ||

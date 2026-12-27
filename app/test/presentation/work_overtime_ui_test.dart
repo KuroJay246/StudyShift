@@ -193,6 +193,99 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Double day saves without fake overtime and can be removed', (
+    tester,
+  ) async {
+    final shift = ScheduleItem(
+      id: 'synthetic-double',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Synthetic shift',
+      startDate: CivilDate(2026, 11, 23),
+      intervals: [EventInterval.sameDay(startMinute: 360, endMinute: 720)],
+    );
+    await scheduleRepository.save(shift);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: createContainer(),
+        child: MaterialApp(
+          home: Consumer(
+            builder: (context, ref, _) => Scaffold(
+              body: TextButton(
+                onPressed: () => showScheduleDetails(context, ref, shift),
+                child: const Text('Open shift'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Future<void> tapVisible(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tapVisible(find.text('Open shift'));
+    for (final enable in [true, false]) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -1200));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('schedule-details-more-actions')),
+      );
+      await tester.pumpAndSettle();
+      await tapVisible(
+        find.text(enable ? 'Add overtime hours' : 'Edit overtime hours'),
+      );
+      await tapVisible(find.text('Optional details'));
+      final box = find.widgetWithText(CheckboxListTile, 'Double day');
+      expect(tester.widget<CheckboxListTile>(box).value, !enable);
+      await tapVisible(box);
+      if (enable) {
+        expect(find.textContaining('6h at 2\u00d7 pay'), findsOneWidget);
+      }
+      await tapVisible(find.text('Save overtime'));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      final saved = await overtimeRepository.getForOccurrence(
+        shift.id,
+        shift.startDate,
+      );
+      if (enable) {
+        expect(saved?.minutes, 0);
+        expect(saved?.doubleDay, isTrue);
+        expect(saved?.isCompleted, isFalse);
+        expect(find.text('Double day \u00b7 6h at 2\u00d7'), findsOneWidget);
+        await tapVisible(find.text('Overtime details'));
+        expect(find.text('12h'), findsOneWidget);
+      } else {
+        expect(saved, isNull);
+        expect(find.text('Overtime details'), findsNothing);
+      }
+    }
+  });
+
+  test('Double day separates base pay from longer and shorter sessions', () {
+    expect(
+      doubleDayPayMinutes(doubleDayBaseMinutes(scheduledMinutes: 540)),
+      1080,
+    );
+    expect(
+      doubleDayPayMinutes(
+        doubleDayBaseMinutes(scheduledMinutes: 240, actualMinutes: 266),
+      ),
+      480,
+    );
+    expect(
+      doubleDayPayMinutes(
+        doubleDayBaseMinutes(scheduledMinutes: 240, actualMinutes: 210),
+      ),
+      420,
+    );
+  });
+
   testWidgets('meal allowance toggles without changing overtime minutes', (
     tester,
   ) async {

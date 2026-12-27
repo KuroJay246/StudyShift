@@ -70,7 +70,8 @@ class ScheduleBackupCodec {
   /// relationships to a different local event that happens to reuse an ID.
   static bool eventContentsMatch(ScheduleItem left, ScheduleItem right) =>
       jsonEncode(_encodeItem(left)) == jsonEncode(_encodeItem(right));
-  static const _currentVersion = 11;
+  static const _ordinaryVersion = 11;
+  static const _payFlagsVersion = 12;
   static const _supportedVersions = {
     1,
     2,
@@ -82,7 +83,8 @@ class ScheduleBackupCodec {
     8,
     9,
     10,
-    _currentVersion,
+    _ordinaryVersion,
+    _payFlagsVersion,
   };
 
   static String _aadFor(int version) => 'ShiftStudy.ScheduleBackup.v$version';
@@ -156,10 +158,16 @@ class ScheduleBackupCodec {
         );
       }
     }
+    // Older readers would silently drop a double day or reject a receipt
+    // without extra minutes. Keep ordinary backups readable by those apps.
+    final version = overtimeAdjustments.any(
+      (entry) => entry.doubleDay ||
+          (entry.mealAllowanceReceived && !entry.isCompleted && entry.minutes == 0),
+    ) ? _payFlagsVersion : _ordinaryVersion;
     final plain = utf8.encode(
       jsonEncode({
         'format': _payloadFormat,
-        'version': _currentVersion,
+        'version': version,
         'createdAt': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
         'events': [for (final item in items) _encodeItem(item)],
         'workOvertimeAdjustments': [
@@ -171,6 +179,7 @@ class ScheduleBackupCodec {
               'isCompleted': adjustment.isCompleted,
               'completedAt': adjustment.completedAt?.toUtc().toIso8601String(),
               'mealAllowanceReceived': adjustment.mealAllowanceReceived,
+              if (adjustment.doubleDay) 'doubleDay': true,
               'actualWorkingTimes': adjustment.actualWorkingTimes,
               'flightAssignment': adjustment.flightAssignment,
               'supervisorName': adjustment.supervisorName,
@@ -255,12 +264,12 @@ class ScheduleBackupCodec {
     final box = await _cipher.encrypt(
       plain,
       secretKey: key,
-      aad: utf8.encode(_aadFor(_currentVersion)),
+      aad: utf8.encode(_aadFor(version)),
     );
     final bytes = utf8.encode(
       jsonEncode({
         'format': _format,
-        'version': _currentVersion,
+        'version': version,
         'cipher': 'AES-256-GCM',
         'kdf': 'PBKDF2-HMAC-SHA256',
         'iterations': _iterations,
@@ -423,6 +432,10 @@ class ScheduleBackupCodec {
     try {
       for (final raw in rawOvertime) {
         final value = _readObject(raw, 'Backup overtime entry is invalid.');
+        final doubleDay = value['doubleDay'];
+        if (value.containsKey('doubleDay') && doubleDay is! bool) {
+          throw const FormatException('Invalid double day status.');
+        }
         final mealReceived = value['mealAllowanceReceived'];
         if (mealReceived != null && mealReceived is! bool) {
           throw const FormatException('Invalid meal allowance status.');
@@ -453,6 +466,7 @@ class ScheduleBackupCodec {
             isCompleted: isCompleted == true,
             completedAt: completedAt,
             mealAllowanceReceived: mealReceived == true,
+            doubleDay: doubleDay == true,
             actualWorkingTimes: _optionalString(
               value,
               'actualWorkingTimes',

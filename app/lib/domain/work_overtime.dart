@@ -56,7 +56,24 @@ int? parseAdditionalDurationMinutes({
   return total > 0 && total <= 24 * 60 ? total : null;
 }
 
-/// Extra time worked for one occurrence of a scheduled shift.
+/// Double day changes the rate on the base shift only. A shorter actual
+/// session reduces the base. Extra time has its own classification.
+int doubleDayBaseMinutes({required int scheduledMinutes, int? actualMinutes}) {
+  if (scheduledMinutes < 0 || (actualMinutes != null && actualMinutes < 0)) {
+    throw ArgumentError('Shift minutes cannot be negative.');
+  }
+  return actualMinutes == null || actualMinutes > scheduledMinutes
+      ? scheduledMinutes
+      : actualMinutes;
+}
+
+/// Straight-rate pay equivalent, never added to elapsed or overtime minutes.
+int doubleDayPayMinutes(int baseMinutes) {
+  if (baseMinutes < 0) throw ArgumentError.value(baseMinutes);
+  return baseMinutes * 2;
+}
+
+/// Extra time and optional details for one occurrence of a scheduled shift.
 ///
 /// This is deliberately separate from the shift's planned intervals: overtime
 /// can happen during a split-shift gap or after the final scheduled interval.
@@ -68,6 +85,7 @@ class WorkOvertimeAdjustment {
     this.isCompleted = false,
     this.completedAt,
     this.mealAllowanceReceived = false,
+    this.doubleDay = false,
     this.actualWorkingTimes,
     this.flightAssignment,
     this.supervisorName,
@@ -80,11 +98,16 @@ class WorkOvertimeAdjustment {
     if (!occurrenceDate.isValid) {
       throw ArgumentError.value(occurrenceDate, 'occurrenceDate');
     }
-    if (minutes < 0 || minutes > 24 * 60 || (minutes == 0 && !isCompleted)) {
+    if (minutes < 0 ||
+        minutes > 24 * 60 ||
+        (minutes == 0 &&
+            !isCompleted &&
+            !doubleDay &&
+            !mealAllowanceReceived)) {
       throw ArgumentError.value(
         minutes,
         'minutes',
-        'Overtime must be between 1 minute and 24 hours; a zero-minute record must mark a completed occurrence.',
+        'Enter up to 24 hours of overtime or record a completion, double day or meal receipt.',
       );
     }
     if ((actualWorkingTimes?.length ?? 0) > 512 ||
@@ -106,6 +129,7 @@ class WorkOvertimeAdjustment {
   /// Human-readable actual intervals, retained separately from extra duration.
   final String? actualWorkingTimes;
   final bool mealAllowanceReceived;
+  final bool doubleDay;
   final String? flightAssignment;
   final String? supervisorName;
   final WorkOvertimeSubmissionStatus submissionStatus;
@@ -120,6 +144,7 @@ class WorkOvertimeAdjustment {
       other.isCompleted == isCompleted &&
       other.completedAt == completedAt &&
       other.mealAllowanceReceived == mealAllowanceReceived &&
+      other.doubleDay == doubleDay &&
       other.actualWorkingTimes == actualWorkingTimes &&
       other.flightAssignment == flightAssignment &&
       other.supervisorName == supervisorName &&
@@ -134,6 +159,7 @@ class WorkOvertimeAdjustment {
     isCompleted,
     completedAt,
     mealAllowanceReceived,
+    doubleDay,
     actualWorkingTimes,
     flightAssignment,
     supervisorName,

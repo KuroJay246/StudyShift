@@ -724,6 +724,7 @@ void main() {
             flightAssignment: 'Synthetic airline · AB123',
             supervisorName: 'Synthetic supervisor',
             mealAllowanceReceived: true,
+            doubleDay: true,
             submissionStatus: WorkOvertimeSubmissionStatus.submitted,
             notes: 'Synthetic submission note',
           ),
@@ -811,6 +812,7 @@ void main() {
           flightAssignment: 'Synthetic airline · AB123',
           supervisorName: 'Synthetic supervisor',
           mealAllowanceReceived: true,
+          doubleDay: true,
           submissionStatus: WorkOvertimeSubmissionStatus.submitted,
           notes: 'Synthetic submission note',
         ),
@@ -1238,6 +1240,40 @@ void main() {
           ),
         ],
       ),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
+  test('double day with no extra time survives encrypted restore', () async {
+    final shift = ScheduleItem(
+      id: 'double-day',
+      kind: ScheduleKind.work,
+      title: 'Synthetic shift',
+      startDate: CivilDate(2026, 12, 25),
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 780)],
+      workCategory: WorkCategory.shift,
+    );
+    final adjustment = WorkOvertimeAdjustment(
+      shiftItemId: shift.id,
+      occurrenceDate: shift.startDate,
+      minutes: 0,
+      doubleDay: true,
+    );
+    final bytes = await codec.encode(
+      [shift],
+      passphrase: passphrase,
+      overtimeAdjustments: [adjustment],
+    );
+    expect(jsonDecode(utf8.decode(bytes))['version'], 12);
+    final restored = await codec.decode(bytes, passphrase: passphrase);
+    expect(restored.overtimeAdjustments.single, adjustment);
+    final payload = await _decryptPayload(bytes, passphrase);
+    payload['workOvertimeAdjustments'].single['doubleDay'] = 'true';
+    final invalid = await _encryptedBackupWithPayload(
+      payload, passphrase, version: 12,
+    );
+    await expectLater(
+      codec.decode(invalid, passphrase: passphrase),
       throwsA(isA<FormatException>()),
     );
   });

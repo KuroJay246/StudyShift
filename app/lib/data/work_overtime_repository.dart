@@ -51,6 +51,7 @@ class WorkOvertimeRepository {
       completedAt:
           completedAt ?? current?.completedAt ?? DateTime.now().toUtc(),
       mealAllowanceReceived: current?.mealAllowanceReceived ?? false,
+      doubleDay: current?.doubleDay ?? false,
       actualWorkingTimes: current?.actualWorkingTimes,
       flightAssignment: current?.flightAssignment,
       supervisorName: current?.supervisorName,
@@ -100,7 +101,9 @@ class WorkOvertimeRepository {
     }
     final current = await getForOccurrence(shift.id, date);
     if (current == null || !current.isCompleted) return;
-    if (current.minutes == 0) {
+    if (current.minutes == 0 &&
+        !current.doubleDay &&
+        !current.mealAllowanceReceived) {
       await _deleteOccurrence(shift.id, date);
     } else {
       await _writeAdjustment(
@@ -111,6 +114,7 @@ class WorkOvertimeRepository {
           isCompleted: false,
           completedAt: null,
           mealAllowanceReceived: current.mealAllowanceReceived,
+          doubleDay: current.doubleDay,
           actualWorkingTimes: current.actualWorkingTimes,
           flightAssignment: current.flightAssignment,
           supervisorName: current.supervisorName,
@@ -194,6 +198,7 @@ class WorkOvertimeRepository {
         isCompleted: true,
         completedAt: completedAt,
         mealAllowanceReceived: current.mealAllowanceReceived,
+        doubleDay: current.doubleDay,
         actualWorkingTimes: current.actualWorkingTimes,
         flightAssignment: current.flightAssignment,
         supervisorName: current.supervisorName,
@@ -316,6 +321,7 @@ class WorkOvertimeRepository {
       isCompleted: current?.isCompleted ?? false,
       completedAt: current?.completedAt,
       mealAllowanceReceived: current?.mealAllowanceReceived ?? false,
+      doubleDay: current?.doubleDay ?? false,
       actualWorkingTimes: current?.actualWorkingTimes,
       flightAssignment: current?.flightAssignment,
       supervisorName: current?.supervisorName,
@@ -334,6 +340,7 @@ class WorkOvertimeRepository {
     CivilDate date, {
     required int minutes,
     bool? mealAllowanceReceived,
+    bool? doubleDay,
     String? actualWorkingTimes,
     String? flightAssignment,
     String? supervisorName,
@@ -359,6 +366,7 @@ class WorkOvertimeRepository {
         completedAt: current?.completedAt,
         mealAllowanceReceived:
             mealAllowanceReceived ?? current?.mealAllowanceReceived ?? false,
+        doubleDay: doubleDay ?? current?.doubleDay ?? false,
         actualWorkingTimes: _optionalText(actualWorkingTimes),
         flightAssignment: _optionalText(flightAssignment),
         supervisorName: _optionalText(supervisorName),
@@ -407,6 +415,7 @@ class WorkOvertimeRepository {
               adjustment.completedAt?.toUtc().toIso8601String(),
             ),
             mealAllowanceReceived: Value(adjustment.mealAllowanceReceived),
+            doubleDay: Value(adjustment.doubleDay),
             actualWorkingTimes: Value(adjustment.actualWorkingTimes),
             flightAssignment: Value(adjustment.flightAssignment),
             supervisorName: Value(adjustment.supervisorName),
@@ -448,6 +457,7 @@ class WorkOvertimeRepository {
           isCompleted: Value(adjustment.isCompleted),
           completedAt: Value(adjustment.completedAt?.toUtc().toIso8601String()),
           mealAllowanceReceived: Value(adjustment.mealAllowanceReceived),
+          doubleDay: Value(adjustment.doubleDay),
           actualWorkingTimes: Value(adjustment.actualWorkingTimes),
           flightAssignment: Value(adjustment.flightAssignment),
           supervisorName: Value(adjustment.supervisorName),
@@ -486,6 +496,7 @@ class WorkOvertimeRepository {
             ? null
             : DateTime.parse(row.completedAt!).toUtc(),
         mealAllowanceReceived: row.mealAllowanceReceived,
+        doubleDay: row.doubleDay,
         actualWorkingTimes: row.actualWorkingTimes,
         flightAssignment: row.flightAssignment,
         supervisorName: row.supervisorName,

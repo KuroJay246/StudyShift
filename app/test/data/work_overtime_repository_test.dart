@@ -19,6 +19,49 @@ void main() {
 
   tearDown(() async => database.close());
 
+  test('Double day replaces manual placeholder hours only on explicit edit', () async {
+    const date = CivilDate(2026, 12, 26);
+    final shift = ScheduleItem(
+      id: 'synthetic-holiday',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.callOut,
+      title: 'Synthetic call-out',
+      startDate: date,
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 780)],
+    );
+    await scheduleRepository.save(shift);
+    Future<WorkOvertimeAdjustment?> read() =>
+        overtimeRepository.getForOccurrence(shift.id, date);
+    await overtimeRepository.saveSubmissionForOccurrence(
+      shift, date, minutes: 240, mealAllowanceReceived: true,
+      submissionStatus: WorkOvertimeSubmissionStatus.draft,
+    );
+    await overtimeRepository.completeOccurrence(shift, date);
+    final previous = (await read())!;
+    expect(previous.doubleDay, isFalse);
+    expect(previous.minutes, 240);
+    await overtimeRepository.saveSubmissionForOccurrence(
+      shift, date, minutes: 0, doubleDay: true,
+      submissionStatus: previous.submissionStatus,
+    );
+    final edited = (await read())!;
+    expect(edited.completedAt, previous.completedAt);
+    expect(edited.isCompleted, isTrue);
+    expect(edited.minutes, 0);
+    expect(edited.mealAllowanceReceived, isTrue);
+    expect(edited.doubleDay, isTrue);
+    await overtimeRepository.undoOccurrenceCompletion(shift, date);
+    final undone = (await read())!;
+    expect(undone.isCompleted, isFalse);
+    expect(undone.doubleDay, isTrue);
+    expect(undone.mealAllowanceReceived, isTrue);
+    await overtimeRepository.completeOccurrence(shift, date, overtimeMinutes: 35);
+    final completed = (await read())!;
+    expect(completed.minutes, 35);
+    expect(completed.doubleDay, isTrue);
+    expect(completed.mealAllowanceReceived, isTrue);
+  });
+
   test(
     'call-out extra time survives completion and backup restoration',
     () async {

@@ -98,6 +98,7 @@ class WorkOvertimeRows extends Table {
   TextColumn get completedAt => text().nullable()();
   BoolColumn get mealAllowanceReceived =>
       boolean().withDefault(const Constant(false))();
+  BoolColumn get doubleDay => boolean().withDefault(const Constant(false))();
   TextColumn get actualWorkingTimes => text().nullable()();
   TextColumn get flightAssignment => text().nullable()();
   TextColumn get supervisorName => text().nullable()();
@@ -221,7 +222,7 @@ class ScheduleDatabase extends _$ScheduleDatabase {
   ScheduleDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 32;
+  int get schemaVersion => 33;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -365,19 +366,21 @@ class ScheduleDatabase extends _$ScheduleDatabase {
         ''');
       }
       if (from < 31) await _backfillLegacyWorkOccurrenceCoworkers();
-      if (from >= 23 && from < 32) {
+      if (from >= 23 && from < 33) {
         final columns = await customSelect(
           'PRAGMA table_info(work_overtime_rows)',
         ).get();
         if (columns.isEmpty) {
           await m.createTable(workOvertimeRows);
-        } else if (!columns.any(
-          (column) => column.read<String>('name') == 'meal_allowance_received',
-        )) {
-          await m.addColumn(
-            workOvertimeRows,
+        } else {
+          for (final column in [
             workOvertimeRows.mealAllowanceReceived,
-          );
+            workOvertimeRows.doubleDay,
+          ]) {
+            if (!columns.any((c) => c.read<String>('name') == column.$name)) {
+              await m.addColumn(workOvertimeRows, column);
+            }
+          }
         }
       }
     },

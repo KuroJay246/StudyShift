@@ -139,6 +139,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     double overtimeMultiplier,
     int dailyScheduledMinutes,
     int otherDailyOvertimeMinutes,
+    int doubleDayMinutes,
   ) async {
     final draft = await showDialog<_OvertimeSubmissionDraft>(
       context: context,
@@ -150,12 +151,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         overtimeMultiplier: overtimeMultiplier,
         dailyScheduledMinutes: dailyScheduledMinutes,
         otherDailyOvertimeMinutes: otherDailyOvertimeMinutes,
+        doubleDayMinutes: doubleDayMinutes,
       ),
     );
     if (draft == null || !context.mounted) return;
     try {
       final repository = ref.read(workOvertimeRepositoryProvider);
-      if (draft.minutes == 0) {
+      if (draft.clear) {
         await repository.clearForOccurrence(shift.id, date);
       } else {
         await repository.saveSubmissionForOccurrence(
@@ -163,6 +165,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
           date,
           minutes: draft.minutes,
           mealAllowanceReceived: draft.mealAllowanceReceived,
+          doubleDay: draft.doubleDay,
           actualWorkingTimes: draft.actualWorkingTimes,
           flightAssignment: draft.flightAssignment,
           supervisorName: draft.supervisorName,
@@ -175,8 +178,10 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              draft.minutes == 0
+              draft.clear
                   ? 'Overtime hours cleared'
+                  : draft.minutes == 0
+                  ? 'Shift details saved'
                   : 'Overtime hours saved for this shift',
             ),
           ),
@@ -931,6 +936,14 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final callOutScheduledMinutes = WorkHoursSummary.sumIntervalMinutes(
       detailItem.intervals,
     );
+    final doubleDayMinutes = doubleDayBaseMinutes(
+      scheduledMinutes: callOutScheduledMinutes,
+      actualMinutes: callOutActualMinutes,
+    );
+    final hasOvertimeDetails =
+        overtimeMinutes > 0 ||
+        overtimeAdjustment?.doubleDay == true ||
+        overtimeAdjustment?.mealAllowanceReceived == true;
     final callOutWorkedMinutes = callOutRecordedWorkedMinutes(
       scheduledMinutes: callOutScheduledMinutes,
       loggedExtraMinutes: overtimeMinutes,
@@ -1194,11 +1207,12 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                         detailItem.workCategory == WorkCategory.callOut
                             ? 0
                             : otherDailyOvertimeMinutes,
+                        doubleDayMinutes,
                       )
                     : null,
                 icon: const Icon(Icons.more_time_rounded),
                 label: Text(
-                  overtimeMinutes == 0
+                  !hasOvertimeDetails
                       ? 'Add overtime hours'
                       : 'Edit overtime hours',
                 ),
@@ -1280,7 +1294,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                             ListTile(
                               leading: const Icon(Icons.more_time_rounded),
                               title: Text(
-                                overtimeMinutes == 0
+                                !hasOvertimeDetails
                                     ? 'Add overtime hours'
                                     : 'Edit overtime hours',
                               ),
@@ -1309,6 +1323,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                                 WorkCategory.callOut
                                             ? 0
                                             : otherDailyOvertimeMinutes,
+                                        doubleDayMinutes,
                                       );
                                     }
                                   : null,
@@ -2087,8 +2102,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                       ),
                       const SizedBox(height: StudyShiftSpacing.x3),
                     ],
-                    if (overtimeAdjustment != null &&
-                        overtimeAdjustment.minutes > 0) ...[
+                    if (overtimeAdjustment != null && hasOvertimeDetails) ...[
                       Card(
                         key: const ValueKey('overtime-details'),
                         clipBehavior: Clip.antiAlias,
@@ -2096,7 +2110,15 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                           leading: const Icon(Icons.receipt_long_outlined),
                           title: const Text('Overtime details'),
                           subtitle: Text(
-                            '${_hoursText(overtimeAdjustment.minutes)} extra',
+                            [
+                              if (overtimeAdjustment.doubleDay)
+                                'Double day \u00b7 ${_hoursText(doubleDayMinutes)} at 2\u00d7',
+                              if (overtimeAdjustment.minutes > 0)
+                                '${_hoursText(overtimeAdjustment.minutes)} extra',
+                              if (!overtimeAdjustment.doubleDay &&
+                                  overtimeAdjustment.minutes == 0)
+                                'Meal allowance received',
+                            ].join(' \u00b7 '),
                           ),
                           childrenPadding: const EdgeInsets.fromLTRB(
                             16,
@@ -2105,7 +2127,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                             16,
                           ),
                           children: [
-                            if (hoursSummary != null) ...[
+                            if (hoursSummary != null &&
+                                overtimeAdjustment.minutes > 0) ...[
                               _OvertimeDetailLine(
                                 label: 'Additional hours credited',
                                 value: _hoursText(
@@ -2135,6 +2158,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 ),
                               ],
                             ],
+                            if (overtimeAdjustment.doubleDay)
+                              _OvertimeDetailLine(
+                                label: 'Equivalent at normal pay',
+                                value: _hoursText(
+                                  doubleDayPayMinutes(doubleDayMinutes),
+                                ),
+                              ),
                             if (overtimeAdjustment.mealAllowanceReceived)
                               const _OvertimeDetailLine(
                                 label: 'Meal allowance',
@@ -3213,6 +3243,7 @@ class _OvertimeSubmissionDraft {
     required this.flightAssignment,
     required this.supervisorName,
     required this.mealAllowanceReceived,
+    required this.doubleDay,
     required this.submissionStatus,
     required this.notes,
   });
@@ -3222,6 +3253,8 @@ class _OvertimeSubmissionDraft {
   final String? flightAssignment;
   final String? supervisorName;
   final bool mealAllowanceReceived;
+  final bool doubleDay;
+  bool get clear => minutes == 0 && !doubleDay && !mealAllowanceReceived;
   final WorkOvertimeSubmissionStatus submissionStatus;
   final String? notes;
 }
@@ -3295,6 +3328,7 @@ class _OvertimeHoursDialog extends StatefulWidget {
     required this.overtimeMultiplier,
     required this.dailyScheduledMinutes,
     required this.otherDailyOvertimeMinutes,
+    required this.doubleDayMinutes,
   });
 
   final ScheduleItem shift;
@@ -3304,6 +3338,7 @@ class _OvertimeHoursDialog extends StatefulWidget {
   final double overtimeMultiplier;
   final int dailyScheduledMinutes;
   final int otherDailyOvertimeMinutes;
+  final int doubleDayMinutes;
 
   @override
   State<_OvertimeHoursDialog> createState() => _OvertimeHoursDialogState();
@@ -3320,6 +3355,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
         ? ''
         : '${widget.current!.minutes % 60}',
   );
+  late bool _doubleDay = widget.current?.doubleDay ?? false;
   late bool _mealAllowanceReceived =
       widget.current?.mealAllowanceReceived ?? false;
   late final _supervisorController = TextEditingController(
@@ -3343,7 +3379,16 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
   }
 
   void _save() {
-    final minutes = _actualExtraMinutes;
+    final emptyDuration = [
+      _hoursController.text,
+      _minutesController.text,
+    ].every((text) => RegExp(r'^0*$').hasMatch(text.trim()));
+    final allowZero =
+        _doubleDay ||
+        _mealAllowanceReceived ||
+        widget.current?.doubleDay == true ||
+        widget.current?.mealAllowanceReceived == true;
+    final minutes = emptyDuration && allowZero ? 0 : _actualExtraMinutes;
     if (minutes == null) {
       setState(() => _error = 'Enter a duration from 1 minute to 24 hours.');
       return;
@@ -3358,6 +3403,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
         flightAssignment: widget.current?.flightAssignment,
         supervisorName: _supervisorController.text,
         mealAllowanceReceived: _mealAllowanceReceived,
+        doubleDay: _doubleDay,
         submissionStatus:
             widget.current?.submissionStatus ??
             WorkOvertimeSubmissionStatus.draft,
@@ -3377,6 +3423,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
       flightAssignment: null,
       supervisorName: null,
       mealAllowanceReceived: false,
+      doubleDay: false,
       submissionStatus: WorkOvertimeSubmissionStatus.draft,
       notes: null,
     ),
@@ -3460,7 +3507,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Enter the extra time you worked. Add the details below only if they help with your record.',
+                'For double day, leave extra time blank unless you worked longer.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -3589,8 +3636,24 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                 childrenPadding: const EdgeInsets.only(bottom: 8),
                 initiallyExpanded: false,
                 title: const Text('Optional details'),
-                subtitle: const Text('Supervisor and meal allowance'),
+                subtitle: const Text(
+                  'Double day, meal allowance and supervisor',
+                ),
                 children: [
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Double day'),
+                    subtitle: Text(
+                      _doubleDay
+                          ? '${_hoursText(widget.doubleDayMinutes)} at 2\u00d7 pay. Extra time stays separate.'
+                          : 'Double the rate for this shift only.',
+                    ),
+                    value: _doubleDay,
+                    onChanged: (value) => setState(() {
+                      _doubleDay = value ?? false;
+                      _error = null;
+                    }),
+                  ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _supervisorController,
@@ -3600,9 +3663,10 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Meal allowance received'),
                     value: _mealAllowanceReceived,
-                    onChanged: (value) => setState(
-                      () => _mealAllowanceReceived = value ?? false,
-                    ),
+                    onChanged: (value) => setState(() {
+                      _mealAllowanceReceived = value ?? false;
+                      _error = null;
+                    }),
                   ),
                 ],
               ),
