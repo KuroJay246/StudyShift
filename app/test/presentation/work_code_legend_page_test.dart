@@ -964,8 +964,15 @@ void main() {
 
     expect(find.text('Search coworkers'), findsOneWidget);
     expect(find.text('Split shift'), findsOneWidget);
-    final morning = find.text(_localizedTimeRange(tester, 360, 540));
-    final afternoon = find.text(_localizedTimeRange(tester, 720, 960));
+    Finder timeRange(int start, int end) {
+      final expected = _localizedTimeRange(tester, start, end);
+      return find.byWidgetPredicate(
+        (widget) =>
+            widget is Text && widget.data?.replaceAll('\n', ' ') == expected,
+      );
+    }
+    final morning = timeRange(360, 540);
+    final afternoon = timeRange(720, 960);
     expect(
       tester.getTopLeft(afternoon).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(morning).dy),

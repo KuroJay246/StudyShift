@@ -745,7 +745,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                               Text(date),
                               if (code.isNotEmpty) Text('Code · $code'),
                               if (times.length > 1) const Text('Split shift'),
-                              for (final time in times) Text(time),
+                              for (final time in times) _DirectoryTimeRange(time),
                               const SizedBox(height: 4),
                               Text(
                                 '${names.length} ${names.length == 1 ? 'coworker' : 'coworkers'}',
@@ -1182,7 +1182,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
-              labelText: _codeSearchScope.placeholder,
+              hintText: _codeSearchScope.placeholder,
+              hintMaxLines: 4,
+              maintainHintSize: false,
               suffixIcon: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -2023,8 +2025,13 @@ Widget _observedPatternSummary(
         )
           Padding(
             padding: EdgeInsets.only(left: pattern.isSplit ? 8 : 0, top: 2),
-            child: Text(
-              '${pattern.isSplit ? '${_WorkCodeLegendPageState._timeBlockLabel(starts[blockIndex], blockIndex, starts)}: ' : ''}${_formatPatternOffset(context, pattern.intervals[blockIndex].startOffsetMinutes, use24Hour: use24Hour)} – ${_formatPatternOffset(context, pattern.intervals[blockIndex].endOffsetMinutes, use24Hour: use24Hour)}',
+            child: _DirectoryTimeRange(
+              '${_formatPatternOffset(context, pattern.intervals[blockIndex].startOffsetMinutes, use24Hour: use24Hour)} – ${_formatPatternOffset(context, pattern.intervals[blockIndex].endOffsetMinutes, use24Hour: use24Hour)}',
+              label: pattern.isSplit
+                  ? _WorkCodeLegendPageState._timeBlockLabel(
+                      starts[blockIndex], blockIndex, starts,
+                    )
+                  : null,
               style: theme.textTheme.bodySmall,
             ),
           ),
@@ -2066,14 +2073,63 @@ Widget _savedPatternSummary(
               left: intervals.length > 1 ? 8 : 0,
               top: 2,
             ),
-            child: Text(
-              '${intervals.length > 1 ? '${_WorkCodeLegendPageState._timeBlockLabel(starts[blockIndex], blockIndex, starts)}: ' : ''}${_formatPatternInterval(context, intervals[blockIndex], use24Hour: use24Hour)}',
+            child: _DirectoryTimeRange(
+              _formatPatternInterval(
+                context, intervals[blockIndex], use24Hour: use24Hour,
+              ),
+              label: intervals.length > 1
+                  ? _WorkCodeLegendPageState._timeBlockLabel(
+                      starts[blockIndex], blockIndex, starts,
+                    )
+                  : null,
               style: theme.textTheme.bodySmall,
             ),
           ),
       ],
     ),
   );
+}
+
+class _DirectoryTimeRange extends StatelessWidget {
+  const _DirectoryTimeRange(this.range, {this.label, this.style});
+
+  final String range;
+  final String? label;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    // Wrap before the complete range first. If even that cannot fit, move
+    // the end time as a unit instead of stranding AM or PM on a line.
+    return Semantics(
+      excludeSemantics: true,
+      label: label == null ? range : '$label: $range',
+      child: Wrap(
+        spacing: 4,
+        children: [
+          if (label != null) Text('$label:', style: style),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final painter = TextPainter(
+                text: TextSpan(
+                  text: range,
+                  style: DefaultTextStyle.of(context).style.merge(style),
+                ),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              )..layout();
+              final fits = painter.width <= constraints.maxWidth;
+              painter.dispose();
+              return Text(
+                fits ? range : range.replaceFirst(' – ', '\n– '),
+                style: style,
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 String _formatPatternInterval(

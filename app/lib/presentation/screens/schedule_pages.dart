@@ -1944,7 +1944,6 @@ class _ScheduleCollectionPage extends ConsumerStatefulWidget {
     this.kinds,
     this.clock,
     this.afterWorkSummary,
-    this.showEmptyStateAction = true,
   });
   final ScheduleKind kind;
   final Set<ScheduleKind>? kinds;
@@ -1952,7 +1951,6 @@ class _ScheduleCollectionPage extends ConsumerStatefulWidget {
   final String emptyDetail;
   final DateTime Function()? clock;
   final Widget? afterWorkSummary;
-  final bool showEmptyStateAction;
 
   @override
   ConsumerState<_ScheduleCollectionPage> createState() =>
@@ -2030,7 +2028,7 @@ class _ScheduleCollectionPageState
 
   Widget _buildEmptyPanel({
     required BuildContext context,
-    required WidgetRef ref,
+    required List<ScheduleItem> savedItems,
     required bool compact,
     required String? activeFilter,
     required List<EventOccurrence> allUpcoming,
@@ -2084,20 +2082,42 @@ class _ScheduleCollectionPageState
 
     if (widget.kind == ScheduleKind.classSession) {
       if (activeFilter == classPlural) {
-        title = 'No upcoming ${classPlural.toLowerCase()}';
-        detail =
-            'Add your ${classPlural.toLowerCase()} to build your weekly timetable.';
+        final hasClasses = savedItems.any(
+          (item) => item.kind == ScheduleKind.classSession,
+        );
+        final plural = classPlural.toLowerCase();
+        title = !hasClasses
+            ? 'No $plural saved'
+            : _showAllClasses
+            ? 'No upcoming $plural'
+            : 'No $plural this week';
+        detail = allUpcoming.any(
+          (entry) => entry.item.kind == ScheduleKind.classSession,
+        )
+            ? 'Choose See all to view later $plural.'
+            : 'Add a ${classSingular.toLowerCase()} to your timetable.';
         actionLabel = 'Add ${classSingular.toLowerCase()}';
         addKind = ScheduleKind.classSession;
       } else if (activeFilter == 'Assignments') {
-        title = 'No upcoming assignments';
-        detail = "You're all caught up. Add an assignment when you have something due.";
+        final assignments = savedItems.where(
+          (item) => item.kind == ScheduleKind.deadline &&
+              item.deadlineType == DeadlineType.assignment,
+        );
+        final completed = assignments.isNotEmpty &&
+            assignments.every((item) => item.isCompleted);
+        title = completed ? 'All assignments completed' : 'No upcoming assignments';
+        detail = 'Add an assignment to track its due date.';
         actionLabel = 'Add assignment';
         addKind = ScheduleKind.deadline;
         deadlineType = DeadlineType.assignment;
       } else if (activeFilter == 'Exams') {
-        title = 'No upcoming exams';
-        detail = 'Keep exam dates here so you can plan ahead.';
+        final exams = savedItems.where(
+          (item) => item.kind == ScheduleKind.deadline &&
+              item.deadlineType == DeadlineType.examination,
+        );
+        final completed = exams.isNotEmpty && exams.every((item) => item.isCompleted);
+        title = completed ? 'All exams completed' : 'No upcoming exams';
+        detail = 'Add an exam to your timetable.';
         actionLabel = 'Add exam';
         addKind = ScheduleKind.deadline;
         deadlineType = DeadlineType.examination;
@@ -2109,7 +2129,7 @@ class _ScheduleCollectionPageState
       icon: scheduleKindIcon(widget.kind),
       title: title,
       detail: detail,
-      actionLabel: widget.showEmptyStateAction ? actionLabel : null,
+      actionLabel: actionLabel,
       onAction: addKind == null
           ? null
           : () => Navigator.of(context).push<void>(
@@ -2390,6 +2410,11 @@ class _ScheduleCollectionPageState
           }
           return true;
         }).toList();
+        final hasUpcomingClasses = widget.kind == ScheduleKind.classSession &&
+            activeFilter == studyClassFilter &&
+            allUpcoming.any(
+              (entry) => entry.item.kind == ScheduleKind.classSession,
+            );
         final visibleUpcoming =
             widget.kind == ScheduleKind.work &&
                 !_showAllWork &&
@@ -3523,7 +3548,10 @@ class _ScheduleCollectionPageState
               ),
               const SizedBox(height: 12),
             ],
-            if (widget.kind != ScheduleKind.work) ...[
+            if (widget.kind != ScheduleKind.work &&
+                (widget.kind != ScheduleKind.classSession ||
+                    upcoming.isNotEmpty ||
+                    hasUpcomingClasses)) ...[
               Row(
                 children: [
                   Expanded(
@@ -3544,11 +3572,7 @@ class _ScheduleCollectionPageState
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
-                  if (widget.kind == ScheduleKind.classSession &&
-                      activeFilter == studyClassFilter &&
-                      allUpcoming.any(
-                        (entry) => entry.item.kind == ScheduleKind.classSession,
-                      ))
+                  if (hasUpcomingClasses)
                     TextButton(
                       onPressed: () =>
                           setState(() => _showAllClasses = !_showAllClasses),
@@ -3560,11 +3584,11 @@ class _ScheduleCollectionPageState
             ],
             if (upcoming.isEmpty &&
                 visibleActiveDuties.isEmpty &&
-                pastEntries.isEmpty)
+                (pastEntries.isEmpty || widget.kind == ScheduleKind.classSession))
               _buildEmptyPanel(
                 context: context,
-                ref: ref,
-                compact: compactLayout,
+                savedItems: historyItems,
+                compact: compactLayout || pastEntries.isNotEmpty,
                 activeFilter: activeFilter,
                 allUpcoming: allUpcoming,
                 studyProfile: studyProfile,
@@ -3863,13 +3887,11 @@ class WorkPage extends ConsumerWidget {
   }
 }
 
-class StudyPage extends StatelessWidget {
-  const StudyPage({super.key, this.showEmptyStateAction = true});
-
-  final bool showEmptyStateAction;
+class StudyPage extends ConsumerWidget {
+  const StudyPage({super.key});
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context, WidgetRef ref) => Column(
     children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -3877,7 +3899,11 @@ class StudyPage extends StatelessWidget {
           child: ListTile(
             leading: const Icon(Icons.school_outlined),
             title: const Text('Academic terms'),
-            subtitle: const Text('Institutions and semester dates'),
+            subtitle: Text(
+              ref.watch(academicTermsProvider).asData?.value.isEmpty == true
+                  ? 'No term set. Terms are optional.'
+                  : 'Institutions and semester dates',
+            ),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -3887,13 +3913,12 @@ class StudyPage extends StatelessWidget {
           ),
         ),
       ),
-      Expanded(
+      const Expanded(
         child: _ScheduleCollectionPage(
           kind: ScheduleKind.classSession,
           kinds: {ScheduleKind.classSession, ScheduleKind.deadline},
           emptyTitle: 'Your timetable starts here',
           emptyDetail: 'Add a class, assignment or examination.',
-          showEmptyStateAction: showEmptyStateAction,
         ),
       ),
     ],

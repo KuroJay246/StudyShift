@@ -1282,7 +1282,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Study Add button describes the available school item choices', (
+  testWidgets('Study opens the selected exam editor and keeps the general chooser', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 800);
@@ -1320,10 +1320,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No upcoming exams'), findsOneWidget);
-    expect(find.text('Add exam'), findsNothing);
-    expect(find.byType(FloatingActionButton), findsOneWidget);
-    expect(find.byTooltip('Add class'), findsNothing);
+    expect(find.text('Add exam'), findsOneWidget);
+    expect(find.byType(FloatingActionButton), findsNothing);
     expect(find.byTooltip('Add a class, assignment, or exam'), findsOneWidget);
+    await tester.ensureVisible(find.text('Add exam'));
+    await tester.tap(find.text('Add exam'));
+    await tester.pumpAndSettle();
+    final editor = tester.widget<EventEditorPage>(find.byType(EventEditorPage));
+    expect(editor.kind, ScheduleKind.deadline);
+    expect(editor.initialDeadlineType, DeadlineType.examination);
     expect(tester.takeException(), isNull);
   });
 

@@ -444,9 +444,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       onFocusDateChanged: _focusDay,
     ),
     _Destination.work => const WorkPage(),
-    // The shell owns the add action for Study. Keeping a second, context-aware
-    // button inside the empty-state panel creates duplicate add controls.
-    _Destination.school => const StudyPage(showEmptyStateAction: false),
+    _Destination.school => const StudyPage(),
     _Destination.plans => const PlansPage(),
     _Destination.more => SettingsPage(
       mode: widget.mode,
@@ -933,6 +931,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
               _selected != _Destination.today &&
               (_selected == _Destination.week ||
                   _selected == _Destination.work ||
+                  _selected == _Destination.school ||
                   compactHeight ||
                   hasVisibleEntries))
             GuideHighlight(
@@ -1029,6 +1028,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
           _canAdd &&
               _selected != _Destination.today &&
               _selected != _Destination.work &&
+              _selected != _Destination.school &&
               _selected != _Destination.week &&
               !compactHeight &&
               !hasVisibleEntries

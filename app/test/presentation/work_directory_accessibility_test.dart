@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
@@ -8,6 +9,63 @@ import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/presentation/screens/work_code_legend_page.dart';
 
 void main() {
+  testWidgets('large-text code hints and split times stay readable at 360 dp', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(workCodeLegendRepositoryProvider).save(
+      const WorkCodeLegend(
+        id: 'synthetic-split',
+        code: 'SP',
+        timeWindows: [
+          WorkCodeTimeWindow(startMinute: 360, endMinute: 540),
+          WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+        ],
+      ),
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(1.5),
+            ),
+            child: child!,
+          ),
+          home: const WorkCodeLegendPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final hint = find.text('Search by code prefix');
+    expect(tester.renderObject<RenderParagraph>(hint).didExceedMaxLines, isFalse);
+    final first = find.text('Morning block:');
+    final second = find.text('Afternoon block:');
+    final ranges = find.textContaining('– ');
+    expect(ranges, findsNWidgets(2));
+    expect(
+      tester.getTopLeft(second).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(ranges.first).dy),
+    );
+    expect(tester.getTopLeft(first).dy, lessThan(tester.getTopLeft(second).dy));
+    expect(tester.getRect(ranges.last).right, lessThan(360));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'compact large-text directory supports clearing PM search via semantics',
     (tester) async {

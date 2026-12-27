@@ -119,7 +119,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.widgetWithText(ChoiceChip, 'Lectures'), findsOneWidget);
-      expect(find.text('No upcoming lectures'), findsOneWidget);
+      expect(find.text('No lectures saved'), findsOneWidget);
       expect(find.text('Add lecture'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -1613,6 +1613,7 @@ void main() {
         id: 'past-study-assignment',
         kind: ScheduleKind.deadline,
         title: 'Past study assignment',
+        isCompleted: true,
         startDate: yesterday,
         intervals: const [],
         deadlineType: DeadlineType.assignment,
@@ -1652,6 +1653,8 @@ void main() {
 
     expect(find.text('Past classes'), findsOneWidget);
     expect(find.text('Past study class'), findsOneWidget);
+    expect(find.text('No classes this week'), findsOneWidget);
+    expect(find.text('Add class'), findsOneWidget);
     for (final (filter, heading, title) in [
       ('Assignments', 'Past assignments', 'Past study assignment'),
       ('Exams', 'Past exams', 'Past study exam'),
@@ -1660,6 +1663,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(heading), findsOneWidget);
       expect(find.text(title), findsOneWidget);
+      if (filter == 'Assignments') {
+        expect(find.text('All assignments completed'), findsOneWidget);
+        expect(find.text('Add assignment'), findsOneWidget);
+      } else {
+        expect(find.text('No upcoming exams'), findsOneWidget);
+        expect(find.text('Add exam'), findsOneWidget);
+      }
     }
     expect(tester.takeException(), isNull);
   });
@@ -2051,15 +2061,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('No upcoming classes'), findsOneWidget);
+    expect(find.text('No term set. Terms are optional.'), findsOneWidget);
+    expect(find.text('No classes saved'), findsOneWidget);
     expect(find.text('Add class'), findsOneWidget);
     await tester.tap(find.text('Assignments'));
     await tester.pumpAndSettle();
     expect(find.text('No upcoming assignments'), findsOneWidget);
     expect(
-      find.text(
-        "You're all caught up. Add an assignment when you have something due.",
-      ),
+      find.text('Add an assignment to track its due date.'),
       findsOneWidget,
     );
     expect(find.text('Add assignment'), findsOneWidget);
