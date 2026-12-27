@@ -542,35 +542,27 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
             ),
           ),
           const SizedBox(height: 12),
-          Card(
-            color: palette.errorContainer.withValues(alpha: .35),
-            child: Padding(
-              padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.restart_alt_rounded, color: palette.error),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Start over',
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
+          const Divider(),
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: StudyShiftSpacing.cardPadding,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Clear all saved schedules and app settings on this device.',
+                ),
+                TextButton.icon(
+                  onPressed: _working ? null : _resetAppData,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  label: const Text('Reset app data'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.error,
+                    minimumSize: const Size(48, 48),
                   ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Clear all saved schedules and app settings on this device.',
-                  ),
-                  const SizedBox(height: 14),
-                  OutlinedButton.icon(
-                    onPressed: _working ? null : _resetAppData,
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    label: const Text('Reset app data'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: palette.error,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           if (_working) ...[

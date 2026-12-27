@@ -618,7 +618,8 @@ void main() {
         contains('6h'),
         reason: 'Rendered summary values should include scheduled plus extra hours.',
       );
-      expect(find.text('Shifts'), findsNWidgets(2));
+      expect(find.text('Shifts & call-outs'), findsOneWidget);
+      expect(find.text('Shifts'), findsOneWidget);
       expect(find.text('Training'), findsNWidgets(2));
       await tester.tap(find.text('Training').first);
       await tester.pumpAndSettle();
@@ -942,6 +943,20 @@ void main() {
     expect(find.text('Call-out hours worked'), findsOneWidget);
     expect(find.textContaining('Call-out pay equivalent'), findsNothing);
     expect(find.text('Rostered total'), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Shifts & call-outs').first);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.textContaining('Synthetic unrostered shift'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Unscheduled work'), findsOneWidget);
+    expect(find.textContaining('Synthetic unrostered shift'), findsOneWidget);
+    expect(find.textContaining('Synthetic unrostered call-out'), findsOneWidget);
+    expect(find.textContaining('2h worked'), findsOneWidget);
+    expect(find.textContaining('4h worked'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1001,7 +1016,59 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('split intervals count as one rostered shift in the summary', (
+  testWidgets('one split occurrence keeps both time blocks and excludes its break', (
+    tester,
+  ) async {
+    const date = CivilDate(2026, 11, 22);
+    for (final item in [
+      ScheduleItem(
+        id: 'synthetic-split-morning',
+        kind: ScheduleKind.work,
+        title: 'Synthetic split morning',
+        startDate: date,
+        code: 'A1',
+        employerName: 'Synthetic employer',
+        isCompleted: true,
+        intervals: [
+          EventInterval.sameDay(startMinute: 360, endMinute: 540),
+          EventInterval.sameDay(startMinute: 780, endMinute: 960),
+        ],
+      ),
+    ]) {
+      await scheduleRepository.save(item);
+    }
+    final container = createContainer();
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WorkPage(clock: () => DateTime(2026, 11, 23, 9)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final summaryCard = find
+        .ancestor(of: find.text('Shifts & call-outs').first, matching: find.byType(Card))
+        .first;
+    expect(
+      find.descendant(of: summaryCard, matching: find.text('1')),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: summaryCard, matching: find.text('6h')), findsOneWidget);
+    await tester.tap(find.text('Shifts & call-outs').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('6h rostered'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'0?6:00.*0?9:00|6:00 AM.*9:00 AM')), findsWidgets);
+    expect(find.textContaining(RegExp(r'13:00.*16:00|1:00 PM.*4:00 PM')), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('independent same-code assignments each count once', (
     tester,
   ) async {
     const date = CivilDate(2026, 11, 22);
@@ -1045,10 +1112,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final summaryCard = find
-        .ancestor(of: find.text('Shifts').first, matching: find.byType(Card))
+        .ancestor(of: find.text('Shifts & call-outs').first, matching: find.byType(Card))
         .first;
     expect(
-      find.descendant(of: summaryCard, matching: find.text('1')),
+      find.descendant(of: summaryCard, matching: find.text('2')),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -1100,10 +1167,10 @@ void main() {
       await tester.pumpAndSettle();
 
       final shiftCard = find
-          .ancestor(of: find.text('Shifts').first, matching: find.byType(Card))
+          .ancestor(of: find.text('Shifts & call-outs').first, matching: find.byType(Card))
           .first;
       expect(
-        find.descendant(of: shiftCard, matching: find.text('1')),
+        find.descendant(of: shiftCard, matching: find.text('2')),
         findsOneWidget,
       );
       expect(

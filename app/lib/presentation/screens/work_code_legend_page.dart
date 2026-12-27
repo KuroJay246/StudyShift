@@ -644,7 +644,8 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
-              hintText: 'Search coworkers, supervisors or shifts',
+              hintText: 'Search coworkers',
+              hintMaxLines: 2,
               suffixIcon: query.isEmpty
                   ? null
                   : IconButton(
@@ -712,13 +713,10 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                             entry.date.day,
                           ),
                         );
-                    final time = shift.intervals
-                        .map((interval) => _formatInterval(
-                              context,
-                              interval,
-                              use24Hour: use24Hour,
-                            ))
-                        .join(' · ');
+                    final times = [
+                      for (final interval in shift.intervals)
+                        _formatInterval(context, interval, use24Hour: use24Hour),
+                    ];
                     final code = shift.code?.trim() ?? '';
                     final coworkerCounts = <String, int>{};
                     for (final coworker in entry.coworkers) {
@@ -734,7 +732,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         key: ValueKey(
                           'coworker-shift-${shift.id}-${entry.date}',
                         ),
-                        leading: const Icon(Icons.work_outline_rounded),
                         title: Text(
                           shift.title,
                           maxLines: 1,
@@ -747,10 +744,8 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                             children: [
                               Text(date),
                               if (code.isNotEmpty) Text('Code · $code'),
-                              if (time.isNotEmpty)
-                                Text(
-                                  '${shift.intervals.length > 1 ? 'Split shift · ' : 'Time · '}$time',
-                                ),
+                              if (times.length > 1) const Text('Split shift'),
+                              for (final time in times) Text(time),
                               const SizedBox(height: 4),
                               Text(
                                 '${names.length} ${names.length == 1 ? 'coworker' : 'coworkers'}',

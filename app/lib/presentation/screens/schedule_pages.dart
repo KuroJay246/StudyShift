@@ -2635,23 +2635,12 @@ class _ScheduleCollectionPageState
               title: entry.item.title,
             ) ??
             (entry.item.employerName?.trim() ?? '');
-        var shiftCount = 0;
-        final countedShiftOccurrences = <String>{};
-        for (final entry in rosteredWorkOccurrences) {
-          final employer = overtimeEmployerFor(entry);
-          final normalizedEmployer = employer.toLowerCase().replaceAll(
-            RegExp(r'\s+'),
-            ' ',
-          );
-          final code = entry.item.code?.trim().toUpperCase() ?? '';
-          final occurrenceKey = entry.item.workCategory == WorkCategory.callOut
-              ? 'call-out|${entry.item.id}|${entry.date}'
-              : code.isEmpty
-              ? '${entry.date}|$normalizedEmployer|${entry.item.id}'
-              : '${entry.date}|$normalizedEmployer|$code';
-          if (countedShiftOccurrences.add(occurrenceKey)) shiftCount++;
-        }
-        shiftCount += unscheduledSessions.length;
+        // One occurrence may have many intervals. Code and employer are
+        // labels, never evidence that two separate assignments are one.
+        final shiftCount = rosteredWorkOccurrences.length + unscheduledSessions.length;
+        String reportDate(CivilDate date) =>
+            localizations.formatMediumDate(DateTime(date.year, date.month, date.day));
+
         String dailyEmployerKey(EventOccurrence entry) {
           final employer = overtimeEmployerFor(entry);
           final normalizedEmployer = employer.toLowerCase().replaceAll(
@@ -3032,7 +3021,7 @@ class _ScheduleCollectionPageState
                       ),
                       Expanded(
                         child: _WorkSummary(
-                          label: 'Shifts',
+                          label: 'Shifts & call-outs',
                           value: '$shiftCount',
                           onTap: () {
                             final groups = <String, List<EventOccurrence>>{
@@ -3053,11 +3042,39 @@ class _ScheduleCollectionPageState
                                       : 'Past']!
                                   .add(entry);
                             }
+                            String rosterDetails(EventOccurrence entry) {
+                              final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+                                item: entry.item,
+                                occurrenceDate: entry.date,
+                                sessions: workSessions,
+                                now: now,
+                              );
+                              final scheduled = WorkHoursSummary.sumIntervalMinutes(entry.item.intervals);
+                              final extra = overtimeFor(entry);
+                              return [
+                                [
+                                  shiftStatus(entry),
+                                  if (entry.item.workCategory == WorkCategory.callOut) 'Call-out',
+                                  '${_hoursLabel(scheduled)} rostered',
+                                ].join(' · '),
+                                for (final block in entry.item.intervals)
+                                  formatInterval(block, use24Hour: use24),
+                                if (actual != null) '${_hoursLabel(actual)} tracked',
+                                if (extra > 0) '${_hoursLabel(extra)} extra recorded',
+                              ].join('\n');
+                            }
+
+                            final unrostered = unscheduledSessions.toList()
+                              ..sort((a,b) => b.intervals.first.startedAt.compareTo(a.intervals.first.startedAt));
                             _showWorkSummarySheet(
                               context,
                               title: 'Shifts & call-outs · $monthTitle',
                               rows: [
                                 ('Shifts & call-outs', '$shiftCount'),
+                                if (unrostered.isNotEmpty) ...[
+                                  ('Rostered', '${rosteredWorkOccurrences.length}'),
+                                  ('Unscheduled', '${unrostered.length}'),
+                                ],
                                 (
                                   'Upcoming hours',
                                   _hoursLabel(futureRosteredShiftMinutes),
@@ -3076,11 +3093,22 @@ class _ScheduleCollectionPageState
                                             ? group.value.reversed
                                             : group.value))
                                       (
-                                        '${localizations.formatMediumDate(DateTime(entry.date.year, entry.date.month, entry.date.day))} · ${scheduleDisplayTitle(entry.item)}',
-                                        '${shiftStatus(entry)} · ${_hoursLabel(WorkHoursSummary.sumIntervalMinutes(entry.item.intervals))}'
-                                            '${overtimeFor(entry) > 0 ? ' + ${_hoursLabel(overtimeFor(entry))} extra' : ''}',
+                                        '${reportDate(entry.date)} · ${scheduleDisplayTitle(entry.item)}',
+                                        rosterDetails(entry),
                                       ),
                                   ],
+                                if (unrostered.isNotEmpty) ...[
+                                  ('Unscheduled work', null),
+                                  for (final session in unrostered)
+                                    (
+                                      '${reportDate(session.occurrenceDate)} · ${session.title}',
+                                      [
+                                        session.category == WorkCategory.callOut ? 'Call-out' : 'Shift',
+                                        session.isCompleted ? 'Completed' : session.isPaused ? 'Paused' : 'Working',
+                                        '${_hoursLabel(session.workedDurationAt(now.toUtc()).inMinutes)} worked',
+                                      ].join(' · '),
+                                    ),
+                                ],
                               ],
                             );
                           },
@@ -3459,8 +3487,6 @@ class _WorkSummary extends StatelessWidget {
             ),
             Text(
               label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,

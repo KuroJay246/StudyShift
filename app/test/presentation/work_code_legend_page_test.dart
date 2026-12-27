@@ -433,10 +433,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No coworker assignments yet'), findsOneWidget);
-    expect(
-      find.text('Search coworkers, supervisors or shifts'),
-      findsOneWidget,
-    );
+    expect(find.text('Search coworkers'), findsOneWidget);
   });
 
   testWidgets(
@@ -911,6 +908,69 @@ void main() {
     expect(find.textContaining('Synthetic morning shift'), findsOneWidget);
     expect(find.textContaining('Nov 18'), findsOneWidget);
     expect(find.byTooltip('Add coworker'), findsNothing);
+  });
+
+  testWidgets('coworker split periods occupy separate rows on narrow screens', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final shift = ScheduleItem(
+      id: 'synthetic-coworker-split',
+      kind: ScheduleKind.work,
+      title: 'Synthetic split',
+      startDate: CivilDate(2026, 11, 18),
+      intervals: [
+        EventInterval.sameDay(startMinute: 360, endMinute: 540),
+        EventInterval.sameDay(startMinute: 720, endMinute: 960),
+      ],
+      workCategory: WorkCategory.shift,
+      code: 'S1',
+      coworkers: const ['Synthetic Lee'],
+    );
+    await container.read(scheduleRepositoryProvider).save(shift);
+    await container.read(workOccurrenceCoworkerRepositoryProvider).restoreItems(
+      [
+        WorkOccurrenceCoworkers(
+          shiftItemId: shift.id,
+          occurrenceDate: shift.startDate,
+          rosterCode: 'S1',
+          coworkers: const ['Synthetic Lee'],
+        ),
+      ],
+      replaceExisting: true,
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WorkCodeLegendPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Coworkers'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Search coworkers'), findsOneWidget);
+    expect(find.text('Split shift'), findsOneWidget);
+    final morning = find.text(_localizedTimeRange(tester, 360, 540));
+    final afternoon = find.text(_localizedTimeRange(tester, 720, 960));
+    expect(
+      tester.getTopLeft(afternoon).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(morning).dy),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('coworker history ignores unlinked legacy schedule names', (

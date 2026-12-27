@@ -15,6 +15,42 @@ class SecurityPrivacyPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final preferences = ref.watch(appPreferencesProvider);
     final secureScreenBridge = ref.watch(secureScreenBridgeProvider);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    Widget settingsList({required List<Widget> children}) => Theme(
+      data: theme.copyWith(
+        listTileTheme: theme.listTileTheme.copyWith(
+          horizontalTitleGap: 8,
+          minLeadingWidth: 24,
+          subtitleTextStyle: theme.textTheme.bodyMedium?.copyWith(
+            color: colors.onSurface,
+            height: 1.4,
+          ),
+        ),
+        switchTheme: theme.switchTheme.copyWith(
+          thumbColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return null;
+            return states.contains(WidgetState.selected)
+                ? colors.onPrimary
+                : colors.onSurface;
+          }),
+          trackColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return null;
+            return states.contains(WidgetState.selected)
+                ? colors.primary
+                : colors.surfaceContainerHighest;
+          }),
+          trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return null;
+            return states.contains(WidgetState.selected)
+                ? Colors.transparent
+                : colors.onSurfaceVariant;
+          }),
+        ),
+      ),
+      child: SettingsList(children: children),
+    );
+
     return Scaffold(
       appBar: AppBar(title: const Text('Security & privacy')),
       body: preferences.when(
@@ -25,7 +61,7 @@ class SecurityPrivacyPage extends ConsumerWidget {
             child: const Text('Could not load privacy settings. Try again.'),
           ),
         ),
-        data: (value) => SettingsList(
+        data: (value) => settingsList(
           children: [
             SettingsSection(
               title: 'Security',
@@ -70,7 +106,11 @@ class SecurityPrivacyPage extends ConsumerWidget {
               children: [
                 if (usageAvailable)
                   SwitchListTile(
-                    secondary: const Icon(Icons.insights_outlined),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                    secondary: Icon(
+                      Icons.insights_outlined,
+                      color: colors.primary,
+                    ),
                     title: const Text('Include this app in monthly counts'),
                     subtitle: const Text(
                       'Send a random code that changes each month. No names or schedule details. Turn off to stop future reports.',

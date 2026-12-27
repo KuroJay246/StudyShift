@@ -79,14 +79,14 @@ void main() {
     }
 
     expect(find.text('February 2027'), findsOneWidget);
-    await checkSummary('Shifts', 'Shifts & call-outs', '0');
+    await checkSummary('Shifts & call-outs', 'Shifts & call-outs', '0');
     await checkSummary('Hours worked', 'Hours worked', '0h');
     await tester.tap(
       find.byKey(const ValueKey('work-overview-previous-month')),
     );
     await tester.pumpAndSettle();
     expect(find.text('January 2027'), findsOneWidget);
-    await checkSummary('Shifts', 'Shifts & call-outs', '1');
+    await checkSummary('Shifts & call-outs', 'Shifts & call-outs', '1');
     await checkSummary('Hours worked', 'Hours worked', '8h');
   });
 }

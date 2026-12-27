@@ -9,6 +9,7 @@ import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/platform/secure_screen_bridge.dart';
 import 'package:shift_study/platform/local_reminders.dart';
+import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/security_privacy_page.dart';
 
 void main() {
@@ -27,7 +28,7 @@ void main() {
     await database.close();
   });
 
-  Future<void> pumpPage(WidgetTester tester) async {
+  Future<void> pumpPage(WidgetTester tester, {ThemeData? theme}) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -43,10 +44,41 @@ void main() {
           ),
           localReminderServiceProvider.overrideWithValue(reminderService),
         ],
-        child: const MaterialApp(home: SecurityPrivacyPage()),
+        child: MaterialApp(theme: theme, home: const SecurityPrivacyPage()),
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+    testWidgets('privacy contrast in ${theme.brightness.name} mode', (
+      tester,
+    ) async {
+      await pumpPage(tester, theme: theme);
+      final context = tester.element(
+        find.byKey(const ValueKey('secureScreenSwitch')),
+      );
+      final switches = SwitchTheme.of(context);
+      double contrast(Color a, Color b) {
+        final x = a.computeLuminance() + .05;
+        final y = b.computeLuminance() + .05;
+        return x > y ? x / y : y / x;
+      }
+
+      for (final states in [
+        <WidgetState>{},
+        {WidgetState.selected},
+      ]) {
+        final thumb = switches.thumbColor!.resolve(states)!;
+        final track = switches.trackColor!.resolve(states)!;
+        expect(contrast(thumb, track), greaterThanOrEqualTo(3));
+      }
+      final subtitle = ListTileTheme.of(context).subtitleTextStyle!;
+      expect(
+        contrast(subtitle.color!, theme.scaffoldBackgroundColor),
+        greaterThanOrEqualTo(4.5),
+      );
+    });
   }
 
   testWidgets('explains the Smart Import OCR privacy boundary', (tester) async {
@@ -68,9 +100,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.textContaining(
-        'Text recognition uses a bundled offline model',
-      ),
+      find.textContaining('Text recognition uses a bundled offline model'),
       findsOneWidget,
     );
   });

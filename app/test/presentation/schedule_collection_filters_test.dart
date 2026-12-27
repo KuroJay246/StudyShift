@@ -565,7 +565,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('work-overview-summary')),
-          matching: find.text('Shifts'),
+          matching: find.text('Shifts & call-outs'),
         ),
       );
       await tester.pumpAndSettle();
@@ -894,7 +894,7 @@ void main() {
     Navigator.of(tester.element(find.text('Hours worked · October 2026')))
         .pop();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Shifts').first);
+    await tester.tap(find.text('Shifts & call-outs').first);
     await tester.pumpAndSettle();
     expect(find.text('Shifts & call-outs · October 2026'), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -1813,7 +1813,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Shifts').first);
+    await tester.tap(find.text('Shifts & call-outs').first);
     await tester.pumpAndSettle();
 
     final newerRow = find.textContaining('Newer November shift').last;

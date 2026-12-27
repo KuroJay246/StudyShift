@@ -861,6 +861,13 @@ void main() {
     );
     await tester.ensureVisible(find.text('Reset app data'));
     await tester.pumpAndSettle();
+    expect(
+      find.ancestor(
+        of: find.text('Reset app data'),
+        matching: find.bySubtype<TextButton>(),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Reset app data'));
     await tester.pumpAndSettle();
     expect(find.text('Reset StudyShift?'), findsOneWidget);
