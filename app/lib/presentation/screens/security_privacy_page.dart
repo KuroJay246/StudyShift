@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/dependencies.dart';
+import '../../application/usage_count.dart';
 import '../../platform/secure_screen_bridge.dart';
 import '../widgets/privacy_information_dialog.dart';
 import '../widgets/settings_list.dart';
@@ -67,6 +68,37 @@ class SecurityPrivacyPage extends ConsumerWidget {
             SettingsSection(
               title: 'Privacy',
               children: [
+                if (usageAvailable)
+                  SwitchListTile(
+                    secondary: const Icon(Icons.insights_outlined),
+                    title: const Text('Include this app in monthly counts'),
+                    subtitle: const Text(
+                      'Send a random code that changes each month. No names or schedule details. Turn off to stop future reports.',
+                    ),
+                    value: ref.watch(usageEnabledProvider).value ?? false,
+                    onChanged: ref.watch(usageEnabledProvider).hasValue
+                        ? (enabled) async {
+                            try {
+                              final counter = ref.read(usageCounterProvider);
+                              await counter.setEnabled(enabled);
+                              if (context.mounted) {
+                                ref.invalidate(usageEnabledProvider);
+                              }
+                              if (enabled) await counter.refresh();
+                            } on Exception {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Could not save this choice. Try again.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          }
+                        : null,
+                  ),
                 const ListTile(
                   minTileHeight: 64,
                   contentPadding: EdgeInsets.symmetric(horizontal: 8),

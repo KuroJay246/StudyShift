@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'application/dependencies.dart';
+import 'application/usage_count.dart';
 import 'platform/background_update.dart';
 import 'data/preferences_repository.dart';
 import 'platform/startup_appearance_bridge.dart';
@@ -65,6 +66,7 @@ class _MainAppState extends ConsumerState<MainApp> {
             .finishIfMatches(transitioningMode);
       }
     });
+    if (usageAvailable) ref.watch(usageCounterProvider);
     ref.watch(widgetSnapshotSyncProvider);
     ref.watch(localReminderSyncProvider);
     final preferences = ref.watch(appPreferencesProvider);

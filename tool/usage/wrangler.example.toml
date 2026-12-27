@@ -1,0 +1,14 @@
+name = "studyshift-usage"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+[observability]
+enabled = false
+
+[triggers]
+crons = ["0 0 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "studyshift-usage"
+database_id = "REPLACE_WITH_APPROVED_DATABASE_ID"

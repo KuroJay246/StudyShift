@@ -46,6 +46,22 @@
   const fallback = document.getElementById('driveFallback');
   const retry = document.getElementById('retryRelease');
   const pageUrl = 'https://kurojay246.github.io/StudyShift/';
+  // Disabled unless the published page explicitly configures a counter.
+  const usage = root.dataset.usageOrigin;
+  if (usage && /^https:\/\/studyshift-usage\.[a-z0-9-]+\.workers\.dev$/.test(usage) &&
+      window.location.origin === new URL(pageUrl).origin &&
+      !window.navigator?.globalPrivacyControl && window.navigator?.doNotTrack !== '1') {
+    for (const button of [document.getElementById('downloadLink'), fallback]) {
+      button?.addEventListener('click', () => {
+        if (!button.hasAttribute('href')) return;
+        void fetch(usage + '/download', {
+          method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer',
+          redirect: 'error', keepalive: true,
+        }).catch(() => {});
+      });
+    }
+    document.getElementById('usageNotice')?.removeAttribute('hidden');
+  }
   const share = document.getElementById('sharePage');
   const address = document.getElementById('pageAddress');
 
