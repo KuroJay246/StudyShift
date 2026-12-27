@@ -15,6 +15,54 @@ void main() {
   tzdata.initializeTimeZones();
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
 
+  test('resume keeps a due inexact alarm only while still valid', () async {
+    final item = _item(id: 'delayed', title: 'PM', startMinute: 638);
+    final start = DateTime.utc(2026, 11, 6, 14, 38);
+    final post = _active(
+      item,
+      startEpoch: start.millisecondsSinceEpoch,
+      id: 21,
+    );
+    final actions = <String>[];
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'initialize':
+        case 'areNotificationsEnabled':
+          return true;
+        case 'pendingNotificationRequests':
+          return [
+            {
+              'id': 21,
+              'title': post['title'],
+              'body': post['body'],
+              'payload': post['tag'],
+            },
+          ];
+        case 'getActiveNotifications':
+          return const <Map<String, Object?>>[];
+        case 'cancel':
+        case 'zonedSchedule':
+          actions.add(call.method);
+      }
+      return null;
+    });
+    final service = LocalReminderService(use24HourTime: false);
+    final resumed = start.add(const Duration(seconds: 25));
+    await service.reconcile([item], now: resumed);
+    expect(actions, isEmpty);
+    // Each synthetic snapshot presents the original pending alarm again.
+    await service.reconcile([item.copyWith(title: 'Edited')], now: resumed);
+    await service.reconcile([item.copyWith(isCompleted: true)], now: resumed);
+    await service.reconcile([item], now: start.add(const Duration(hours: 1)));
+    await LocalReminderService(hideSensitiveContent: true)
+        .reconcile([item], now: resumed);
+    expect(actions, List.filled(4, 'cancel'));
+  });
+
   test(
     'editing or completing a shift clears only the affected visible reminders',
     () async {
@@ -97,7 +145,10 @@ void main() {
         edited,
         finished.copyWith(isCompleted: true),
       ], now: DateTime.utc(2026, 11, 6, 15, 4));
-      expect(cancelled.map((entry) => entry['id']), unorderedEquals([11, 12, 14]));
+      expect(
+        cancelled.map((entry) => entry['id']),
+        unorderedEquals([11, 12, 14]),
+      );
       for (final entry in cancelled) {
         expect(entry['tag'], startsWith('shift-study-reminder:'));
       }
@@ -358,97 +409,104 @@ void main() {
     },
   );
 
-  test('posted reminders show stable local times and expire after work', () async {
-    final startDate = CivilDate.fromDateTime(
-      DateTime.now().add(const Duration(days: 3)),
-    );
-    final item = ScheduleItem(
-      id: 'visible-shift',
-      kind: ScheduleKind.work,
-      title: 'DA',
-      code: 'DA',
-      startDate: startDate,
-      intervals: [
-        EventInterval.sameDay(startMinute: 14 * 60, endMinute: 22 * 60),
-      ],
-      timeZoneId: 'America/Halifax',
-      reminderMinutesBefore: 60,
-    );
-    final schedules = <Map<Object?, Object?>>[];
-    AndroidFlutterLocalNotificationsPlugin.registerWith();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          return switch (call.method) {
-            'initialize' ||
-            'areNotificationsEnabled' ||
-            'canScheduleExactNotifications' => true,
-            'pendingNotificationRequests' ||
-            'getActiveNotifications' => const <Map<String, Object?>>[],
-            'zonedSchedule' => () {
-              schedules.add(Map<Object?, Object?>.from(call.arguments as Map));
-              return null;
-            }(),
-            _ => null,
-          };
-        });
-    addTearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null);
-    });
-
-    final service = LocalReminderService(
-      use24HourTime: false,
-      defaultEmployerName: 'DEMO',
-    );
-    await service.reconcile([item], now: DateTime.now());
-
-    expect(schedules, hasLength(1));
-    expect(schedules.single['title'], 'DEMO DA');
-    expect(schedules.single['body'], 'Shift · 2:00 PM–10:00 PM · $startDate');
-    final details = schedules.single['platformSpecifics'] as Map;
-    expect(details['timeoutAfter'], const Duration(hours: 9).inMilliseconds);
-
-    schedules.clear();
-    service.use24HourTime = true;
-    await service.reconcile([item], now: DateTime.now());
-    expect(schedules, hasLength(1));
-    expect(schedules.single['body'], 'Shift · 14:00–22:00 · $startDate');
-    schedules.clear();
-    await service.reconcile([
-      ScheduleItem(
-        id: item.id,
-        kind: item.kind,
-        title: item.title,
-        startDate: item.startDate,
-        timeZoneId: item.timeZoneId,
-        reminderMinutesBefore: 60,
+  test(
+    'posted reminders show stable local times and expire after work',
+    () async {
+      final startDate = CivilDate.fromDateTime(
+        DateTime.now().add(const Duration(days: 3)),
+      );
+      final item = ScheduleItem(
+        id: 'visible-shift',
+        kind: ScheduleKind.work,
+        title: 'DA',
+        code: 'DA',
+        startDate: startDate,
         intervals: [
-          EventInterval.sameDay(startMinute: 360, endMinute: 540),
-          EventInterval.sameDay(startMinute: 720, endMinute: 960),
+          EventInterval.sameDay(startMinute: 14 * 60, endMinute: 22 * 60),
         ],
-      ),
-    ], now: DateTime.now());
-    expect(
-      schedules.single['body'],
-      'Shift · 06:00–09:00, 12:00–16:00 · $startDate',
-    );
-    schedules.clear();
-    await service.reconcile([
-      ScheduleItem(
-        id: item.id,
-        kind: item.kind,
-        title: item.title,
-        startDate: item.startDate,
-        timeZoneId: item.timeZoneId,
+        timeZoneId: 'America/Halifax',
         reminderMinutesBefore: 60,
-        intervals: [EventInterval.overnight(startMinute: 1320, endMinute: 360)],
-      ),
-    ], now: DateTime.now());
-    expect(
-      schedules.single['body'],
-      'Shift · 22:00–06:00 (+1 day) · $startDate',
-    );
-  });
+      );
+      final schedules = <Map<Object?, Object?>>[];
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            return switch (call.method) {
+              'initialize' ||
+              'areNotificationsEnabled' ||
+              'canScheduleExactNotifications' => true,
+              'pendingNotificationRequests' ||
+              'getActiveNotifications' => const <Map<String, Object?>>[],
+              'zonedSchedule' => () {
+                schedules.add(
+                  Map<Object?, Object?>.from(call.arguments as Map),
+                );
+                return null;
+              }(),
+              _ => null,
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final service = LocalReminderService(
+        use24HourTime: false,
+        defaultEmployerName: 'DEMO',
+      );
+      await service.reconcile([item], now: DateTime.now());
+
+      expect(schedules, hasLength(1));
+      expect(schedules.single['title'], 'DEMO DA');
+      expect(schedules.single['body'], 'Shift · 2:00 PM–10:00 PM · $startDate');
+      final details = schedules.single['platformSpecifics'] as Map;
+      expect(details['timeoutAfter'], const Duration(hours: 9).inMilliseconds);
+
+      schedules.clear();
+      service.use24HourTime = true;
+      await service.reconcile([item], now: DateTime.now());
+      expect(schedules, hasLength(1));
+      expect(schedules.single['body'], 'Shift · 14:00–22:00 · $startDate');
+      schedules.clear();
+      await service.reconcile([
+        ScheduleItem(
+          id: item.id,
+          kind: item.kind,
+          title: item.title,
+          startDate: item.startDate,
+          timeZoneId: item.timeZoneId,
+          reminderMinutesBefore: 60,
+          intervals: [
+            EventInterval.sameDay(startMinute: 360, endMinute: 540),
+            EventInterval.sameDay(startMinute: 720, endMinute: 960),
+          ],
+        ),
+      ], now: DateTime.now());
+      expect(
+        schedules.single['body'],
+        'Shift · 06:00–09:00, 12:00–16:00 · $startDate',
+      );
+      schedules.clear();
+      await service.reconcile([
+        ScheduleItem(
+          id: item.id,
+          kind: item.kind,
+          title: item.title,
+          startDate: item.startDate,
+          timeZoneId: item.timeZoneId,
+          reminderMinutesBefore: 60,
+          intervals: [
+            EventInterval.overnight(startMinute: 1320, endMinute: 360),
+          ],
+        ),
+      ], now: DateTime.now());
+      expect(
+        schedules.single['body'],
+        'Shift · 22:00–06:00 (+1 day) · $startDate',
+      );
+    },
+  );
 
   test(
     'hidden notification content omits event titles and timing details',

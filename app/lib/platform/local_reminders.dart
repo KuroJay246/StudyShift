@@ -342,12 +342,19 @@ class LocalReminderService {
     // Remove stale posts before scheduling a replacement for the same event.
     final cancelledIds = <int>{};
     for (final notification in ownedActive) {
-      if (!_activeReminderIsCurrent(notification, items, instant)) {
+      if (!_dueReminderIsCurrent(
+        items,
+        instant,
+        notification.tag,
+        notification.title,
+        notification.body,
+      )) {
         await _plugin.cancel(id: notification.id!, tag: notification.tag);
         cancelledIds.add(notification.id!);
       }
     }
-    final planned = const ReminderPlanner(ScheduleEngine()).plan(items, instant);
+    final planned = const ReminderPlanner(ScheduleEngine())
+        .plan(items, instant);
     final requestsByPayload = <String, PendingNotificationRequest>{
       for (final request in ownedPending)
         if (request.payload != null && !cancelledIds.contains(request.id))
@@ -373,18 +380,28 @@ class LocalReminderService {
       await _schedule(id, reminder, payload, title, body, exact);
     }
     for (final request in ownedPending) {
-      if (!expectedPayloads.contains(request.payload)) {
+      // An inexact alarm can still be queued after its requested time. On
+      // resume keep the original alarm, without creating a second alert.
+      if (!expectedPayloads.contains(request.payload) &&
+          !_dueReminderIsCurrent(
+            items,
+            instant,
+            request.payload,
+            request.title,
+            request.body,
+          )) {
         await _plugin.cancel(id: request.id);
       }
     }
   }
 
-  bool _activeReminderIsCurrent(
-    ActiveNotification notification,
+  bool _dueReminderIsCurrent(
     List<ScheduleItem> items,
     DateTime now,
+    String? tag,
+    String? title,
+    String? body,
   ) {
-    final tag = notification.tag;
     if (tag == null || !tag.startsWith(_payloadPrefix)) return false;
     final String key;
     try {
@@ -400,7 +417,7 @@ class LocalReminderService {
     if (item.isCompleted ||
         item.reminderMinutesBefore == null ||
         item.hasNoTime ||
-        notification.title != _title(item)) {
+        title != _title(item)) {
       return false;
     }
     final dateParts = parts[1].split('-');
@@ -418,14 +435,16 @@ class LocalReminderService {
       return false;
     }
     final start = resolution.intervals.first.start;
-    final trigger = start.subtract(Duration(minutes: item.reminderMinutesBefore!));
+    final trigger = start.subtract(
+      Duration(minutes: item.reminderMinutesBefore!),
+    );
     if (now.isBefore(trigger) || !now.isBefore(resolution.intervals.last.end)) {
       return false;
     }
     final currentKey =
         '${item.id}|$date|${start.toUtc().millisecondsSinceEpoch}|${item.reminderMinutesBefore}';
     return key == currentKey &&
-        notification.body == _reminderBody(item, resolution.intervals);
+        body == _reminderBody(item, resolution.intervals);
   }
 
   String _title(ScheduleItem item) {
