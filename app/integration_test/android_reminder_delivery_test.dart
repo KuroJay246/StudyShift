@@ -68,7 +68,7 @@ void main() {
         if (delivered.isNotEmpty) {
           expect(delivered.single.title, 'StudyShift reminder');
           expect(delivered.single.title, isNot('QA private roster title'));
-          expect(delivered.single.body, 'A scheduled item is coming up.');
+          expect(delivered.single.body, 'Open StudyShift for details.');
           return;
         }
         await Future<void>.delayed(const Duration(seconds: 2));

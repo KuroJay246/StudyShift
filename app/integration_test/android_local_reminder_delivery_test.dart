@@ -91,7 +91,8 @@ void main() {
         "${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}";
     final expectedBody =
         'Shift · ${clock(eventStart)}–${clock(eventEnd)}'
-        "${eventStart.day == eventEnd.day ? '' : ' (+1 day)'} · Starts now";
+        "${eventStart.day == eventEnd.day ? '' : ' (+1 day)'} · "
+        '${CivilDate.fromDateTime(eventStart)}';
     final deliveredNotifications = await plugin.getActiveNotifications();
     expect(
       deliveredNotifications.any(
