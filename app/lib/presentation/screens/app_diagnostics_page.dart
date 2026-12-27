@@ -9,7 +9,7 @@ import '../../platform/app_version_bridge.dart';
 import '../design/studyshift_spacing.dart';
 
 class AppDiagnosticsPage extends StatefulWidget {
-  static const pageTitle = 'Troubleshooting';
+  static const pageTitle = 'Diagnostics';
 
   const AppDiagnosticsPage({
     super.key,

@@ -76,26 +76,22 @@ class _AdvancedSettingsPageState extends ConsumerState<AdvancedSettingsPage> {
     body: SettingsList(
       children: [
         SettingsSection(
-          title: 'Diagnostics',
+          title: 'App and device',
           children: [
             SettingsNavigationRow(
               icon: Icons.bug_report_outlined,
               title: AppDiagnosticsPage.pageTitle,
-              subtitle: 'Review a sanitized app and device summary',
+              subtitle: 'Review app and device details before copying',
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => const AppDiagnosticsPage(),
                 ),
               ),
             ),
-          ],
-        ),
-        SettingsSection(
-          title: 'Background activity',
-          children: [
             SettingsNavigationRow(
               icon: Icons.notifications_active_outlined,
               title: NotificationsSettingsPage.pageTitle,
+              subtitle: 'Check permissions and reminder timing',
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => const NotificationsSettingsPage(),
@@ -115,8 +111,10 @@ class _AdvancedSettingsPageState extends ConsumerState<AdvancedSettingsPage> {
             ),
             SettingsActionRow(
               icon: Icons.notifications_outlined,
-              title: 'Reconcile scheduled reminders',
-              subtitle: _reconcilingReminders ? 'Checking…' : null,
+              title: 'Refresh reminders',
+              subtitle: _reconcilingReminders
+                  ? 'Checking…'
+                  : 'Match alerts to your saved schedule',
               onTap: _reconcilingReminders ? () {} : _reconcileReminders,
             ),
           ],

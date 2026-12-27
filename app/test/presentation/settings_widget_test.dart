@@ -771,10 +771,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Advanced'));
     await tester.pumpAndSettle();
-    expect(find.text('Troubleshooting'), findsOneWidget);
-    await tester.tap(find.text('Troubleshooting'));
+    expect(find.text('Diagnostics'), findsOneWidget);
+    expect(find.text('Check permissions and reminder timing'), findsOneWidget);
+    expect(find.text('Refresh reminders'), findsOneWidget);
+    await tester.tap(find.text('Diagnostics'));
     await tester.pumpAndSettle();
-    expect(find.text('Troubleshooting'), findsOneWidget);
+    expect(find.text('Diagnostics'), findsOneWidget);
     expect(find.text('App information'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
