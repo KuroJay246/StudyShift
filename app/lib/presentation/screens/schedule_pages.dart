@@ -2488,9 +2488,13 @@ class _ScheduleCollectionPageState
           monthStart.month,
           DateTime(monthStart.year, monthStart.month + 1, 0).day,
         );
+        // A timeline includes carryovers. Monthly Work reports attribute
+        // each full occurrence to its rostered start, just like Calendar.
         final monthOccurrences = queries
             .forRange(allItems, monthStart, monthEnd)
-            .where((entry) => entry.item.kind == ScheduleKind.work)
+            .where((entry) =>
+                entry.item.kind == ScheduleKind.work &&
+                entry.date.compareTo(monthStart) >= 0)
             .toList();
         final unscheduledSessions = workSessions
             .where(
@@ -2584,6 +2588,15 @@ class _ScheduleCollectionPageState
           if (entry.item.kind != ScheduleKind.work) return false;
           if (entry.date.compareTo(today) > 0) return false;
           final key = '${entry.item.id}|${entry.date}';
+          // Expired standalone overtime belongs in the pending section
+          // even when there is no adjustment or session to select it.
+          if (entry.item.workCategory == WorkCategory.overtime) {
+            final intervals = queries.resolveOccurrence(entry).intervals;
+            if (intervals.isNotEmpty &&
+                intervals.every((interval) => !interval.end.isAfter(now))) {
+              return true;
+            }
+          }
           return completedOccurrenceKeys.contains(key) ||
               overtimeFor(entry) > 0 ||
               workSessions.any(
