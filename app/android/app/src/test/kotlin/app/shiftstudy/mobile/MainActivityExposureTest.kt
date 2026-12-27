@@ -67,9 +67,20 @@ class MainActivityExposureTest {
                 "android.permission.RECEIVE_BOOT_COMPLETED",
                 "android.permission.SCHEDULE_EXACT_ALARM",
                 "com.android.alarm.permission.SET_ALARM",
+                "android.permission.FOREGROUND_SERVICE",
+                "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
             ),
             requested,
         )
+
+        val services = manifest.getElementsByTagName("service")
+        val foreground = (0 until services.length)
+            .map { services.item(it) as org.w3c.dom.Element }
+            .filter { it.hasAttributeNS(ANDROID_NAMESPACE, "foregroundServiceType") }
+            .single()
+        assertEquals(".UpdateDownloadService", foreground.getAttributeNS(ANDROID_NAMESPACE, "name"))
+        assertEquals("false", foreground.getAttributeNS(ANDROID_NAMESPACE, "exported"))
+        assertEquals("dataSync", foreground.getAttributeNS(ANDROID_NAMESPACE, "foregroundServiceType"))
     }
 
     private fun mainManifest() = DocumentBuilderFactory.newInstance().apply {

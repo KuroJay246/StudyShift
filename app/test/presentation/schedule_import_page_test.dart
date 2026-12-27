@@ -6721,17 +6721,29 @@ Synthetik Coworker,A1,A1,A1
           )
           .first,
     );
-    final employeeRect = tester.getRect(employeeOption);
-    await tester.tapAt(Offset(employeeRect.center.dx, employeeRect.top + 10));
+    await Scrollable.ensureVisible(
+      tester.element(employeeOption),
+      alignment: 0.5,
+    );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('smart-import-continue-employee')),
+    expect(employeeOption.hitTestable(), findsOneWidget);
+    await tester.tap(employeeOption);
+    await tester.pumpAndSettle();
+    final group = find.ancestor(
+      of: employeeOption,
+      matching: find.byType(RadioGroup<String>),
     );
-    await tester.tap(
-      find.byKey(const ValueKey('smart-import-continue-employee')),
+    expect(
+      tester.widget<RadioGroup<String>>(group).groupValue,
+      tester.widget<RadioListTile<String>>(employeeOption).value,
     );
+    final proceed = find.byKey(const ValueKey('smart-import-continue-employee'));
+    expect(tester.widget<FilledButton>(proceed).onPressed, isNotNull);
+    await tester.tap(proceed);
     await tester.pumpAndSettle();
 
+    expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
+    await openImportSection(tester, 'smart-import-group-coworkers');
     expect(find.text('Coworkers'), findsOneWidget);
     expect(find.text('1 coworker in reviewed roster'), findsOneWidget);
     expect(find.text('Saved owner shift'), findsOneWidget);

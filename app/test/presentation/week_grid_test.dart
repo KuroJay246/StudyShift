@@ -120,6 +120,7 @@ void main() {
     ]) {
       await tester.pumpWidget(
         MaterialApp(
+          theme: AppTheme.light(),
           home: MediaQuery(
             data: MediaQueryData(alwaysUse24HourFormat: setting.$2),
             child: Builder(
