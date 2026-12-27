@@ -228,7 +228,8 @@ void main() {
         id: 'synthetic-filter-callout',
         kind: ScheduleKind.work,
         workCategory: WorkCategory.callOut,
-        title: 'Synthetic call-out',
+        title: 'Evening cover',
+        code: 'CALL OUT',
         startDate: workDate,
         timeZoneId: 'America/Barbados',
         intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 720)],
@@ -277,14 +278,17 @@ void main() {
         .toList();
     expect(filterLabels.take(2), ['Shifts', 'Call-outs']);
     // Work widgets open the default Shifts view, including off-day work.
-    expect(find.text('Synthetic call-out'), findsOneWidget);
+    expect(find.text('Evening cover'), findsOneWidget);
     expect(find.text('Synthetic rostered shift'), findsOneWidget);
+    expect(find.textContaining('Call-out · '), findsOneWidget);
     await tester.ensureVisible(calloutsChip);
     await tester.tap(calloutsChip);
     await tester.pumpAndSettle();
 
-    expect(find.text('Synthetic call-out'), findsOneWidget);
+    expect(find.text('Evening cover'), findsOneWidget);
     expect(find.text('Synthetic rostered shift'), findsNothing);
+    expect(find.textContaining('CALL OUT · '), findsNothing);
+    expect(find.textContaining('Call-out · '), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

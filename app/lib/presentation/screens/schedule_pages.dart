@@ -2921,7 +2921,9 @@ class _ScheduleCollectionPageState
           );
           final scheduled = WorkHoursSummary.sumIntervalMinutes(entry.item.intervals);
           return [
-            if (entry.item.workCategory == WorkCategory.callOut) 'Call-out',
+            if (entry.item.workCategory == WorkCategory.callOut &&
+                activeFilter != 'Call-outs')
+              'Call-out',
             training ? trainingStatus(entry) : shiftStatus(entry),
             if (tracked != null)
               '${_hoursLabel(tracked)} tracked'
@@ -2934,31 +2936,25 @@ class _ScheduleCollectionPageState
           final theme = Theme.of(context);
           final colors = theme.colorScheme;
           final off = activeFilter == 'Days Off';
-          CivilDate? previous;
-          for (final entry in entries) {
+          for (final (index, entry) in entries.indexed) {
             final item = entry.item;
             final date = localizations.formatFullDate(entry.date.toDateTime());
-            if (entry.date != previous) {
+            if (off && (index == 0 || entries[index - 1].date != entry.date)) {
               yield Padding(
                 padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
                 child: Semantics(
                   header: true,
-                  child: Text(
-                    date,
-                    style: off
-                        ? theme.textTheme.titleMedium
-                        : theme.textTheme.labelLarge?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                  ),
+                  child: Text(date, style: theme.textTheme.titleMedium),
                 ),
               );
-              previous = entry.date;
-            } else {
-              yield const Divider(height: 1);
+            } else if (index > 0) {
+              yield Divider(
+                height: 1,
+                color: colors.outlineVariant,
+              );
             }
             final title = scheduleDisplayTitle(item);
-            final code = item.code?.trim();
+            final code = off ? item.code?.trim() : workListCode(item, title);
             final showTitle = !off ||
                 !{'day off', 'rest day', 'days off'}.contains(
                   title.trim().toLowerCase(),
@@ -2969,9 +2965,7 @@ class _ScheduleCollectionPageState
                 (intervals.isEmpty ||
                     queries.resolveOccurrence(entry).issues.isNotEmpty);
             final timing = [
-              if (code != null &&
-                  code.isNotEmpty &&
-                  (!showTitle || code != title))
+              if (off && code != null && code.isNotEmpty && (!showTitle || code != title))
                 code,
               if (item.hasNoTime)
                 'All day'
@@ -2980,7 +2974,8 @@ class _ScheduleCollectionPageState
               else
                 for (final interval in intervals)
                   formatInterval(interval, use24Hour: use24),
-            ].join(' · ');
+            ].join(off ? ' · ' : '\n');
+            final heading = !off && code != null ? '$title · $code' : title;
             final status = historyHoursLabel(entry, reviewTime);
             final conflict = conflicts.contains(item.id);
             void openDetails() => showScheduleDetails(
@@ -2996,13 +2991,18 @@ class _ScheduleCollectionPageState
               onTap: openDetails,
               label: [
                 date,
-                title,
+                heading,
                 timing,
                 ?status,
                 if (conflict) 'Schedule conflict',
               ].join(', '),
               child: Material(
-                color: colors.surface,
+                color: off ? colors.surface : colors.surfaceContainerLow,
+                borderRadius: off ? null : BorderRadius.vertical(
+                  top: Radius.circular(index == 0 ? 16 : 0),
+                  bottom: Radius.circular(index == entries.length - 1 ? 16 : 0),
+                ),
+                clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   onTap: openDetails,
                   child: ConstrainedBox(
@@ -3017,13 +3017,32 @@ class _ScheduleCollectionPageState
                           ],
                           Expanded(
                             child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 if (showTitle)
-                                  Text(title, style: theme.textTheme.titleSmall),
-                                Text(timing, style: theme.textTheme.bodyMedium),
+                                  Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    spacing: 12,
+                                    children: [
+                                      Text(heading, style: theme.textTheme.titleMedium),
+                                      if (!off)
+                                        Text(
+                                          entry.date.year == today.year
+                                              ? reportDate(entry.date)
+                                              : localizations.formatShortDate(entry.date.toDateTime()),
+                                          style: theme.textTheme.bodySmall?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                Text(timing, style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                )),
                                 if (status != null)
-                                  Text(status, style: theme.textTheme.bodySmall),
+                                  Text(status, style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  )),
                                 if (conflict)
                                   Text(
                                     'Schedule conflict',
@@ -3486,6 +3505,7 @@ class _ScheduleCollectionPageState
                 ScheduleEventTile(
                   item: visibleActiveDuties[index].item,
                   use24Hour: use24,
+                  inCallOutList: activeFilter == 'Call-outs',
                   showExtendedWorkDetails: widget.kind != ScheduleKind.work,
                   statusLabel: shiftStatus(
                     visibleActiveDuties[index],
@@ -3601,6 +3621,7 @@ class _ScheduleCollectionPageState
                 ScheduleEventTile(
                   item: visibleUpcoming[index].item,
                   use24Hour: use24,
+                  inCallOutList: activeFilter == 'Call-outs',
                   showExtendedWorkDetails: widget.kind != ScheduleKind.work,
                   workHoursLabel: overtimeHoursLabel(visibleUpcoming[index]),
                   staggerIndex: index,
@@ -3666,6 +3687,7 @@ class _ScheduleCollectionPageState
                 ScheduleEventTile(
                   item: visiblePastEntries[index].item,
                   use24Hour: use24,
+                  inCallOutList: activeFilter == 'Call-outs',
                   showExtendedWorkDetails: widget.kind != ScheduleKind.work,
                   workHoursLabel: overtimeHoursLabel(visiblePastEntries[index]),
                   conflict: conflicts.contains(

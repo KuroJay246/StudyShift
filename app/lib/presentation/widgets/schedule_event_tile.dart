@@ -23,6 +23,7 @@ class ScheduleEventTile extends StatefulWidget {
     this.workHoursLabel,
     this.staggerIndex = 0,
     this.showExtendedWorkDetails = false,
+    this.inCallOutList = false,
   });
 
   final ScheduleItem item;
@@ -37,6 +38,7 @@ class ScheduleEventTile extends StatefulWidget {
   final String? workHoursLabel;
   final int staggerIndex;
   final bool showExtendedWorkDetails;
+  final bool inCallOutList;
   final VoidCallback onTap;
 
   @override
@@ -325,11 +327,11 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 const SizedBox(height: 4),
                                 Text(
                                   [
-                                    if (code?.isNotEmpty == true &&
-                                        !widget.item.title
-                                            .toLowerCase()
-                                            .contains(code!.toLowerCase()))
-                                      code,
+                                    if (widget.item.workCategory == WorkCategory.callOut &&
+                                        !widget.inCallOutList &&
+                                        !RegExp(r'call[ -]?out', caseSensitive: false).hasMatch(displayTitle))
+                                      'Call-out',
+                                    ?workListCode(widget.item, displayTitle),
                                     if (widget.dateLabel != null)
                                       widget.dateLabel!,
                                     if (!splitWork) timeText,

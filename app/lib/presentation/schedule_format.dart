@@ -3,6 +3,20 @@ import 'package:flutter/material.dart';
 import '../data/preferences_repository.dart';
 import '../domain/schedule.dart';
 
+String? workListCode(ScheduleItem item, String title) {
+  final code = item.code?.trim();
+  if (code == null || code.isEmpty) return null;
+  if (item.workCategory == WorkCategory.callOut &&
+      code.toLowerCase().replaceAll(RegExp(r'[\s-]'), '') == 'callout') {
+    return null;
+  }
+  final inTitle = RegExp(
+    r'(^|\s)' + RegExp.escape(code) + r'($|\s)',
+    caseSensitive: false,
+  );
+  return inTitle.hasMatch(title) ? null : code;
+}
+
 String formatMinute(int minute, {required bool use24Hour}) {
   final time = TimeOfDay(hour: (minute ~/ 60) % 24, minute: minute % 60);
   final hour = use24Hour

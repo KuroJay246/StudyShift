@@ -70,7 +70,7 @@ void main() {
     expect(find.text('Next roster shift'), findsOneWidget);
     expect(find.text('Older roster shift'), findsNothing);
     expect(find.text('Not marked complete · 7h rostered'), findsOneWidget);
-    expect(find.text('Friday, November 20, 2026'), findsOneWidget);
+    expect(find.text('Fri, Nov 20'), findsOneWidget);
     expect(
       (await repository.getItems())
           .firstWhere((item) => item.id == recentPast.id)
@@ -111,6 +111,7 @@ void main() {
         id: 'past-only',
         kind: ScheduleKind.work,
         title: 'Past roster shift',
+        code: 'shift',
         startDate: CivilDate(2026, 11, 20),
         timeZoneId: 'America/Barbados',
         intervals: [
@@ -152,7 +153,7 @@ void main() {
     expect(find.text('Past roster shift'), findsOneWidget);
     expect(find.text('Completed · 6h 30m tracked'), findsOneWidget);
     expect(
-      find.textContaining(RegExp(r'12:00(?: PM)? · (?:1:00 PM|13:00)')),
+      find.textContaining(RegExp(r'12:00(?: PM)?\n(?:1:00 PM|13:00)')),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
