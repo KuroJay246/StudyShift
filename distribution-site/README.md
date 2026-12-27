@@ -1,6 +1,6 @@
 # StudyShift download page
 
-This is the small static download page for the private StudyShift Android app. It contains no account flow, analytics, telemetry, or schedule data. The visible logo uses the approved S symbol and wordmark from `app/assets/branding/`.
+This is the small static download page for the private StudyShift Android app. It counts download clicks without cookies and does not collect schedule data. The visible logo uses the approved S symbol and wordmark from `app/assets/branding/`.
 
 ## Local preview
 
@@ -8,7 +8,7 @@ Open `index.html` directly or serve this folder with a static HTTP server. The p
 
 ## Current release package
 
-`release.json` identifies the signed StudyShift `0.4.19` (version code 62248) universal Android Stable release in an immutable Drive file. The anonymous Drive download was verified at 57,693,692 bytes with SHA-256 `272B39A01B178BE0450154CD7AC75CB13F1C74C8F146C368018665347B671D5D`. Drive access is anyone-with-the-link, viewer. The live page displays the user-facing version only, not the internal version code.
+`release.json` identifies the signed StudyShift `0.4.20` (version code 62256) universal Android Stable release in an immutable Drive file. The anonymous Drive download was verified at 57,781,412 bytes with SHA-256 `4BDDC707D6684BF97418038860C23DF18A737F99C354B76C5FBA3A0DA8E7E575`. Drive access is anyone-with-the-link, viewer. The live page displays the user-facing version only, not the internal version code.
 
 Drive access is separate from website publishing. The APK is shared as anyone-with-the-link, read-only. The manifest uses Drive's direct file-download endpoint so the website and in-app updater receive the APK bytes; that endpoint was verified anonymously against the published size and SHA-256.
 
