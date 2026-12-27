@@ -22,13 +22,13 @@ class AppearanceSettingsPage extends ConsumerWidget {
               SettingsValueRow(
                 icon: Icons.brightness_6_outlined,
                 title: 'App theme',
-                value: _themeName(preferences?.theme),
+                value: appThemeLabel(preferences?.theme),
                 onTap: () => _selectTheme(context, ref, preferences?.theme),
               ),
               SettingsValueRow(
                 icon: Icons.palette_outlined,
                 title: 'Color theme',
-                value: _accentName(preferences?.accentTheme),
+                value: accentThemeLabel(preferences?.accentTheme),
                 onTap: () =>
                     _selectAccent(context, ref, preferences?.accentTheme),
               ),
@@ -237,13 +237,13 @@ Future<_SettingChoice<T>?> _select<T>(
   ),
 );
 
-String _themeName(ThemePreference? value) => switch (value) {
+String appThemeLabel(ThemePreference? value) => switch (value) {
   null || ThemePreference.system => 'Follow system',
   ThemePreference.light => 'Light',
   ThemePreference.dark => 'Dark',
 };
 
-String _accentName(AccentTheme? value) => switch (value) {
+String accentThemeLabel(AccentTheme? value) => switch (value) {
   null || AccentTheme.studyShiftBlue => 'Stylish Blue',
   AccentTheme.teal => 'Stylish Teal',
   AccentTheme.violet => 'Stylish Violet',

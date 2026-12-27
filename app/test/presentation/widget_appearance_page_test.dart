@@ -72,4 +72,36 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'distinct widget families and duplicate placements target the right editor',
+    (tester) async {
+      int? selected;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'configureInstance') {
+          selected = (call.arguments as Map)['id'] as int;
+          return true;
+        }
+        return [
+          for (final id in [11, 27, 43, 54])
+            {
+              'id': id,
+              'provider': id == 43 ? 'week' : 'schedule',
+              'type': id == 54 ? 1 : 0,
+              'content': 1,
+              'appearance': 2,
+              'opacity': 85,
+            },
+        ];
+      });
+      await tester.pumpWidget(const MaterialApp(home: WidgetAppearancePage()));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.schedule_outlined), findsNWidgets(2));
+      expect(find.byIcon(Icons.date_range_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.today_outlined), findsOneWidget);
+      await tester.tap(find.text('Next event · 2 of 2'));
+      await tester.pumpAndSettle();
+      expect(selected, 27);
+    },
+  );
 }

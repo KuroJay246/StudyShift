@@ -29,8 +29,10 @@ class SettingsSection extends StatelessWidget {
     super.key,
     required this.title,
     required this.children,
+    this.dividers = true,
   });
 
+  final bool dividers;
   final String title;
   final List<Widget> children;
 
@@ -57,7 +59,7 @@ class SettingsSection extends StatelessWidget {
             ),
           ),
           for (var index = 0; index < children.length; index++) ...[
-            if (index > 0)
+            if (dividers && index > 0)
               Divider(
                 height: 1,
                 indent: 56,

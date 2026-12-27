@@ -24,16 +24,11 @@ class GeneralSettingsPage extends ConsumerWidget {
               SettingsValueRow(
                 icon: Icons.schedule_rounded,
                 title: 'Time format',
-                value: _timeFormat(preferences?.use24HourTime),
+                value: timeFormatLabel(preferences?.use24HourTime),
                 onTap: () =>
                     _chooseTimeFormat(context, ref, preferences?.use24HourTime),
               ),
-              SettingsValueRow(
-                icon: Icons.tune_rounded,
-                title: 'Schedule focus',
-                value: _modeName(effectiveMode),
-                onTap: () => _chooseMode(context, ref, effectiveMode),
-              ),
+              ScheduleFocusRow(mode: effectiveMode),
             ],
           ),
         ],
@@ -65,6 +60,19 @@ class GeneralSettingsPage extends ConsumerWidget {
     }
     ref.invalidate(appPreferencesProvider);
   }
+}
+
+class ScheduleFocusRow extends ConsumerWidget {
+  const ScheduleFocusRow({super.key, required this.mode});
+  final ScheduleMode mode;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => SettingsValueRow(
+    icon: Icons.tune_rounded,
+    title: 'Schedule focus',
+    value: _modeName(mode),
+    onTap: () => _chooseMode(context, ref, mode),
+  );
 
   Future<void> _chooseMode(
     BuildContext context,
@@ -83,7 +91,7 @@ class GeneralSettingsPage extends ConsumerWidget {
   }
 }
 
-String _timeFormat(bool? use24Hour) => switch (use24Hour) {
+String timeFormatLabel(bool? use24Hour) => switch (use24Hour) {
   null => 'Follow system',
   true => '24-hour',
   false => '12-hour',
@@ -105,26 +113,28 @@ Future<T?> _choose<T>(
   context: context,
   showDragHandle: true,
   builder: (context) => SafeArea(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+            ),
           ),
-        ),
-        for (final option in options)
-          ListTile(
-            title: Text(option.$1),
-            trailing: option.$2 == selected
-                ? const Icon(Icons.check_rounded)
-                : null,
-            onTap: () => Navigator.pop(context, option.$2),
-          ),
-        const SizedBox(height: 8),
-      ],
+          for (final option in options)
+            ListTile(
+              title: Text(option.$1),
+              trailing: option.$2 == selected
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () => Navigator.pop(context, option.$2),
+            ),
+          const SizedBox(height: 8),
+        ],
+      ),
     ),
   ),
 );

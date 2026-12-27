@@ -125,24 +125,45 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
             ],
           );
         }
+        final counts = <(String, String), int>{};
+        for (final instance in widgets) {
+          counts.update(
+            (instance.title, instance.subtitle),
+            (n) => n + 1,
+            ifAbsent: () => 1,
+          );
+        }
+        final occurrence = <(String, String), int>{};
+        String label(ActiveWidgetInstance instance) {
+          final key = (instance.title, instance.subtitle);
+          if (counts[key] == 1) return instance.title;
+          final index = occurrence.update(key, (n) => n + 1, ifAbsent: () => 1);
+          return '${instance.title} · $index of ${counts[key]}';
+        }
+
         return SettingsList(
           children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(4, 12, 4, 8),
-              child: Text(
-                'Choose a widget to change what it shows and how it looks.',
-              ),
+            SettingsSection(
+              title: 'On your Home screen',
+              children: [
+                for (final instance in widgets)
+                  SettingsNavigationRow(
+                    icon: switch (instance.family) {
+                      'today' => Icons.today_outlined,
+                      'today_expanded' => Icons.view_agenda_outlined,
+                      'week' => Icons.date_range_outlined,
+                      'month' => Icons.calendar_month_outlined,
+                      'work_summary' => Icons.work_outline,
+                      'next_class' => Icons.school_outlined,
+                      'deadline' => Icons.event_busy_outlined,
+                      _ => Icons.schedule_outlined,
+                    },
+                    title: label(instance),
+                    subtitle: instance.subtitle,
+                    onTap: () => _edit(instance),
+                  ),
+              ],
             ),
-            for (var index = 0; index < widgets.length; index++) ...[
-              if (index > 0) const Divider(height: 1, indent: 56),
-              SettingsNavigationRow(
-                icon: Icons.widgets_outlined,
-                title: widgets[index].title,
-                subtitle: widgets[index].subtitle,
-                onTap: () => _edit(widgets[index]),
-              ),
-            ],
-            const Divider(height: 1, indent: 56),
             GuideHighlight(
               hint: 'Choose a widget layout',
               child: SettingsActionRow(

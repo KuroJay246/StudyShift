@@ -6,6 +6,7 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/presentation/screens/app_settings_page.dart';
+import 'package:shift_study/presentation/screens/planner_setup_page.dart';
 import 'package:shift_study/presentation/screens/settings_page.dart';
 import 'package:shift_study/presentation/widgets/shift_brand_mark.dart';
 
@@ -25,6 +26,37 @@ void main() {
     );
     return (database: database, container: container);
   }
+
+  testWidgets('Planner setup shares focus and adapts existing destinations', (
+    tester,
+  ) async {
+    final state = await setup();
+    addTearDown(state.container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: state.container,
+        child: const MaterialApp(
+          home: PlannerSetupPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Work directory'), findsOneWidget);
+    expect(find.text('Academic terms'), findsOneWidget);
+    await tester.tap(find.text('Schedule focus'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('School'));
+    await tester.pumpAndSettle();
+    expect(find.text('Work directory'), findsNothing);
+    expect(find.text('Study profile'), findsOneWidget);
+    await tester.tap(find.text('Academic terms'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.text('Academic terms'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Study profile'), findsOneWidget);
+  });
 
   testWidgets('More uses a modest brand header and flat navigation rows', (
     tester,
@@ -80,6 +112,9 @@ void main() {
 
     expect(find.byType(Card), findsNothing);
     for (final title in [
+      'Preferences',
+      'Notifications and privacy',
+      'Application',
       'General',
       'Appearance',
       'Weather & location',

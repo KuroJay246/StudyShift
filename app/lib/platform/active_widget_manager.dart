@@ -17,7 +17,18 @@ class ActiveWidgetInstance {
   final int appearance;
   final int opacity;
 
-  String get title => switch (provider) {
+  String get family => provider != 'schedule'
+      ? provider
+      : switch (type) {
+          1 => 'today',
+          2 => 'week',
+          3 => 'month',
+          4 => 'work_summary',
+          5 => 'today_expanded',
+          _ => 'next',
+        };
+
+  String get title => switch (family) {
     'today' => 'Today’s schedule',
     'today_expanded' => 'Today’s schedule · expanded',
     'week' => 'This week',
@@ -25,14 +36,7 @@ class ActiveWidgetInstance {
     'work_summary' => 'Work summary',
     'next_class' => 'Next class',
     'deadline' => 'Upcoming deadline',
-    _ => switch (type) {
-      1 => 'Today’s schedule',
-      2 => 'This week',
-      3 => 'Month calendar',
-      4 => 'Work summary',
-      5 => 'Today’s schedule · expanded',
-      _ => 'Next event',
-    },
+    _ => 'Next event',
   };
 
   String get subtitle {

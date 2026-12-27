@@ -48,6 +48,7 @@ class SettingsPage extends ConsumerWidget {
           ),
         ),
         SettingsSection(
+          dividers: false,
           title: 'Plan & organize',
           children: [
             SettingsNavigationRow(
@@ -90,6 +91,7 @@ class SettingsPage extends ConsumerWidget {
           ],
         ),
         SettingsSection(
+          dividers: false,
           title: 'Calendar',
           children: [
             SettingsNavigationRow(
@@ -113,6 +115,7 @@ class SettingsPage extends ConsumerWidget {
           ],
         ),
         SettingsSection(
+          dividers: false,
           title: 'App',
           children: [
             SettingsNavigationRow(
