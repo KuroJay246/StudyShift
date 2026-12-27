@@ -67,3 +67,18 @@ With neither set, the app switch stays hidden and the website sends no clicks.
 The website honors Do Not Track and Global Privacy Control. Count both APK
 and fallback clicks as clicks, even when one visitor uses both. Test the
 published origin and its notice before enabling. This cannot count past users.
+
+## Private owner dashboard
+
+On Windows, run `node tool/usage/dashboard.mjs` with Node 24 and the existing
+StudyShift Wrangler login. The default CLI is the user-installed Wrangler
+JavaScript entry point. For a project-specific installation set
+`STUDYSHIFT_WRANGLER_JS` to the trusted absolute path of its `bin/wrangler.js`.
+The command uses the StudyShift Cloudflare configuration and reads only
+monthly aggregates. It writes an ignored local snapshot to
+`output/StudyShift-dashboard.html`. Regenerate to refresh.
+
+The website and update feed checks represent a single point in time. Missing
+data is distinct from zero. Participation is optional and download clicks
+can repeat. Neither metric establishes a unique human count. Keep the
+generated snapshot private and outside the distributed website.
