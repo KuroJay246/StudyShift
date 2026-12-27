@@ -337,11 +337,21 @@ class LocalReminderService {
       return;
     }
 
-    final planned = const ReminderPlanner(ScheduleEngine())
-        .plan(items, now ?? DateTime.now());
+    final instant = now ?? DateTime.now();
+    // Android cancellation by tag also cancels the alarm with that ID.
+    // Remove stale posts before scheduling a replacement for the same event.
+    final cancelledIds = <int>{};
+    for (final notification in ownedActive) {
+      if (!_activeReminderIsCurrent(notification, items, instant)) {
+        await _plugin.cancel(id: notification.id!, tag: notification.tag);
+        cancelledIds.add(notification.id!);
+      }
+    }
+    final planned = const ReminderPlanner(ScheduleEngine()).plan(items, instant);
     final requestsByPayload = <String, PendingNotificationRequest>{
       for (final request in ownedPending)
-        if (request.payload != null) request.payload!: request,
+        if (request.payload != null && !cancelledIds.contains(request.id))
+          request.payload!: request,
     };
     final expectedPayloads = <String>{};
     final expectedIds = <int, String>{};
@@ -367,16 +377,12 @@ class LocalReminderService {
         await _plugin.cancel(id: request.id);
       }
     }
-    for (final notification in ownedActive) {
-      if (!_activeReminderIsCurrent(notification, items)) {
-        await _plugin.cancel(id: notification.id!, tag: notification.tag);
-      }
-    }
   }
 
   bool _activeReminderIsCurrent(
     ActiveNotification notification,
     List<ScheduleItem> items,
+    DateTime now,
   ) {
     final tag = notification.tag;
     if (tag == null || !tag.startsWith(_payloadPrefix)) return false;
@@ -412,6 +418,10 @@ class LocalReminderService {
       return false;
     }
     final start = resolution.intervals.first.start;
+    final trigger = start.subtract(Duration(minutes: item.reminderMinutesBefore!));
+    if (now.isBefore(trigger) || !now.isBefore(resolution.intervals.last.end)) {
+      return false;
+    }
     final currentKey =
         '${item.id}|$date|${start.toUtc().millisecondsSinceEpoch}|${item.reminderMinutesBefore}';
     return key == currentKey &&
@@ -452,6 +462,9 @@ class LocalReminderService {
         priority: Priority.high,
         icon: '@drawable/ic_stat_schedule',
         tag: payload,
+        timeoutAfter: reminder.intervals.last.end
+            .difference(reminder.triggerAt)
+            .inMilliseconds,
       ),
     );
     try {
@@ -492,8 +505,8 @@ class LocalReminderService {
       _reminderBody(reminder.item, reminder.intervals);
 
   String _reminderBody(ScheduleItem item, List<ResolvedInterval> intervals) {
-    if (hideSensitiveContent) return 'A scheduled item is coming up.';
-    final offset = item.reminderMinutesBefore!;
+    if (hideSensitiveContent) return 'Open StudyShift for details.';
+    final date = CivilDate.fromDateTime(intervals.first.start);
     final twentyFourHour =
         use24HourTime ?? ui.PlatformDispatcher.instance.alwaysUse24HourFormat;
     String time(DateTime value) {
@@ -529,19 +542,9 @@ class LocalReminderService {
             return '${time(block.start)}–${time(block.end)}$nextDay';
           })
           .join(', ');
-      final lead = switch (offset) {
-        0 => 'Starts now',
-        1 => 'In 1 minute',
-        60 => 'In 1 hour',
-        1440 => 'Tomorrow',
-        _ => 'In $offset minutes',
-      };
-      return '$type · $ranges · $lead';
+      return '$type · $ranges · $date';
     }
-    if (offset == 0) return 'Starts now · $startTime';
-    if (offset == 60) return 'Starts at $startTime · in 1 hour';
-    if (offset == 1440) return 'Starts tomorrow at $startTime';
-    return 'Starts at $startTime · in $offset minutes';
+    return '$date · $startTime';
   }
 
   int _notificationId(String value) {

@@ -91,6 +91,13 @@ void main() {
       ], now: now);
 
       expect(cancelled.map((entry) => entry['id']), unorderedEquals([12, 14]));
+      cancelled.clear();
+      await LocalReminderService().reconcile([
+        unchanged,
+        edited,
+        finished.copyWith(isCompleted: true),
+      ], now: DateTime.utc(2026, 11, 6, 15, 4));
+      expect(cancelled.map((entry) => entry['id']), unorderedEquals([11, 12, 14]));
       for (final entry in cancelled) {
         expect(entry['tag'], startsWith('shift-study-reminder:'));
       }
@@ -351,7 +358,7 @@ void main() {
     },
   );
 
-  test('visible reminder gives the local start time and lead time', () async {
+  test('posted reminders show stable local times and expire after work', () async {
     final startDate = CivilDate.fromDateTime(
       DateTime.now().add(const Duration(days: 3)),
     );
@@ -397,13 +404,15 @@ void main() {
 
     expect(schedules, hasLength(1));
     expect(schedules.single['title'], 'DEMO DA');
-    expect(schedules.single['body'], 'Shift · 2:00 PM–10:00 PM · In 1 hour');
+    expect(schedules.single['body'], 'Shift · 2:00 PM–10:00 PM · $startDate');
+    final details = schedules.single['platformSpecifics'] as Map;
+    expect(details['timeoutAfter'], const Duration(hours: 9).inMilliseconds);
 
     schedules.clear();
     service.use24HourTime = true;
     await service.reconcile([item], now: DateTime.now());
     expect(schedules, hasLength(1));
-    expect(schedules.single['body'], 'Shift · 14:00–22:00 · In 1 hour');
+    expect(schedules.single['body'], 'Shift · 14:00–22:00 · $startDate');
     schedules.clear();
     await service.reconcile([
       ScheduleItem(
@@ -421,7 +430,7 @@ void main() {
     ], now: DateTime.now());
     expect(
       schedules.single['body'],
-      'Shift · 06:00–09:00, 12:00–16:00 · In 1 hour',
+      'Shift · 06:00–09:00, 12:00–16:00 · $startDate',
     );
     schedules.clear();
     await service.reconcile([
@@ -437,7 +446,7 @@ void main() {
     ], now: DateTime.now());
     expect(
       schedules.single['body'],
-      'Shift · 22:00–06:00 (+1 day) · In 1 hour',
+      'Shift · 22:00–06:00 (+1 day) · $startDate',
     );
   });
 
@@ -495,7 +504,7 @@ void main() {
 
       expect(schedules, hasLength(1));
       expect(schedules.single['title'], 'StudyShift reminder');
-      expect(schedules.single['body'], 'A scheduled item is coming up.');
+      expect(schedules.single['body'], 'Open StudyShift for details.');
       expect(schedules.single['title'], isNot(contains('Private clinic')));
       expect(schedules.single['body'], isNot(contains('minutes')));
     },
@@ -583,7 +592,7 @@ void main() {
       expect(cancelled.map((entry) => entry['id']), containsAll([71, 72]));
       expect(scheduled, hasLength(1));
       expect(scheduled.single['title'], 'StudyShift reminder');
-      expect(scheduled.single['body'], 'A scheduled item is coming up.');
+      expect(scheduled.single['body'], 'Open StudyShift for details.');
     },
   );
 
@@ -694,6 +703,6 @@ Map<String, Object?> _active(
     'tag': 'shift-study-reminder:${Uri.encodeComponent(key)}',
     'title': item.title,
     'body':
-        'Shift · $hour12:$minute $period–$endHour:$minute $endPeriod · Starts now',
+        'Shift · $hour12:$minute $period–$endHour:$minute $endPeriod · ${item.startDate}',
   };
 }

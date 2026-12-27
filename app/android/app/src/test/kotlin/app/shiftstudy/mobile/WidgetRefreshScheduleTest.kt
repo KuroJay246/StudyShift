@@ -11,6 +11,21 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun splitShiftInRepeatedHourKeepsBothStartsAndEndsBeforeLocalMidnight() {
+        val zone = ZoneId.of("America/New_York")
+        // Both segments are 01:15–01:45 locally, first in EDT and then in EST.
+        val first = epoch("2026-11-01T05:15:00Z") to epoch("2026-11-01T05:45:00Z")
+        val second = epoch("2026-11-01T06:15:00Z") to epoch("2026-11-01T06:45:00Z")
+        val intervals = listOf(second, first)
+        var now = epoch("2026-11-01T04:00:00Z")
+        val midnight = epoch("2026-11-02T05:00:00Z")
+        for (edge in listOf(first.first, first.second, second.first, second.second, midnight)) {
+            assertEquals(edge, nextWidgetProjectionRefreshAt(intervals, now, false, zone))
+            now = edge
+        }
+    }
+
+    @Test
     fun bootReschedulesDayOffEvenWithoutTimedEvents() {
         assertEquals(true, shouldRefreshAllWidgets(Intent.ACTION_BOOT_COMPLETED))
         val zone = ZoneId.of("America/Barbados")
