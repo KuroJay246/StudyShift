@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "releaseDate": "2026-12-27",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62256,
+  "versionCode": 62261,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,16 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1z11alaO66X575yXCZk_XLmZNM843kNKm&export=download&confirm=t",
-  "apkSha256": "4bddc707d6684bf97418038860c23df18a737f99c354b76c5fba3a0da8e7e575",
-  "apkSizeBytes": 57781412,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1O6OeFkJj5ZiOM4lwbiS-KKZhmXefRDcT&export=download&confirm=t",
+  "apkSha256": "12d311b203638a113afa5c1c11127141805bae07537fa38ec666121278b854d8",
+  "apkSizeBytes": 57779660,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Work shows early starts and late finishes as active. Shift details separate rostered hours from confirmed time.",
-    "Smart Import recognizes multi-day schedule files without mistaking column headings for employee names.",
-    "Work Directory keeps split-shift times readable with larger text.",
-    "Study opens the right editor from an empty class, assignment or exam list.",
-    "Planner setup groups work and study options. Widget settings distinguish similar placements.",
+    "Work history groups past shifts into compact rows and shows each part of a split shift on its own line.",
+    "Call-outs are easy to spot in Shifts without repeated labels in the Call-outs filter.",
+    "Work Directory gives long coworker history titles room to wrap and avoids repeating shift codes.",
     "If Android returns to your home screen after installation, tap StudyShift to reopen it."
   ]
 }
