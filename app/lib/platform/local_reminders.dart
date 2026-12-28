@@ -462,21 +462,25 @@ class LocalReminderService {
     };
     final expectedPayloads = <String>{};
     final expectedIds = <int, String>{};
+    final exact = planned.isNotEmpty && await _exactAllowed(android);
     for (final reminder in planned.take(ReminderPlanner.maxPending)) {
       final payload = '$_payloadPrefix${Uri.encodeComponent(reminder.key)}';
       expectedPayloads.add(payload);
-      var id = _notificationId(reminder.key);
+      // PendingNotificationRequest omits Android's timing mode. Encode it
+      // in the alarm ID so a settings change survives a process restart.
+      // Keep the tap payload and occurrence identity unchanged.
+      var base = _notificationId('v2:${reminder.key}');
       var salt = 0;
-      while (expectedIds.containsKey(id) && expectedIds[id] != reminder.key) {
-        id = _notificationId('${reminder.key}#${++salt}');
+      while (expectedIds.containsKey(base) && expectedIds[base] != reminder.key) {
+        base = _notificationId('v2:${reminder.key}#${++salt}');
       }
-      expectedIds[id] = reminder.key;
+      expectedIds[base] = reminder.key;
+      final id = exact ? base | _exactBit : base;
       final old = requestsByPayload[payload];
       final title = _title(reminder.item);
       final body = _body(reminder);
-      if (old != null && old.title == title && old.body == body) continue;
+      if (old != null && old.id == id && old.title == title && old.body == body) continue;
       if (old != null) await _plugin.cancel(id: old.id);
-      final exact = await _exactAllowed(android);
       await _schedule(id, reminder, payload, title, body, exact);
     }
     for (final request in ownedPending) {
@@ -627,7 +631,7 @@ class LocalReminderService {
         ),
       );
       await _plugin.zonedSchedule(
-        id: id,
+        id: id & ~_exactBit,
         title: title,
         body: body,
         payload: payload,
@@ -697,11 +701,14 @@ class LocalReminderService {
     return '$date · $startTime';
   }
 
+  static const _exactBit = 1 << 30;
+
   int _notificationId(String value) {
     var hash = 0x811c9dc5;
     for (final unit in utf8.encode(value)) {
       hash = ((hash ^ unit) * 0x01000193) & 0x7fffffff;
     }
-    return hash == 0 ? 1 : hash;
+    final base = hash & (_exactBit - 1);
+    return base == 0 ? 1 : base;
   }
 }

@@ -464,6 +464,7 @@ void main() {
       },
     ];
     var notificationsAllowed = false;
+    var exactAllowed = false;
     final cancelled = <int>[];
     final scheduled = <Map<Object?, Object?>>[];
     AndroidFlutterLocalNotificationsPlugin.registerWith();
@@ -484,7 +485,7 @@ void main() {
               pending.removeWhere((request) => request['id'] == id);
               return true;
             case 'canScheduleExactNotifications':
-              return false;
+              return exactAllowed;
             case 'zonedSchedule':
               final arguments = Map<Object?, Object?>.from(
                 call.arguments as Map,
@@ -548,6 +549,20 @@ void main() {
       pending.map((request) => request['id']),
       unorderedEquals([82, shiftId]),
     );
+    // Android keeps the plugin's pending list across process restarts.
+    exactAllowed = true;
+    final reopened = LocalReminderService();
+    await reopened.reconcile([item], now: now);
+    await reopened.reconcile([item], now: now);
+    expect(scheduled, hasLength(3));
+    expect(scheduled.last['payload'], scheduled.first['payload']);
+    expect(scheduled.last['id'], isNot(shiftId));
+    expect(pending, hasLength(2));
+    exactAllowed = false;
+    await reopened.reconcile([item], now: now);
+    expect(scheduled, hasLength(4));
+    expect(scheduled.last['id'], shiftId);
+    expect(pending.map((entry) => entry['id']), unorderedEquals([82, shiftId]));
   });
 
   test(
