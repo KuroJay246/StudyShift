@@ -22,11 +22,17 @@ class PlannerSetupPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final current =
         ref.watch(appPreferencesProvider).value?.scheduleMode ?? mode;
-    final profileTitle = switch (current) {
-      ScheduleMode.workOnly => 'Work profile',
-      ScheduleMode.schoolOnly => 'Study profile',
-      ScheduleMode.workAndSchool => 'Work & study profile',
-      ScheduleMode.personalPlanner => 'Planner profile',
+    final profile = switch (current) {
+      ScheduleMode.workOnly => (
+        'Work profile',
+        'Workplace, role and schedule style',
+      ),
+      ScheduleMode.schoolOnly => ('Study profile', 'School, program and courses'),
+      ScheduleMode.workAndSchool => (
+        'Work & study profile',
+        'Workplace, school and courses',
+      ),
+      ScheduleMode.personalPlanner => null,
     };
 
     void open(Widget page) =>
@@ -41,12 +47,13 @@ class PlannerSetupPage extends ConsumerWidget {
             dividers: false,
             children: [
               ScheduleFocusRow(mode: current),
-              SettingsNavigationRow(
-                icon: Icons.badge_outlined,
-                title: profileTitle,
-                subtitle: 'Personal details and defaults',
-                onTap: () => open(PlannerPersonalizationPage(mode: current)),
-              ),
+              if (profile case (final title, final subtitle))
+                SettingsNavigationRow(
+                  icon: Icons.badge_outlined,
+                  title: title,
+                  subtitle: subtitle,
+                  onTap: () => open(PlannerPersonalizationPage(mode: current)),
+                ),
             ],
           ),
           if (current == ScheduleMode.workOnly ||

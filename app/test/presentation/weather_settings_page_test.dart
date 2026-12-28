@@ -79,7 +79,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Set the area for today’s forecast'), findsOneWidget);
-    expect(find.text('Current area'), findsOneWidget);
+    expect(find.text('Forecast area'), findsOneWidget);
     expect(find.text('Search for a place'), findsOneWidget);
     expect(find.text('Choose a place'), findsNothing);
     expect(
@@ -110,7 +110,7 @@ void main() {
     expect(saved.weatherEnabled, isTrue);
     expect(saved.weatherLocationJson, contains('13.10732'));
     expect(service.forecasts, 1);
-    expect(find.text('30°C · Partly cloudy'), findsOneWidget);
+    expect(find.textContaining('Updated ·'), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, 2000));
     await tester.pumpAndSettle();
     expect(find.text('Today preview'), findsOneWidget);
@@ -188,7 +188,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Current area'), findsOneWidget);
+    expect(find.text('Forecast area'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('weather-current-area')),
@@ -290,6 +290,9 @@ void main() {
     messenger.setMockMethodCallHandler(locationChannel, (call) async {
       locationRequests++;
       expect(call.method, 'getApproximateLocation');
+      if (locationRequests == 2) {
+        return {'latitude': 13.25, 'longitude': -59.5, 'areaName': 'North'};
+      }
       return {'latitude': 13.1, 'longitude': -59.6};
     });
     addTearDown(
@@ -336,6 +339,21 @@ void main() {
     expect(locationRequests, 1);
     expect(saved.weatherLocationJson, contains('Approximate location'));
     expect(saved.weatherEnabled, isTrue);
+    final refresh = find.byTooltip('Refresh forecast');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(locationRequests, 1);
+    final use = find.text('Use my location');
+    await tester.ensureVisible(use);
+    await tester.tap(use);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use location'));
+    await tester.pumpAndSettle();
+    expect(locationRequests, 2);
+    final moved = await PreferencesRepository(database).load();
+    expect(moved.weatherLocationJson, contains('North'));
+    expect(moved.weatherSnapshotJson, contains('North'));
   });
 
   testWidgets('an unavailable location explains the manual fallback', (

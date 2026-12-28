@@ -97,7 +97,21 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                     ? Icons.location_off_outlined
                     : Icons.location_on_outlined,
               ),
-              title: const Text('Current area'),
+              title: const Text('Forecast area'),
+              trailing: reading == null
+                  ? null
+                  : IconButton(
+                      tooltip: 'Refresh forecast',
+                      onPressed: _saving || reading.isLoading
+                          ? null
+                          : () => ref.invalidate(weatherReadingProvider),
+                      icon: reading.isLoading
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded),
+                    ),
               subtitle: location == null
                   ? const Text('No area selected')
                   : Text(
@@ -109,6 +123,24 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                     ),
             ),
           ),
+          if (location != null && enabled) ...[
+            const SizedBox(height: 12),
+            reading!.when(
+              loading: () => const LinearProgressIndicator(),
+              error: (_, _) => Text(
+                'Weather could not be refreshed. Your saved schedule is unaffected.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              data: (value) => value == null
+                  ? const SizedBox.shrink()
+                  : Text(
+                      '${value.isCached ? 'Saved forecast' : 'Updated'} · '
+                      '${MaterialLocalizations.of(context).formatShortDate(value.fetchedAt.toLocal())} · '
+                      '${TimeOfDay.fromDateTime(value.fetchedAt.toLocal()).format(context)}',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+            ),
+          ],
           const SizedBox(height: 8),
           Card(
             margin: EdgeInsets.zero,
@@ -117,7 +149,9 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                 ListTile(
                   leading: const Icon(Icons.my_location_rounded),
                   title: const Text('Use my location'),
-                  subtitle: const Text('Approximate device location'),
+                  subtitle: const Text(
+                    'Use your approximate location once. The area stays fixed until you change it.',
+                  ),
                   trailing: _saving
                       ? const SizedBox.square(
                           dimension: 20,
@@ -176,7 +210,18 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                       child: RadioListTile<String>(
                         value: _placeKey(savedPlaces[index]),
                         title: Text(savedPlaces[index].name),
-                        subtitle: Text(savedPlaces[index].label),
+                        subtitle:
+                            savedPlaces[index].label == savedPlaces[index].name
+                            ? null
+                            : Text(
+                                savedPlaces[index].label.startsWith(
+                                      '${savedPlaces[index].name}, ',
+                                    )
+                                    ? savedPlaces[index].label.substring(
+                                        savedPlaces[index].name.length + 2,
+                                      )
+                                    : savedPlaces[index].label,
+                              ),
                         secondary: IconButton(
                           tooltip: 'Remove ${savedPlaces[index].name}',
                           onPressed: _saving
@@ -217,34 +262,6 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                 ),
               ),
             ],
-          ],
-          if (location != null && enabled) ...[
-            const SizedBox(height: 12),
-            reading!.when(
-              loading: () => const LinearProgressIndicator(),
-              error: (_, _) => Text(
-                'Weather could not be refreshed. Your saved schedule is unaffected.',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-              data: (value) => value == null
-                  ? const SizedBox.shrink()
-                  : Text(
-                      '${value.snapshot.temperatureC.round()}°C · '
-                      '${weatherDescription(value.snapshot.weatherCode)}'
-                      '${value.isCached ? ' · saved conditions' : ''}',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-            ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: _saving
-                    ? null
-                    : () => ref.invalidate(weatherReadingProvider),
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Refresh weather'),
-              ),
-            ),
           ],
           const SizedBox(height: 20),
           _sectionHeading(context, 'Display options'),

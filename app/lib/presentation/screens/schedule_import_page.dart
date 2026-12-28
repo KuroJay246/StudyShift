@@ -4812,11 +4812,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     actions: [
       IconButton(
         tooltip: 'Import history',
-        onPressed: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => const ScheduleImportHistoryPage(),
-          ),
-        ),
+        onPressed: _loading || _saving
+            ? null
+            : () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const ScheduleImportHistoryPage(),
+                ),
+              ),
         icon: const Icon(Icons.history_rounded),
       ),
     ],

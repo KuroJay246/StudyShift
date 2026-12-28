@@ -30,12 +30,14 @@ class _ImportReminderService extends LocalReminderService {
   _ImportReminderService({required this.permissionGranted}) : super();
 
   bool permissionGranted;
+  Completer<void>? permissionGate;
   int permissionRequests = 0;
   final reconciledItems = <List<ScheduleItem>>[];
 
   @override
   Future<bool> requestNotificationPermission() async {
     permissionRequests++;
+    await permissionGate?.future;
     return permissionGranted;
   }
 
@@ -5606,10 +5608,18 @@ END:VCALENDAR''';
         await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
         await tester.tap(find.text('Choose a file'));
         await tester.pumpAndSettle();
+        final history = find.widgetWithIcon(IconButton, Icons.history_rounded);
+        expect(tester.widget<IconButton>(history).onPressed, isNotNull);
         final save = find.byKey(const ValueKey('smart-import-save-changes'));
         await tester.ensureVisible(save);
+        final gate = reminders.permissionGate = Completer<void>();
         await tester.tap(save);
+        await tester.pump();
+        expect(find.text('Saving changes…'), findsOneWidget);
+        expect(tester.widget<IconButton>(history).onPressed, isNull);
+        gate.complete();
         await tester.pumpAndSettle();
+        expect(save, findsNothing);
       }
 
       await importAndSave();

@@ -58,6 +58,39 @@ void main() {
     expect(find.text('Study profile'), findsOneWidget);
   });
 
+  testWidgets('Personal planner hides the empty profile until focus changes', (
+    tester,
+  ) async {
+    final state = await setup();
+    addTearDown(state.container.dispose);
+    final preferences = state.container.read(preferencesRepositoryProvider);
+    await preferences.setScheduleMode(ScheduleMode.personalPlanner);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: state.container,
+        child: const MaterialApp(
+          home: PlannerSetupPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Personal planner'), findsOneWidget);
+    expect(find.byIcon(Icons.badge_outlined), findsNothing);
+    expect(find.text('Work directory'), findsNothing);
+    expect(find.text('Academic terms'), findsNothing);
+
+    await tester.tap(find.text('Schedule focus'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Work'));
+    await tester.pumpAndSettle();
+    expect((await preferences.load()).scheduleMode, ScheduleMode.workOnly);
+    expect(find.text('Workplace, role and schedule style'), findsOneWidget);
+    await tester.tap(find.text('Work profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('Workplace or employer'), findsOneWidget);
+    expect(find.text('School or institution'), findsNothing);
+  });
+
   testWidgets('More uses a modest brand header and flat navigation rows', (
     tester,
   ) async {

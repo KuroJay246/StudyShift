@@ -81,12 +81,29 @@ void main() {
     expect(saved.weatherSnapshotJson, contains('29.0'));
   });
 
+  test('a stale request cannot replace the new area cache', () async {
+    await configure(enabled: true);
+    final old = await preferences.load();
+    await preferences.setWeatherLocation(
+      jsonEncode({
+        'name': 'North',
+        'label': 'North',
+        'latitude': 13.25,
+        'longitude': -59.5,
+      }),
+    );
+    await repository.load(await preferences.load());
+    expect(await repository.load(old), isNull);
+    expect((await preferences.load()).weatherSnapshotJson, contains('North'));
+  });
+
   test('provider failure returns the last locally cached conditions', () async {
     await configure(enabled: true);
-    await repository.load(await preferences.load());
+    final settings = await preferences.load();
+    await repository.load(settings);
     service.shouldFail = true;
 
-    final reading = await repository.load(await preferences.load());
+    final reading = await repository.load(settings);
 
     expect(reading?.snapshot.temperatureC, 29);
     expect(reading?.isCached, isTrue);

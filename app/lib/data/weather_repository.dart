@@ -118,6 +118,11 @@ class WeatherRepository {
     try {
       final snapshot = await service.currentWeather(place);
       final fetchedAt = DateTime.now();
+      final current = await preferences.load();
+      if (current.weatherEnabled != true ||
+          current.weatherLocationJson != appPreferences.weatherLocationJson) {
+        return null;
+      }
       await preferences.setWeatherSnapshot(
         jsonEncode({
           'place': {
@@ -137,7 +142,14 @@ class WeatherRepository {
         isCached: false,
       );
     } on Object {
-      final cached = _decodeSnapshot(appPreferences.weatherSnapshotJson);
+      // Saving a forecast does not invalidate the settings provider. Read
+      // the latest successful snapshot even when settings haven't changed.
+      final current = await preferences.load();
+      if (current.weatherEnabled != true ||
+          current.weatherLocationJson != appPreferences.weatherLocationJson) {
+        return null;
+      }
+      final cached = _decodeSnapshot(current.weatherSnapshotJson);
       if (cached != null && _samePlace(cached.place, place)) return cached;
       throw const WeatherUnavailableException();
     }

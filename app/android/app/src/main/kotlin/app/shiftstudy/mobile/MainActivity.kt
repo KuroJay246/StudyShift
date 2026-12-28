@@ -1031,7 +1031,10 @@ class MainActivity : FlutterActivity() {
         }
 
         fun respond(location: Location?) {
-            if (location == null) {
+            if (location == null || !isFreshWeatherFix(
+                    location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
+                )
+            ) {
                 result.error("location_unavailable", "A location fix is unavailable. Choose a place manually.", null)
             } else {
                 resolveApproximateAreaName(location) { areaName ->
@@ -1047,17 +1050,6 @@ class MainActivity : FlutterActivity() {
                     result.success(response)
                 }
             }
-        }
-
-        val recentLocation = runCatching { manager.getLastKnownLocation(provider) }
-            .getOrNull()
-            ?.takeIf {
-                val age = System.currentTimeMillis() - it.time
-                age in 0..(15 * 60 * 1000)
-            }
-        if (recentLocation != null) {
-            respond(recentLocation)
-            return
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1093,9 +1085,7 @@ class MainActivity : FlutterActivity() {
         locationHandler.postAtTime(
             {
                 manager.removeUpdates(listener)
-                val last = manager.getLastKnownLocation(provider)
-                    ?.takeIf { System.currentTimeMillis() - it.time <= 15 * 60 * 1000 }
-                respond(last)
+                respond(null)
             },
             listener,
             android.os.SystemClock.uptimeMillis() + 10_000,
