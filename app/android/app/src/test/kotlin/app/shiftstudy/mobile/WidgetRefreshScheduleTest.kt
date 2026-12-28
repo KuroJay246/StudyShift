@@ -63,6 +63,31 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun standaloneClassAndDeadlineWidgetsRefreshBeforeTheirStart() {
+        for (provider in listOf(NextClassWidgetProvider::class.java, DeadlineWidgetProvider::class.java)) {
+            val types = installedWidgetTypes(
+                idsForProvider = { if (it == provider) intArrayOf(17) else intArrayOf() },
+                savedType = { _, defaultType -> defaultType },
+            )
+            val now = epoch("2026-12-27T13:07:45Z")
+            assertEquals(
+                now + 15_000L,
+                nextWidgetRefreshAt(listOf((now + 600_000L) to (now + 900_000L)), now, hasCountdownWidget(types)),
+            )
+        }
+    }
+
+    @Test
+    fun savedLayoutOverridesGenericProviderDefault() {
+        val types = installedWidgetTypes(
+            idsForProvider = { if (it == ScheduleWidgetProvider::class.java) intArrayOf(9) else intArrayOf() },
+            savedType = { _, _ -> ScheduleWidgetConfigureActivity.TYPE_TODAY },
+        )
+        assertEquals(listOf(ScheduleWidgetConfigureActivity.TYPE_TODAY), types)
+        assertEquals(false, hasCountdownWidget(types))
+    }
+
+    @Test
     fun countdownRefreshRequirementTracksWidgetLayoutChanges() {
         assertEquals(false, hasCountdownWidget(emptyList()))
         assertEquals(false, hasCountdownWidget(listOf(

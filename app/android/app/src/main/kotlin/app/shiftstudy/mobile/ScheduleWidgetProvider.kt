@@ -475,7 +475,7 @@ internal object ScheduleWidgetViews {
         val dayEnd = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val upcoming = content?.optJSONArray("upcoming")
         val projectedEvents = buildList {
-            listOf("today", "upcoming").forEach { key ->
+            projectedWidgetEventLists.forEach { key ->
                 val events = content?.optJSONArray(key) ?: return@forEach
                 for (index in 0 until events.length()) {
                     events.optJSONObject(index)?.let { add(it) }
@@ -499,8 +499,12 @@ internal object ScheduleWidgetViews {
                     )
                 }
             }.orEmpty()
+        val projectedSchedule = projectedEvents.mapNotNull(::parseWidgetEvent)
+        val completedToday = if (isTodayScheduleWidgetType(widgetType)) {
+            completedTodayCount(projectedSchedule, today, contentFilter)
+        } else 0
         val todayEvents = todayWidgetEvents(
-            events = projectedEvents.mapNotNull(::parseWidgetEvent) + unscheduledActualEvents,
+            events = projectedSchedule + unscheduledActualEvents,
             today = today,
             nowMillis = nowMillis,
             dayStartMillis = dayStart,
@@ -648,7 +652,9 @@ internal object ScheduleWidgetViews {
                 views.setTextViewText(R.id.widget_heading, context.getString(R.string.schedule_widget_stale))
                 views.setTextViewText(R.id.widget_detail, context.getString(R.string.schedule_widget_open_app))
             }
-            widgetType == ScheduleWidgetConfigureActivity.TYPE_WEEK && weekProjection == null -> {
+            widgetType == ScheduleWidgetConfigureActivity.TYPE_WEEK &&
+                (weekProjection == null ||
+                    coverageEnd.isBefore(today.plusDays(7L - today.dayOfWeek.value))) -> {
                 views.setTextViewText(R.id.widget_heading, "Weekly view unavailable")
                 views.setTextViewText(R.id.widget_detail, "Refresh StudyShift to load this week's plan")
             }
@@ -672,6 +678,7 @@ internal object ScheduleWidgetViews {
                     events = (0 until weekProjection!!.length()).mapNotNull { index ->
                         weekProjection.optJSONObject(index)?.let(::parseWidgetEvent)
                     },
+                    projectedEvents = projectedSchedule,
                     today = today,
                     nowMillis = nowMillis,
                     contentFilter = contentFilter,
@@ -694,6 +701,10 @@ internal object ScheduleWidgetViews {
                     )
                     views.setViewVisibility(R.id.widget_today_more, View.VISIBLE)
                 }
+            }
+            completedToday > 0 && todayCount == 0 -> {
+                views.setTextViewText(R.id.widget_heading, "$completedToday completed")
+                views.setTextViewText(R.id.widget_detail, "Nothing else today")
             }
             isTodayScheduleWidgetType(widgetType) &&
                 next != null && next.optString("localDate") != today.toString() &&
@@ -975,6 +986,7 @@ internal object ScheduleWidgetViews {
         context: Context,
         views: RemoteViews,
         events: List<ScheduleWidgetEvent>,
+        projectedEvents: List<ScheduleWidgetEvent>,
         today: LocalDate,
         nowMillis: Long,
         contentFilter: Int,
@@ -982,7 +994,7 @@ internal object ScheduleWidgetViews {
         primaryColor: Int?,
         secondaryColor: Int?,
     ) {
-        val days = weekWidgetDays(events, today, nowMillis, contentFilter)
+        val days = weekWidgetDays(events, today, nowMillis, contentFilter, projectedEvents)
         val monday = days.first().date
         val sunday = days.last().date
         val locale = context.resources.configuration.locales[0]
@@ -1024,10 +1036,13 @@ internal object ScheduleWidgetViews {
             views.removeAllViews(R.id.widget_week_agenda)
             days.forEach { day ->
                 val row = RemoteViews(context.packageName, R.layout.schedule_widget_week_agenda_row)
-                val label = "${day.date.format(dayFormatter)} ${day.date.dayOfMonth}"
+                val label = if (day.date == today) "Today"
+                    else "${day.date.format(dayFormatter)} ${day.date.dayOfMonth}"
                 row.setTextViewText(R.id.week_agenda_day, label)
                 row.setTextViewText(R.id.week_agenda_summary, weekWidgetDaySummary(day))
-                secondaryColor?.let { row.setTextColor(R.id.week_agenda_day, it) }
+                (if (day.date == today) primaryColor else secondaryColor)?.let {
+                    row.setTextColor(R.id.week_agenda_day, it)
+                }
                 primaryColor?.let { row.setTextColor(R.id.week_agenda_summary, it) }
                 views.addView(R.id.widget_week_agenda, row)
             }
@@ -1044,10 +1059,7 @@ internal object ScheduleWidgetViews {
                 val description = buildString {
                     append(day.date.format(DateTimeFormatter.ofPattern("EEEE, MMMM d", locale)))
                     append(": ")
-                    append(
-                        if (eventCount == 0) "Nothing planned"
-                        else "$eventCount ${if (eventCount == 1) "event" else "events"}",
-                    )
+                    append(weekWidgetDaySummary(day))
                 }
                 cell.setContentDescription(R.id.week_day_cell_root, description)
                 if (day.date == today) {

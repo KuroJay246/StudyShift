@@ -22,6 +22,16 @@ internal fun shouldRefreshAllWidgets(action: String?): Boolean = action in setOf
 internal fun hasCountdownWidget(widgetTypes: Collection<Int>): Boolean =
     widgetTypes.any { it == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT }
 
+internal fun installedWidgetTypes(
+    idsForProvider: (Class<out ScheduleWidgetProvider>) -> IntArray,
+    savedType: (id: Int, defaultType: Int) -> Int,
+): List<Int> = ScheduleWidgetProvider.widgetProviders.flatMap { provider ->
+    val defaultType = ScheduleWidgetProvider.defaultType(provider.name)
+    idsForProvider(provider).map { id -> savedType(id, defaultType) }
+}
+
+internal val projectedWidgetEventLists = listOf("today", "upcoming")
+
 private object WidgetRefreshExecutor {
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "studyshift-widget-refresh").apply { isDaemon = true }
@@ -38,35 +48,29 @@ internal object ScheduleWidgetRefreshScheduler {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val operation = pendingIntent(context)
         val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
-        val hasWidgets = ScheduleWidgetProvider.widgetProviders.any { provider ->
-            widgetManager.getAppWidgetIds(android.content.ComponentName(context, provider)).isNotEmpty()
-        }
-        if (!hasWidgets) {
+        val widgetPreferences = context.getSharedPreferences(
+            ScheduleWidgetConfigureActivity.PREFERENCES,
+            Context.MODE_PRIVATE,
+        )
+        val widgetTypes = installedWidgetTypes(
+            idsForProvider = { widgetManager.getAppWidgetIds(android.content.ComponentName(context, it)) },
+            savedType = { id, defaultType ->
+                widgetPreferences.getInt(ScheduleWidgetConfigureActivity.typeKey(id), defaultType)
+            },
+        )
+        if (widgetTypes.isEmpty()) {
             manager.cancel(operation)
             return
         }
         val snapshot = context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
             .getString("schedule_snapshot_v1", null)
-        val widgetPreferences = context.getSharedPreferences(
-            ScheduleWidgetConfigureActivity.PREFERENCES,
-            Context.MODE_PRIVATE,
-        )
-        val nextEventProvider = android.content.ComponentName(context, ScheduleWidgetProvider::class.java)
-        val countdownWidgetTypes = widgetManager.getAppWidgetIds(nextEventProvider).map { widgetId ->
-            val type = widgetPreferences.getInt(
-                ScheduleWidgetConfigureActivity.typeKey(widgetId),
-                ScheduleWidgetProvider.defaultType(nextEventProvider.className),
-            )
-            type
-        }
-        val hasCountdownWidget = hasCountdownWidget(countdownWidgetTypes)
         val boundary = snapshot
             ?.let(::projectedWidgetIntervals)
             ?.let {
                 nextWidgetProjectionRefreshAt(
                     intervals = it,
                     nowMillis = System.currentTimeMillis(),
-                    refreshCountdown = hasCountdownWidget,
+                    refreshCountdown = hasCountdownWidget(widgetTypes),
                 )
             }
 
@@ -104,10 +108,10 @@ internal object ScheduleWidgetRefreshScheduler {
                     }
                 }
             }
-            val upcoming = root.optJSONArray("upcoming")
-            if (upcoming != null) {
-                for (index in 0 until upcoming.length()) {
-                    upcoming.optJSONObject(index)?.let(::collect)
+            for (key in projectedWidgetEventLists) {
+                val events = root.optJSONArray(key) ?: continue
+                for (index in 0 until events.length()) {
+                    events.optJSONObject(index)?.let(::collect)
                 }
             }
             val nextByFilter = root.optJSONObject("nextByFilter")

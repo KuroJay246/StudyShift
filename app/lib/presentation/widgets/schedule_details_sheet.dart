@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -119,6 +121,21 @@ Future<void> showScheduleDetails(
     ),
   ),
 );
+
+// A shift can cross a boundary while details stay open, with no database write.
+final _detailClock = Provider.autoDispose<DateTime>((ref) {
+  final now = DateTime.now();
+  final timer = Timer(
+    Duration(milliseconds: 60000 - now.second * 1000 - now.millisecond),
+    ref.invalidateSelf,
+  );
+  final listener = AppLifecycleListener(onResume: ref.invalidateSelf);
+  ref.onCancel(timer.cancel);
+  ref.onResume(ref.invalidateSelf);
+  ref.onDispose(timer.cancel);
+  ref.onDispose(listener.dispose);
+  return now;
+});
 
 class _ScheduleDetailsPage extends ConsumerWidget {
   const _ScheduleDetailsPage({
@@ -998,7 +1015,10 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final timeIssues = timeResolution.issues
         .where((issue) => issue.kind != ScheduleTimeIssueKind.missingTimeZone)
         .toList(growable: false);
-    final now = clock?.call() ?? DateTime.now();
+    final refreshWork =
+        detailItem.kind == ScheduleKind.work && !occurrenceCompleted;
+    final tick = refreshWork ? ref.watch(_detailClock) : DateTime.now();
+    final now = clock?.call() ?? tick;
     final canFinishShift =
         occurrenceCompleted ||
         workSession?.isActive == true ||
@@ -1013,7 +1033,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final activeInterval =
         !occurrenceCompleted &&
             detailItem.kind == ScheduleKind.work &&
-            detailItem.workCategory == WorkCategory.shift
+            (detailItem.workCategory == null ||
+                detailItem.workCategory == WorkCategory.shift ||
+                detailItem.workCategory == WorkCategory.callOut)
         ? timeResolution.intervals
               .where(
                 (interval) =>
@@ -1111,25 +1133,21 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         : workSession?.isPaused == true
         ? 'Paused'
         : isTrackedWork
-        ? occurrenceDay.isAfter(today)
-              ? 'Upcoming'
-              : occurrenceDay.isBefore(today)
-              ? 'Past'
-              : activeInterval != null
+        ? activeInterval != null
               ? 'Current'
-              : timeResolution.intervals.isNotEmpty &&
-                    now.isBefore(timeResolution.intervals.first.start)
+              : shiftEnded
+              ? 'Past'
+              : timeResolution.intervals.isEmpty
+              ? (occurrenceDay.isAfter(today) ? 'Upcoming' : 'Today')
+              : now.isBefore(timeResolution.intervals.first.start)
               ? 'Upcoming'
-              : timeResolution.intervals.isNotEmpty &&
-                    now.isBefore(timeResolution.intervals.last.end)
-              ? 'In progress'
-              : 'Past'
+              : 'Between blocks'
         : 'Not completed';
     final detailStatusIcon = switch (detailStatusLabel) {
       'Completed' => Icons.check_circle_outline_rounded,
       'Current' || 'Working' => Icons.play_circle_outline_rounded,
       'Upcoming' => Icons.schedule_rounded,
-      'In progress' || 'Paused' => Icons.pause_circle_outline_rounded,
+      'Between blocks' || 'Paused' => Icons.pause_circle_outline_rounded,
       _ => Icons.radio_button_unchecked_rounded,
     };
     final finishActionLabel =
@@ -1481,6 +1499,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                 ),
                 child: _ShiftContextualActionBar(
                   item: detailItem,
+                  scheduledNow: activeInterval != null,
                   workSession: workSession,
                   anotherShiftIsActive: anotherShiftIsActive,
                   sessionStateKnown:
@@ -2894,6 +2913,7 @@ class _DetailActionButton extends StatelessWidget {
 class _ShiftContextualActionBar extends StatelessWidget {
   const _ShiftContextualActionBar({
     required this.item,
+    required this.scheduledNow,
     required this.workSession,
     required this.anotherShiftIsActive,
     required this.sessionStateKnown,
@@ -2912,6 +2932,7 @@ class _ShiftContextualActionBar extends StatelessWidget {
   });
 
   final ScheduleItem item;
+  final bool scheduledNow;
   final WorkSession? workSession;
   final bool anotherShiftIsActive;
   final bool sessionStateKnown;
@@ -3013,7 +3034,7 @@ class _ShiftContextualActionBar extends StatelessWidget {
         key: const ValueKey('work-session-start'),
         onPressed: onStart,
         icon: const Icon(Icons.play_circle_outline_rounded),
-        label: const Text('Start shift'),
+        label: Text(scheduledNow ? 'Record start' : 'Start shift'),
       );
       secondary = OutlinedButton.icon(
         key: const ValueKey('schedule-details-edit'),

@@ -95,13 +95,15 @@ void main() {
 
     expect(weekEvents.map((event) => event['localDate']), [
       '2026-12-07',
+      '2026-12-08',
       '2026-12-13',
     ]);
     expect(weekEvents.map((event) => event['id']), [
       mondayShift.id,
+      completedTuesday.id,
       sundayClass.id,
     ]);
-    expect(weekEvents.every((event) => event['isCompleted'] == false), isTrue);
+    expect(weekEvents.map((event) => event['isCompleted']), [false, true, false]);
     expect((json['upcoming'] as List).map((event) => event['id']), [
       sundayClass.id,
     ]);
@@ -487,6 +489,11 @@ void main() {
       ) as Map<String, dynamic>;
 
       expect((json['next'] as Map)['id'], laterWork.id);
+      final completed = (json['week'] as List).singleWhere(
+        (event) => event['id'] == completedSplitShift.id,
+      );
+      expect(completed['isCompleted'], isTrue);
+      expect(completed['intervals'], hasLength(2));
       final nextByFilter = json['nextByFilter'] as Map<String, dynamic>;
       expect((nextByFilter['all'] as Map)['id'], laterWork.id);
       expect((nextByFilter['work'] as Map)['id'], laterWork.id);

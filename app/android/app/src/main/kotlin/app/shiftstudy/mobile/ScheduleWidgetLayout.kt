@@ -201,12 +201,14 @@ internal fun weekWidgetDays(
     today: LocalDate,
     nowMillis: Long,
     contentFilter: Int,
+    projectedEvents: List<ScheduleWidgetEvent> = emptyList(),
 ): List<WeekWidgetDay> {
     val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
     val sunday = monday.plusDays(6)
-    val grouped = events.asSequence()
+    // The saved week contains history. The forward projection covers Monday
+    // rollover while the app is closed. Prefer the history on overlap.
+    val grouped = (events.asSequence() + projectedEvents.asSequence())
         .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
-        .filterNot { it.isCompleted || it.actualWork?.state == "completed" }
         .filter { !it.localDate.isBefore(monday) && !it.localDate.isAfter(sunday) }
         .distinctBy { it.id to it.localDate }
         .groupBy { it.localDate }
@@ -221,7 +223,7 @@ internal fun weekWidgetDays(
                 event = event,
                 startMillis = interval?.startMillis,
                 endMillis = interval?.endMillis,
-                ongoing = interval != null && interval.startMillis <= nowMillis &&
+                ongoing = !event.weekCompleted && interval != null && interval.startMillis <= nowMillis &&
                     interval.endMillis > nowMillis,
             )
         }.sortedWith(
@@ -233,16 +235,40 @@ internal fun weekWidgetDays(
     }
 }
 
-internal fun weekWidgetDaySummary(day: WeekWidgetDay): String = when (day.events.size) {
-    0 -> "Nothing planned"
-    1 -> day.events.first().event.title
-    else -> "${day.events.first().event.title} +${day.events.size - 1}"
+private val ScheduleWidgetEvent.weekCompleted: Boolean
+    get() = isCompleted || actualWork?.state == "completed"
+
+internal fun weekWidgetDaySummary(day: WeekWidgetDay): String {
+    if (day.events.isEmpty()) return "Nothing planned"
+    val title = day.events.first().event.title
+    val count = day.events.size
+    val done = day.events.count { it.event.weekCompleted }
+    if (count == 1 && !day.events.first().event.weekCompleted) {
+        val event = day.events.first().event
+        if (event.actualWork?.state in setOf("active", "paused")) {
+            return "$title · ${widgetOngoingLabel(event.kind, event.actualWork)}"
+        }
+    }
+    val summary = if (count == 1) title else "$title +${count - 1}"
+    return when (done) {
+        0 -> summary
+        count -> "$summary · Completed"
+        else -> "$summary · $done completed"
+    }
 }
 
 internal fun weekWidgetTodayCount(days: List<WeekWidgetDay>, today: LocalDate): String {
     val count = days.firstOrNull { it.date == today }?.events?.size ?: 0
     return "$count ${if (count == 1) "event" else "events"}"
 }
+
+internal fun completedTodayCount(
+    events: List<ScheduleWidgetEvent>, today: LocalDate, contentFilter: Int,
+): Int = events.asSequence()
+    .filter { it.localDate == today && it.weekCompleted }
+    .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
+    .distinctBy { it.id }
+    .count()
 
 /** Counts only today's entries that are still pending or in progress. */
 internal fun todayWidgetEventCount(
@@ -257,8 +283,10 @@ internal fun todayWidgetEventCount(
     .count()
 
 internal fun weekWidgetTotalCount(days: List<WeekWidgetDay>): String {
-    val count = days.sumOf { it.events.size }
-    return "$count this week"
+    val entries = days.flatMap { it.events }.filterNot { it.event.isDayOff }
+    val completed = entries.count { it.event.weekCompleted }
+    if (completed > 0) return "$completed of ${entries.size} completed"
+    return "${days.sumOf { it.events.size }} this week"
 }
 
 internal fun weekWidgetShowsExpandedAgenda(layout: ScheduleWidgetLayout): Boolean =

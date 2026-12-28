@@ -435,6 +435,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         ? DateTime(endDate.year, endDate.month, endDate.day)
         : DateTime(term.endDate.year, term.endDate.month, term.endDate.day);
     final initial = DateTime(_date.year, _date.month, _date.day);
+    FocusManager.instance.primaryFocus?.unfocus();
     final picked = await showDatePicker(
       context: context,
       initialDate: initial.isBefore(first)
@@ -475,6 +476,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     final last = termEnd != null && termEnd.compareTo(_date) >= 0
         ? DateTime(termEnd.year, termEnd.month, termEnd.day)
         : DateTime(2100, 12, 31);
+    FocusManager.instance.primaryFocus?.unfocus();
     final picked = await showDatePicker(
       context: context,
       initialDate: DateTime(endDate.year, endDate.month, endDate.day),
@@ -502,6 +504,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         ? selectedEnd
         : _date;
     if (term != null && _date.compareTo(term.endDate) > 0) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final picked = await showDatePicker(
       context: context,
       initialDate: term != null && initial.compareTo(term.endDate) > 0
@@ -523,6 +526,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   }
 
   Future<void> _pickTime(int index, bool start) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final selected = await showTimePicker(
       context: context,
       initialTime: start ? _starts[index] : _ends[index],

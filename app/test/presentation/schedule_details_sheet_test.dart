@@ -171,7 +171,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Undo start'));
     await tester.pumpAndSettle();
     expect(await repository.getById(session.id), isNull);
-    expect(find.text('Start shift'), findsOneWidget);
+    expect(find.byKey(const ValueKey('work-session-start')), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(
@@ -265,9 +265,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Start shift'), findsNothing);
     expect(find.text('Pause shift'), findsOneWidget);
+    expect(find.byKey(const ValueKey('work-session-start')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('work-session-pause')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('work-session-resume')), findsOneWidget);
+    expect(find.byKey(const ValueKey('work-session-start')), findsNothing);
     expect(find.text('Finish shift'), findsOneWidget);
     expect(
       tester.widget(
@@ -1193,9 +1195,9 @@ void main() {
 
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final repository = ScheduleRepository(database);
-    final now = DateTime(2026, 12, 16, 12);
+    var now = DateTime.utc(2026, 12, 16, 15, 39); // 11:39 in Halifax.
     final date = CivilDate.fromDateTime(now);
-    final minute = now.hour * 60 + now.minute;
+    const minute = 12 * 60;
     final shift = ScheduleItem(
       id: 'synthetic-detail-spacing',
       kind: ScheduleKind.work,
@@ -1242,6 +1244,10 @@ void main() {
     );
     await tester.tap(find.text('Open spacing shift'));
     await tester.pumpAndSettle();
+    expect(find.text('Start shift'), findsOneWidget);
+    now = now.add(const Duration(minutes: 1));
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
     final initialHours = tester.getRect(
       find.byKey(const ValueKey('schedule-details-hours')),
     );
@@ -1261,7 +1267,10 @@ void main() {
       findsOneWidget,
       reason: 'Secondary actions should scroll with the event details.',
     );
+    expect(find.text('Start shift'), findsNothing);
+    expect(find.text('Record start'), findsOneWidget);
     expect(find.byKey(const ValueKey('work-session-start')), findsOneWidget);
+    expect(await WorkSessionRepository(database).getAll(), isEmpty);
     expect(
       find.byKey(const ValueKey('schedule-details-fixed-finish')),
       findsNothing,
@@ -2303,8 +2312,8 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-      final now = DateTime.now();
-      final currentMinute = now.hour * 60 + now.minute;
+      final now = DateTime.utc(2026, 12, 16, 16);
+      const currentMinute = 12 * 60;
       final rawEndMinute = currentMinute + 90;
       final shift = ScheduleItem(
         id: 'synthetic-narrow-actions',
@@ -2341,7 +2350,8 @@ void main() {
             home: Consumer(
               builder: (context, ref, _) => Scaffold(
                 body: TextButton(
-                  onPressed: () => showScheduleDetails(context, ref, shift),
+                  onPressed: () =>
+                      showScheduleDetails(context, ref, shift, clock: () => now),
                   child: const Text('Open narrow actions'),
                 ),
               ),
@@ -2368,7 +2378,7 @@ void main() {
       );
       expect(editButton.height, greaterThanOrEqualTo(48));
       expect(moreButton.width, greaterThan(actionCard.width * .8));
-      for (final action in ['Start shift', 'Edit', 'More actions']) {
+      for (final action in ['Record start', 'Edit', 'More actions']) {
         await tester.ensureVisible(find.text(action));
         await tester.pumpAndSettle();
         final rect = tester.getRect(find.text(action));

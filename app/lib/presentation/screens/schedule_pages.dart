@@ -253,6 +253,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
             ref.watch(workOvertimeAdjustmentsProvider).asData?.value ??
             const <WorkOvertimeAdjustment>[];
         final completedOccurrenceKeys = {
+          for (final session in workSessions)
+            if (session.isCompleted && session.scheduleItemId != null)
+              '${session.scheduleItemId}|${session.occurrenceDate}',
           for (final item in allItems)
             if (item.isCompleted) '${item.id}|${item.startDate}',
           for (final adjustment in overtimeAdjustments)
@@ -298,6 +301,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                   !isCompletedOccurrence(occurrence),
             );
         final deviceZone = ref.watch(deviceTimeZoneIdProvider).value;
+        final today = CivilDate.fromDateTime(now);
+        final isToday = selectedDay == today;
         final availabilityOccurrences = queries.forRange(
           allItems,
           selectedDay.addDays(-1),
@@ -308,7 +313,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
             : ref
                   .read(dayAvailabilityProvider)
                   .calculate(
-                    occurrences: availabilityOccurrences,
+                    occurrences: availabilityOccurrences.where(
+                      (entry) => !isToday || !isCompletedOccurrence(entry),
+                    ),
                     date: selectedDay,
                     deviceTimeZoneId: deviceZone,
                     now: now,
@@ -319,8 +326,6 @@ class _TodayPageState extends ConsumerState<TodayPage>
           selectedDay.month,
           selectedDay.day,
         );
-        final today = CivilDate.fromDateTime(now);
-        final isToday = selectedDay == today;
         bool endedOvernightShift(EventOccurrence entry) {
           if (!isToday ||
               entry.item.workCategory != WorkCategory.shift ||
@@ -349,7 +354,10 @@ class _TodayPageState extends ConsumerState<TodayPage>
               isCompletedOccurrence(entry)) {
             continue;
           }
-          if (endedOvernightShift(entry)) {
+          if (endedOvernightShift(entry) ||
+              (isToday &&
+                  entry.item.kind == ScheduleKind.work &&
+                  isCompletedOccurrence(entry))) {
             earlier.add(entry);
           } else {
             agendaOccurrences.add(entry);
@@ -382,6 +390,17 @@ class _TodayPageState extends ConsumerState<TodayPage>
                   )
             ? occurrenceKey(featuredNext.occurrence)
             : null;
+
+        String? agendaStatus(EventOccurrence entry) {
+          final work = entry.item.kind == ScheduleKind.work;
+          if (work && isCompletedOccurrence(entry)) return 'Completed';
+          final session = sessionFor(entry);
+          if (session?.isActive == true) return 'Working';
+          if (session?.isPaused == true) return 'Paused';
+          if (occurrenceKey(entry) != nextOccurrenceKey) return null;
+          if (active == null) return 'Next up';
+          return work ? 'Scheduled now' : 'Happening now';
+        }
 
         final weatherReadingValue = weatherReading.asData?.value;
         ref.listen<AsyncValue<WeatherReading?>>(weatherReadingProvider, (
@@ -708,21 +727,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                           isNext:
                               occurrenceKey(agendaOccurrences[index]) ==
                               nextOccurrenceKey,
-                          statusLabel:
-                              occurrenceKey(agendaOccurrences[index]) ==
-                                  nextOccurrenceKey
-                              ? sessionFor(agendaOccurrences[index])
-                                            ?.isActive ==
-                                        true
-                                    ? 'Working'
-                                    : sessionFor(agendaOccurrences[index])
-                                              ?.isPaused ==
-                                          true
-                                    ? 'Paused'
-                                    : active != null
-                                    ? 'Happening now'
-                                    : 'Next up'
-                              : null,
+                          statusLabel: agendaStatus(agendaOccurrences[index]),
                           countdownLabel:
                               occurrenceKey(agendaOccurrences[index]) ==
                                       nextOccurrenceKey &&

@@ -191,7 +191,6 @@ class WidgetSnapshot {
     final weekEnd = weekStart.addDays(6);
     final week = queries
         .forRange(stableItems, weekStart, weekEnd)
-        .where((occurrence) => !isCompletedOccurrence(occurrence))
         .map(
           (occurrence) => (
             occurrence: occurrence,

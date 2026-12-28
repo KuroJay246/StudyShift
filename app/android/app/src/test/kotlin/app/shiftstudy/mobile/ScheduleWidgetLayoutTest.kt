@@ -448,6 +448,10 @@ class ScheduleWidgetLayoutTest {
             ),
         )
 
+        val all = ScheduleWidgetConfigureActivity.CONTENT_ALL
+        assertEquals(1, completedTodayCount(events + events, today, all))
+        assertEquals(0, completedTodayCount(events, today.plusDays(1), all))
+        assertEquals(0, completedTodayCount(events, today, ScheduleWidgetConfigureActivity.CONTENT_CLASSES))
         assertEquals(
             1,
             todayWidgetEventCount(
@@ -628,7 +632,7 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
-    fun weekPlannerReturnsAllSevenLocalDatesWithFilteredAndUncompletedEvents() {
+    fun weekPlannerRetainsCompletedEventsAndRollsIntoProjectedWeek() {
         val monday = LocalDate.parse("2026-12-07")
         val events = listOf(
             ScheduleWidgetEvent(
@@ -669,7 +673,19 @@ class ScheduleWidgetLayoutTest {
         assertEquals((0L..6L).map(monday::plusDays), days.map { it.date })
         assertEquals(listOf("Morning shift"), days[0].events.map { it.event.title })
         assertEquals(listOf("Class"), days[1].events.map { it.event.title })
-        assertTrue(days[2].events.isEmpty())
+        assertEquals("Finished · Completed", weekWidgetDaySummary(days[2]))
+        assertEquals("1 of 4 completed", weekWidgetTotalCount(days))
+        val withDayOff = weekWidgetDays(
+            events + events.first().copy(id = "off", isDayOff = true, localDate = monday.plusDays(4)),
+            monday, 1_500L, ScheduleWidgetConfigureActivity.CONTENT_ALL,
+        )
+        assertEquals("1 of 4 completed", weekWidgetTotalCount(withDayOff))
+        val next = weekWidgetDays(
+            events.dropLast(1), monday.plusDays(7), 8_000L,
+            ScheduleWidgetConfigureActivity.CONTENT_ALL, listOf(events.last()),
+        )
+        assertEquals("Next week", weekWidgetDaySummary(next.first()))
+        assertEquals("1 this week", weekWidgetTotalCount(next))
         assertEquals(listOf("Exam"), days[6].events.map { it.event.title })
         assertEquals(7, days.size)
     }
@@ -744,6 +760,18 @@ class ScheduleWidgetLayoutTest {
         assertTrue(days[0].events.isEmpty())
         assertTrue(days[2].events.isEmpty())
         assertTrue(days[6].events.isEmpty())
+        val work = weekWidgetDays(
+            events, monday.plusDays(2), 5_500L, ScheduleWidgetConfigureActivity.CONTENT_ALL,
+            listOf(events.last().copy(actualWork = null), events.first().copy(localDate = monday.plusDays(2))),
+        )
+        assertEquals("Shift +1 · 1 completed", weekWidgetDaySummary(work[2]))
+        assertEquals(false, work[2].events.last().ongoing)
+        assertEquals("1 of 4 completed", weekWidgetTotalCount(work))
+        for ((state, label) in listOf("active" to "Working", "paused" to "Paused")) {
+            val shift = events.first().copy(actualWork = WidgetActualWork(5, state, false))
+            val active = weekWidgetDays(listOf(shift), monday, 1_500L, ScheduleWidgetConfigureActivity.CONTENT_ALL)
+            assertEquals("Shift · $label", weekWidgetDaySummary(active.first()))
+        }
     }
 
     @Test

@@ -474,6 +474,18 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('event-save-button')));
     await tester.pumpAndSettle();
     expect(find.text('Enter a shift title.'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('event-title-field')),
+      'Morning',
+    );
+    await tester.pumpAndSettle();
+    final start = find.byKey(const ValueKey('event-start-time-0'));
+    await tester.ensureVisible(start);
+    await tester.tap(start);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
   });
 
   testWidgets('choosing call-out on an entry activates its 1.5x rule', (

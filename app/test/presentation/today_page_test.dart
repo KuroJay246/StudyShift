@@ -1967,7 +1967,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Happening now'), findsOneWidget);
+    expect(find.text('Scheduled now'), findsOneWidget);
     expect(find.text('Synthetic active shift'), findsOneWidget);
     expect(find.text('ends in 5h'), findsOneWidget);
     expect(find.text('Nothing scheduled yet'), findsNothing);
@@ -2114,13 +2114,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Synthetic shift crosses start time'), findsOneWidget);
-    expect(find.text('Happening now'), findsNothing);
+    expect(find.text('Scheduled now'), findsNothing);
 
     now = DateTime(today.year, today.month, today.day, 10, 1);
     await tester.pump(const Duration(minutes: 1));
     await tester.pumpAndSettle();
 
-    expect(find.text('Happening now'), findsOneWidget);
+    expect(find.text('Scheduled now'), findsOneWidget);
     expect(find.text('Synthetic shift crosses start time'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -2169,8 +2169,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Happening now'), findsNothing);
+    expect(find.text('Scheduled now'), findsNothing);
     expect(find.text('Synthetic completed shift'), findsOneWidget);
+    expect(find.text('Completed'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -2278,7 +2279,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Happening now'), findsOneWidget);
+      expect(find.text('Scheduled now'), findsOneWidget);
       expect(
         find.text('Synthetic still active shift'),
         findsOneWidget,
