@@ -61,6 +61,7 @@ class AppPreferences {
     this.weatherShowLastUpdated,
     this.secureScreenEnabled,
     this.hideSensitiveNotificationContent,
+    this.shiftCheckIns = false,
     this.workDirectoryJson,
     this.personalizationJson,
     this.overtimeThresholdsByEmployer = const {},
@@ -91,6 +92,7 @@ class AppPreferences {
   final bool? weatherShowLastUpdated;
   final bool? secureScreenEnabled;
   final bool? hideSensitiveNotificationContent;
+  final bool shiftCheckIns;
   final String? workDirectoryJson;
   final String? personalizationJson;
   final Map<String, int> overtimeThresholdsByEmployer;
@@ -184,6 +186,7 @@ class AppPreferences {
     ),
     weatherShowLastUpdated: _boolValue(values['weather_metric_last_updated']),
     secureScreenEnabled: _boolValue(values['secure_screen_enabled']) ?? false,
+    shiftCheckIns: _boolValue(values['shift_check_ins']) ?? false,
     hideSensitiveNotificationContent:
         _boolValue(values['hide_sensitive_notification_content']) ?? false,
     workDirectoryJson: values['work_directory'],
@@ -263,6 +266,8 @@ class PreferencesRepository {
 
   Future<void> setScheduleMode(ScheduleMode value) =>
       database.setPreference('schedule_mode', value.name);
+  Future<void> setShiftCheckIns(bool value) =>
+      database.setPreference('shift_check_ins', value.toString());
   Future<void> setWorkDirectory(WorkDirectoryPreferences value) =>
       database.setPreference('work_directory', value.encode());
   Future<void> setPlannerPersonalization(

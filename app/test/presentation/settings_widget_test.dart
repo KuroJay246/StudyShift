@@ -329,9 +329,10 @@ void main() {
       final previousPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+      final locationCalls = <String>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(locationChannel, (call) async {
-            expect(call.method, 'hasApproximateLocationPermission');
+            locationCalls.add(call.method);
             return false;
           });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -410,10 +411,11 @@ void main() {
       expect(find.text('Allow notifications'), findsOneWidget);
       expect(find.text('Open notification settings'), findsNothing);
 
-      await tester.drag(find.byType(ListView).last, const Offset(0, -420));
+      await tester.ensureVisible(find.text('Open exact alarm settings'));
       await tester.pumpAndSettle();
-      expect(find.text('Approximate location'), findsOneWidget);
-      expect(find.text('Weather & location settings'), findsOneWidget);
+      expect(locationCalls, isEmpty);
+      expect(find.text('Approximate location'), findsNothing);
+      expect(find.text('Weather & location settings'), findsNothing);
       expect(find.text('Open exact alarm settings'), findsOneWidget);
       expect(requestCount, 0);
       expect(settingsOpenCount, 0);
@@ -427,6 +429,7 @@ void main() {
       expect(requestCount, 1);
       expect(find.text('Open notification settings'), findsOneWidget);
       expect(settingsOpenCount, 1);
+      await tester.ensureVisible(find.text('Open notification settings'));
       await tester.tap(find.text('Open notification settings'));
       await tester.pumpAndSettle();
       expect(settingsOpenCount, 2);
@@ -440,6 +443,9 @@ void main() {
     final previousPlatform = debugDefaultTargetPlatformOverride;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+    var channelEnabled = false;
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       ..setMockMethodCallHandler(locationChannel, (call) async => false)
       ..setMockMethodCallHandler(notificationSettingsChannel, (call) async {
@@ -447,7 +453,7 @@ void main() {
           'notificationDiagnostics' => {
             'notificationsEnabled': true,
             'reminderChannelExists': true,
-            'reminderChannelEnabled': false,
+            'reminderChannelEnabled': channelEnabled,
             'exactAlarmsAllowed': true,
           },
           'wasNotificationPermissionRequested' => true,
@@ -457,6 +463,7 @@ void main() {
       });
     final container = ProviderContainer(
       overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
         localReminderServiceProvider.overrideWithValue(
           _PermissionPrompt(
             onRequest: () {},
@@ -493,6 +500,24 @@ void main() {
     await tester.tap(find.text('Manage reminder notifications'));
     await tester.pumpAndSettle();
     expect(settingsOpenCount, 1);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    channelEnabled = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Blocked in Android settings'), findsNothing);
+    expect(find.text('Manage reminder notifications'), findsNothing);
+    expect(find.text('Notifications are on'), findsOneWidget);
+    expect(find.text('Open notification settings'), findsOneWidget);
+    final checkIns = find.text('Shift check-ins');
+    await tester.ensureVisible(checkIns);
+    await tester.tap(checkIns);
+    await tester.pumpAndSettle();
+    expect(
+      (await container.read(preferencesRepositoryProvider).load())
+          .shiftCheckIns,
+      isTrue,
+    );
     debugDefaultTargetPlatformOverride = previousPlatform;
   });
 
@@ -507,9 +532,10 @@ void main() {
             notificationCalls.add(call.method);
             return false;
           });
+      final locationCalls = <String>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(locationChannel, (call) async {
-            expect(call.method, 'hasApproximateLocationPermission');
+            locationCalls.add(call.method);
             return false;
           });
       final reminderService = _PermissionPrompt(
@@ -551,8 +577,9 @@ void main() {
       expect(find.text('Allow notifications'), findsNothing);
       expect(find.text('Open notification settings'), findsNothing);
       expect(find.text('Open exact alarm settings'), findsNothing);
-      expect(find.text('Approximate location'), findsOneWidget);
-      expect(find.text('Weather & location settings'), findsOneWidget);
+      expect(locationCalls, isEmpty);
+      expect(find.text('Approximate location'), findsNothing);
+      expect(find.text('Weather & location settings'), findsNothing);
       expect(permissionReadCount, 0);
       expect(notificationRequestCount, 0);
       expect(notificationCalls, isEmpty);

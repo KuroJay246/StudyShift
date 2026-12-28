@@ -9,10 +9,48 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/work_session.dart';
+import 'package:shift_study/platform/local_reminders.dart';
+
+class _CheckInRecorder extends LocalReminderService {
+  final calls = <bool>[];
+
+  @override
+  Future<void> reconcile(List<ScheduleItem> items, {DateTime? now}) async {
+    calls.add(shiftCheckIns);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const widgetChannel = MethodChannel('app.shiftstudy/widget_snapshot');
+
+  test('check-ins wait for session hydration and follow settings changes', () async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final sessions = StreamController<List<WorkSession>>();
+    final service = _CheckInRecorder();
+    final container = ProviderContainer(overrides: [
+      scheduleDatabaseProvider.overrideWithValue(db),
+      workSessionsProvider.overrideWith((ref) => sessions.stream),
+      localReminderServiceProvider.overrideWithValue(service),
+    ]);
+    addTearDown(db.close);
+    addTearDown(sessions.close);
+    addTearDown(container.dispose);
+    container.listen(localReminderSyncProvider, (_, _) {});
+    await container.read(appPreferencesProvider.future);
+    await container.read(scheduleItemsProvider.future);
+    await container.pump();
+    expect(service.calls, isEmpty);
+    sessions.add([]);
+    await container.read(workSessionsProvider.future);
+    await container.pump();
+    expect(service.calls, [false]);
+    await container.read(preferencesRepositoryProvider).setShiftCheckIns(true);
+    container.invalidate(appPreferencesProvider);
+    await container.read(appPreferencesProvider.future);
+    await container.pump();
+    expect(service.calls, [false, true]);
+  });
 
   test('widget startup waits for saved work sessions before publishing', () async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());

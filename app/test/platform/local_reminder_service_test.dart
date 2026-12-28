@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/work_session.dart';
 import 'package:shift_study/platform/local_reminders.dart';
 import 'package:shift_study/platform/notification_settings_bridge.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
@@ -14,6 +15,119 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   tzdata.initializeTimeZones();
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
+
+  test(
+    'shift check-ins follow the saved occurrence and cancel on early finish',
+    () async {
+      final day = CivilDate(2026, 12, 28);
+      final item = ScheduleItem(
+        id: 'split-qa',
+        title: 'Split',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        startDate: day,
+        timeZoneId: 'America/Barbados',
+        reminderMinutesBefore: 0,
+        intervals: [
+          EventInterval.sameDay(startMinute: 540, endMinute: 720),
+          EventInterval(
+            startDayOffset: 0,
+            startMinute: 900,
+            endDayOffset: 1,
+            endMinute: 60,
+          ),
+        ],
+      );
+      final now = DateTime.utc(2026, 12, 28, 12, 55);
+      final session = WorkSession(
+        id: 'started',
+        scheduleItemId: item.id,
+        occurrenceDate: day,
+        title: item.title,
+        category: WorkCategory.shift,
+        intervals: [WorkSessionInterval(startedAt: now)],
+      );
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final pending = <int, Map<String, Object?>>{};
+      var issued = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'initialize':
+          case 'areNotificationsEnabled':
+          case 'canScheduleExactNotifications':
+            return true;
+          case 'pendingNotificationRequests':
+            return pending.values.toList();
+          case 'getActiveNotifications':
+            return const <Map<String, Object?>>[];
+          case 'zonedSchedule':
+            issued++;
+            final args = call.arguments as Map;
+            pending[args['id'] as int] = {
+              for (final key in ['id', 'title', 'body', 'payload'])
+                key: args[key],
+            };
+          case 'cancel':
+            pending.remove(call.arguments['id']);
+        }
+        return null;
+      });
+      final service = LocalReminderService()..sessions = [session];
+      await service.reconcile([item], now: now);
+      expect(pending, isEmpty);
+      service.shiftCheckIns = true;
+      await service.reconcile([item], now: now);
+      await service.reconcile([item], now: now);
+      expect(issued, 2);
+      expect(pending, hasLength(2));
+      expect(
+        pending.values.map((entry) {
+          final key = Uri.decodeComponent(
+            (entry['payload'] as String).substring(
+              ReminderDestination.payloadPrefix.length,
+            ),
+          );
+          return int.parse(key.split('|')[2]);
+        }),
+        [
+          DateTime.utc(2026, 12, 28, 18, 55).millisecondsSinceEpoch,
+          DateTime.utc(2026, 12, 29, 5).millisecondsSinceEpoch,
+        ],
+      );
+      for (final alert in pending.values) {
+        final destination = ReminderDestination.parse(
+          alert['payload'] as String,
+        );
+        expect(destination?.resolve([item])?.date, day);
+      }
+      service.hideSensitiveContent = true;
+      await service.reconcile([item], now: now);
+      expect(pending, hasLength(2));
+      expect(
+        pending.values.every(
+          (a) => a['body'] == 'Open StudyShift for details.',
+        ),
+        isTrue,
+      );
+      final finish = now.add(const Duration(hours: 1));
+      service.sessions = [
+        WorkSession(
+          id: session.id,
+          scheduleItemId: item.id,
+          occurrenceDate: day,
+          title: item.title,
+          category: WorkCategory.shift,
+          completedAt: finish,
+          intervals: [WorkSessionInterval(startedAt: now, endedAt: finish)],
+        ),
+      ];
+      await service.reconcile([item], now: finish);
+      expect(pending, isEmpty);
+    },
+  );
 
   test('resume keeps a due inexact alarm only while still valid', () async {
     final item = _item(id: 'delayed', title: 'PM', startMinute: 638);

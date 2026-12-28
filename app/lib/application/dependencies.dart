@@ -294,33 +294,19 @@ final reminderDestinationsProvider = StreamProvider<ReminderDestination>(
 final localReminderSyncProvider = Provider<void>((ref) {
   if (kIsWeb) return;
   final service = ref.watch(localReminderServiceProvider);
-  final repository = ref.watch(scheduleRepositoryProvider);
-  ref.listen<AsyncValue<AppPreferences>>(appPreferencesProvider, (
-    previous,
-    next,
-  ) {
-    final preferences = next.asData?.value;
-    if (preferences == null) return;
-    service.hideSensitiveContent =
-        preferences.hideSensitiveNotificationContent ?? false;
-    service.use24HourTime = preferences.use24HourTime;
-    service.defaultEmployerName = preferences.personalization.work.workplace;
-    unawaited(
-      repository.getItems().then(service.reconcile).catchError((
-        Object error,
-        StackTrace stack,
-      ) {
-        FlutterError.reportError(
-          FlutterErrorDetails(
-            exception: error,
-            stack: stack,
-            library: 'notification privacy synchronization',
-          ),
-        );
-      }),
-    );
-  }, fireImmediately: true);
-  final subscription = repository.watchItems().listen((items) {
+  // Wait for all three sources before replacing Android's pending alarms.
+  final preferences = ref.watch(appPreferencesProvider).asData?.value;
+  final sessions = ref.watch(workSessionsProvider).asData?.value;
+  final items = ref.watch(scheduleItemsProvider).asData?.value;
+  if (preferences == null || sessions == null || items == null) return;
+  service.hideSensitiveContent =
+      preferences.hideSensitiveNotificationContent ?? false;
+  service.use24HourTime = preferences.use24HourTime;
+  service.shiftCheckIns = preferences.shiftCheckIns;
+  service.sessions = sessions;
+  service.defaultEmployerName = preferences.personalization.work.workplace;
+
+  void refresh() {
     unawaited(
       service.reconcile(items).catchError((Object error, StackTrace stack) {
         FlutterError.reportError(
@@ -332,27 +318,9 @@ final localReminderSyncProvider = Provider<void>((ref) {
         );
       }),
     );
-  });
-  final lifecycle = AppLifecycleListener(
-    onResume: () {
-      unawaited(
-        repository.getItems().then(service.reconcile).catchError((
-          Object error,
-          StackTrace stack,
-        ) {
-          FlutterError.reportError(
-            FlutterErrorDetails(
-              exception: error,
-              stack: stack,
-              library: 'local reminder refresh',
-            ),
-          );
-        }),
-      );
-    },
-  );
-  ref.onDispose(() {
-    lifecycle.dispose();
-    unawaited(subscription.cancel());
-  });
+  }
+
+  refresh();
+  final lifecycle = AppLifecycleListener(onResume: refresh);
+  ref.onDispose(lifecycle.dispose);
 });

@@ -11,6 +11,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../domain/schedule.dart';
 import '../domain/schedule_engine.dart';
 import '../domain/work_details_text.dart';
+import '../domain/work_session.dart';
 import 'notification_settings_bridge.dart';
 
 const reminderOffsets = <int?>[null, 0, 5, 15, 30, 60, 1440];
@@ -30,6 +31,7 @@ class PlannedReminder {
     required this.occurrenceDate,
     required this.triggerAt,
     required this.intervals,
+    this.checkIn,
   });
 
   final String key;
@@ -37,6 +39,10 @@ class PlannedReminder {
   final CivilDate occurrenceDate;
   final DateTime triggerAt;
   final List<ResolvedInterval> intervals;
+  final String? checkIn;
+  DateTime get expiresAt => checkIn == null
+      ? intervals.last.end
+      : triggerAt.add(const Duration(minutes: 30));
   DateTime get eventStart => intervals.first.start;
 }
 
@@ -46,13 +52,73 @@ class ReminderPlanner {
 
   static const maxPending = 60;
 
-  List<PlannedReminder> plan(List<ScheduleItem> items, DateTime now) {
+  // Only actual sessions have a check-in. A roster entry alone cannot start work.
+  Iterable<PlannedReminder> checkIns(
+    List<ScheduleItem> items,
+    List<WorkSession> sessions,
+  ) sync* {
+    for (final session in sessions) {
+      final id = session.scheduleItemId;
+      if (id == null || session.isCompleted) continue;
+      final date = session.occurrenceDate;
+      final occurrence = ReminderDestination(
+        itemId: id,
+        occurrenceDate: date,
+      ).resolve(items);
+      if (occurrence == null) continue;
+      final item = occurrence.item;
+      if (item.kind != ScheduleKind.work ||
+          item.isCompleted ||
+          item.timeZoneId == null ||
+          item.hasNoTime ||
+          (item.workCategory != null &&
+              item.workCategory != WorkCategory.shift &&
+              item.workCategory != WorkCategory.callOut)) {
+        continue;
+      }
+      final resolved = engine.resolveOccurrence(occurrence);
+      final blocks = resolved.intervals;
+      if (resolved.issues.isNotEmpty || blocks.isEmpty) continue;
+      PlannedReminder alert(DateTime time, String message) => PlannedReminder(
+        key: '$id|$date|${time.toUtc().millisecondsSinceEpoch}|0',
+        item: item,
+        occurrenceDate: date,
+        triggerAt: time,
+        intervals: blocks,
+        checkIn: message,
+      );
+      for (var i = 1; i < blocks.length; i++) {
+        final start = blocks[i].start;
+        final gap = start.difference(blocks[i - 1].end);
+        if (gap < const Duration(minutes: 5) ||
+            !session.intervals.first.startedAt.isBefore(start)) {
+          continue;
+        }
+        yield alert(
+          start.subtract(const Duration(minutes: 5)),
+          'Your next shift block is coming up. Check your return time.',
+        );
+      }
+      yield alert(
+        blocks.last.end,
+        'Finished work? Check your actual finish time.',
+      );
+    }
+  }
+
+  List<PlannedReminder> plan(
+    List<ScheduleItem> items,
+    DateTime now, {
+    Set<(String, CivilDate)> started = const {},
+  }) {
     final today = CivilDate.fromDateTime(now);
     final occurrences = engine.expand(items, today, today.addDays(32));
     final planned = <PlannedReminder>[];
     for (final occurrence in occurrences) {
       final item = occurrence.item;
-      if (item.isCompleted) continue;
+      if (item.isCompleted || started.contains((item.id, occurrence.date))) {
+        continue;
+      }
       final minutesBefore = item.reminderMinutesBefore;
       if (minutesBefore == null || item.hasNoTime || item.timeZoneId == null) {
         continue;
@@ -175,6 +241,8 @@ class LocalReminderService {
   bool hideSensitiveContent;
   bool? use24HourTime;
   String? defaultEmployerName;
+  bool shiftCheckIns = false;
+  List<WorkSession> sessions = const [];
   final StreamController<ReminderDestination> _destinations =
       StreamController<ReminderDestination>.broadcast();
   Future<void>? _initialized;
@@ -338,11 +406,22 @@ class LocalReminderService {
     }
 
     final instant = now ?? DateTime.now();
+    const planner = ReminderPlanner(ScheduleEngine());
+    final started = <(String, CivilDate)>{
+      for (final session in sessions)
+        if (session.scheduleItemId case final String id)
+          (id, session.occurrenceDate),
+    };
+    final checkIns = <String, PlannedReminder>{
+      if (shiftCheckIns)
+        for (final alert in planner.checkIns(items, sessions)) alert.key: alert,
+    };
     // Android cancellation by tag also cancels the alarm with that ID.
     // Remove stale posts before scheduling a replacement for the same event.
     final cancelledIds = <int>{};
     for (final notification in ownedActive) {
       if (!_dueReminderIsCurrent(
+        checkIns,
         items,
         instant,
         notification.tag,
@@ -353,8 +432,10 @@ class LocalReminderService {
         cancelledIds.add(notification.id!);
       }
     }
-    final planned = const ReminderPlanner(ScheduleEngine())
-        .plan(items, instant);
+    final planned = [
+      ...planner.plan(items, instant, started: started),
+      ...checkIns.values.where((alert) => alert.triggerAt.isAfter(instant)),
+    ]..sort((a, b) => a.triggerAt.compareTo(b.triggerAt));
     final requestsByPayload = <String, PendingNotificationRequest>{
       for (final request in ownedPending)
         if (request.payload != null && !cancelledIds.contains(request.id))
@@ -362,7 +443,7 @@ class LocalReminderService {
     };
     final expectedPayloads = <String>{};
     final expectedIds = <int, String>{};
-    for (final reminder in planned) {
+    for (final reminder in planned.take(ReminderPlanner.maxPending)) {
       final payload = '$_payloadPrefix${Uri.encodeComponent(reminder.key)}';
       expectedPayloads.add(payload);
       var id = _notificationId(reminder.key);
@@ -384,6 +465,7 @@ class LocalReminderService {
       // resume keep the original alarm, without creating a second alert.
       if (!expectedPayloads.contains(request.payload) &&
           !_dueReminderIsCurrent(
+            checkIns,
             items,
             instant,
             request.payload,
@@ -396,6 +478,7 @@ class LocalReminderService {
   }
 
   bool _dueReminderIsCurrent(
+    Map<String, PlannedReminder> checkIns,
     List<ScheduleItem> items,
     DateTime now,
     String? tag,
@@ -408,6 +491,13 @@ class LocalReminderService {
       key = Uri.decodeComponent(tag.substring(_payloadPrefix.length));
     } on FormatException {
       return false;
+    }
+    final checkIn = checkIns[key];
+    if (checkIn != null) {
+      return !now.isBefore(checkIn.triggerAt) &&
+          now.isBefore(checkIn.expiresAt) &&
+          title == _title(checkIn.item) &&
+          body == _body(checkIn);
     }
     final parts = key.split('|');
     if (parts.length != 4) return false;
@@ -426,6 +516,12 @@ class LocalReminderService {
     if (dateValues.any((value) => value == null)) return false;
     final date = CivilDate(dateValues[0]!, dateValues[1]!, dateValues[2]!);
     if (!date.isValid) return false;
+    if (sessions.any(
+      (session) =>
+          session.scheduleItemId == item.id && session.occurrenceDate == date,
+    )) {
+      return false;
+    }
     final occurrence = const ScheduleEngine().expand([item], date, date);
     if (occurrence.isEmpty) return false;
     final resolution = const ScheduleEngine().resolveOccurrence(
@@ -481,7 +577,7 @@ class LocalReminderService {
         priority: Priority.high,
         icon: '@drawable/ic_stat_schedule',
         tag: payload,
-        timeoutAfter: reminder.intervals.last.end
+        timeoutAfter: reminder.expiresAt
             .difference(reminder.triggerAt)
             .inMilliseconds,
       ),
@@ -520,8 +616,9 @@ class LocalReminderService {
     }
   }
 
-  String _body(PlannedReminder reminder) =>
-      _reminderBody(reminder.item, reminder.intervals);
+  String _body(PlannedReminder reminder) => hideSensitiveContent
+      ? 'Open StudyShift for details.'
+      : reminder.checkIn ?? _reminderBody(reminder.item, reminder.intervals);
 
   String _reminderBody(ScheduleItem item, List<ResolvedInterval> intervals) {
     if (hideSensitiveContent) return 'Open StudyShift for details.';
