@@ -1131,10 +1131,9 @@ void main() {
             widget is ScheduleEventTile &&
             widget.item.id == 'galaxy-time-window-current-shift',
       );
-      final tomorrowShiftTile = find.byWidgetPredicate(
-        (widget) =>
-            widget is ScheduleEventTile &&
-            widget.item.id == 'galaxy-time-window-tomorrow-shift',
+      final tomorrowShiftTile = find.ancestor(
+        of: find.text('Synthetic tomorrow morning shift'),
+        matching: find.byType(InkWell),
       );
       expect(find.text('Scheduled now'), findsOneWidget);
       expect(currentShiftTile, findsOneWidget);
@@ -1206,10 +1205,10 @@ void main() {
       expect(find.text('Weekly next shift'), findsNWidgets(2));
       final historyDate = MaterialLocalizations.of(
         tester.element(find.text('Past shifts')),
-      ).formatFullDate(today.toDateTime());
+      ).formatMediumDate(today.toDateTime());
       final header = find.text(historyDate);
-      expect(header, findsOneWidget);
-      final headerY = tester.getTopLeft(header).dy;
+      expect(header, findsNWidgets(2));
+      final headerY = tester.getTopLeft(header.first).dy;
       expect(headerY, greaterThan(historyY));
       expect(tester.getTopLeft(find.text('Expired shift today')).dy,
           greaterThan(headerY));
