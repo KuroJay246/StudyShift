@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.22",
+  "version": "0.4.23",
   "releaseDate": "2026-12-28",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62272,
+  "versionCode": 62273,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1r65987I64CuHocmLtY02JtlfxC7mrbU3&export=download&confirm=t",
-  "apkSha256": "12b691bea5625db7355909978d9491dd153681cb8ed5465a1f6852a792759f77",
-  "apkSizeBytes": 57823624,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1JEi9QtbJmYCmjBS72vqMCkrc5EXskfxm&export=download&confirm=t",
+  "apkSha256": "60d6530a0f5196aa830ae544e11f713f7b07d50de61119a692b2b85b335afc82",
+  "apkSizeBytes": 57809964,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Review past schedule entries together and see which overtime totals are estimates.",
-    "Turn on Shift check-ins for reminders five minutes before your next split block and at the scheduled finish.",
-    "Get an optional reminder the day before an exam. Pending reminders adjust when Android alarm permissions change.",
-    "Choose a fixed forecast area or let the forecast follow your approximate location while StudyShift is open.",
+    "See dates first in compact lists for work, study and personal plans, including days off and call-outs.",
+    "Read split shifts one time block per line, with fewer repeated codes and labels.",
+    "Find clearer privacy information about local weather and lock-screen reminders.",
     "If Android returns to your home screen after installation, tap StudyShift to reopen it."
   ]
 }
