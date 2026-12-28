@@ -532,7 +532,7 @@ void main() {
 
       expect(
         find.textContaining(
-          'Rostered: 7h · Extra recorded: 3h · Actual total: 10h',
+          'Rostered: 7h · Extra recorded: 3h · Estimated total: 10h',
         ),
         findsOneWidget,
       );
@@ -1188,7 +1188,7 @@ void main() {
       );
       expect(
         find.textContaining(
-          'Rostered: 7h · Extra recorded: 3h · Actual total: 10h',
+          'Rostered: 7h · Extra recorded: 3h · Estimated total: 10h',
         ),
         findsOneWidget,
       );
@@ -1637,7 +1637,7 @@ void main() {
 
       expect(
         find.textContaining(
-          'Rostered: 7h · Extra recorded: 3h · Actual total: 10h',
+          'Rostered: 7h · Extra recorded: 3h · Estimated total: 10h',
         ),
         findsOneWidget,
       );

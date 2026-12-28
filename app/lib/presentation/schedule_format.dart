@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import '../data/preferences_repository.dart';
 import '../domain/schedule.dart';
 
-String? workListCode(ScheduleItem item, String title) {
+String? workListCode(ScheduleItem item, String title) =>
+    entryListCode(item, title);
+
+String? entryListCode(ScheduleItem item, String title) {
   final code = item.code?.trim();
   if (code == null || code.isEmpty) return null;
   if (item.workCategory == WorkCategory.callOut &&
@@ -11,7 +14,7 @@ String? workListCode(ScheduleItem item, String title) {
     return null;
   }
   final inTitle = RegExp(
-    r'(^|\s)' + RegExp.escape(code) + r'($|\s)',
+    r'(^|[\s(\[])' + RegExp.escape(code) + r'($|[\s)\]:,])',
     caseSensitive: false,
   );
   return inTitle.hasMatch(title) ? null : code;

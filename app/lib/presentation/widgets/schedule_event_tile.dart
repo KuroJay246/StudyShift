@@ -107,11 +107,6 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
       ScheduleKind.classSession || ScheduleKind.deadline => 'course code',
       ScheduleKind.personal => 'code',
     };
-    final codeDisplay = switch (widget.item.kind) {
-      ScheduleKind.classSession ||
-      ScheduleKind.deadline => 'Course code: $code',
-      _ => code,
-    };
     final codeMeaning = widget.item.kind == ScheduleKind.work
         ? widget.item.codeMeaning?.trim()
         : null;
@@ -123,6 +118,17 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
             codeMeaning: widget.item.codeMeaning,
           )
         : widget.item.title;
+    final listCode = entryListCode(widget.item, displayTitle);
+    final codeDisplay = switch (widget.item.kind) {
+      _ when listCode == null => null,
+      ScheduleKind.classSession ||
+      ScheduleKind.deadline => 'Course code: $listCode',
+      _ => listCode,
+    };
+    final intervals = widget.item.intervals.length > 1
+        ? ([...widget.item.intervals]
+            ..sort((a, b) => a.startEpochMinute.compareTo(b.startEpochMinute)))
+        : widget.item.intervals;
     final compactWork =
         widget.item.kind == ScheduleKind.work &&
         !widget.showExtendedWorkDetails;
@@ -136,7 +142,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
               : '${scheduleKindName(widget.item.kind)} · all day'
         : widget.reviewTime
         ? 'Time needs review'
-        : widget.item.intervals
+        : intervals
               .map(
                 (interval) => formatInterval(
                   interval,
@@ -144,7 +150,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                   includeEndDay: widget.showEndDayOffset,
                 ),
               )
-              .join(splitWork ? '\n' : ' · ');
+              .join('\n');
     final semanticsLabel = <String>[
       '${scheduleKindName(widget.item.kind)}: $displayTitle',
       ?statusLabel,
@@ -250,8 +256,6 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                   Expanded(
                                     child: Text(
                                       displayTitle,
-                                      maxLines: compactWork ? 1 : 2,
-                                      overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.titleMedium
                                           ?.copyWith(
                                             color: categoryInk,
@@ -327,11 +331,15 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 const SizedBox(height: 4),
                                 Text(
                                   [
-                                    if (widget.item.workCategory == WorkCategory.callOut &&
+                                    if (widget.item.workCategory ==
+                                            WorkCategory.callOut &&
                                         !widget.inCallOutList &&
-                                        !RegExp(r'call[ -]?out', caseSensitive: false).hasMatch(displayTitle))
+                                        !RegExp(
+                                          r'call[ -]?out',
+                                          caseSensitive: false,
+                                        ).hasMatch(displayTitle))
                                       'Call-out',
-                                    ?workListCode(widget.item, displayTitle),
+                                    ?listCode,
                                     if (widget.dateLabel != null)
                                       widget.dateLabel!,
                                     if (!splitWork) timeText,
@@ -367,47 +375,48 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                     ),
                                   ),
                                 ],
-                              ] else if (code?.isNotEmpty == true) ...[
+                              ] else if (codeDisplay != null) ...[
                                 const SizedBox(height: 2),
-                                Row(
+                                Wrap(
+                                  spacing: 7,
+                                  runSpacing: 3,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: categoryColor.withValues(
-                                          alpha: .10,
+                                    if (!widget.item.hasNoTime)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 3,
                                         ),
-                                        borderRadius: BorderRadius.circular(6),
+                                        decoration: BoxDecoration(
+                                          color: categoryColor.withValues(
+                                            alpha: .10,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          contextLabel,
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                                color: categoryInk,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
                                       ),
-                                      child: Text(
-                                        contextLabel,
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                              color: categoryInk,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 7),
-                                    Expanded(
-                                      child: Text(
-                                        codeDisplay!,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelMedium
-                                            ?.copyWith(
-                                              color: theme
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
-                                            ),
-                                      ),
+                                    Text(
+                                      codeDisplay,
+                                      style: theme.textTheme.labelMedium
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
                                     ),
                                   ],
                                 ),
-                              ] else ...[
+                              ] else if (!widget.item.hasNoTime) ...[
                                 const SizedBox(height: 4),
                                 Text(
                                   contextLabel,

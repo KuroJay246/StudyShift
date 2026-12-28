@@ -2271,8 +2271,15 @@ class _ScheduleCollectionPageState
           final worked = trackedCount == 0
               ? rosteredMinutes + extraMinutes
               : trackedMinutes;
+          final allConfirmed = dailyShifts.every(
+            (entry) => completedOccurrenceKeys.contains(
+              '${entry.item.id}|${entry.date}',
+            ),
+          );
           final workedLabel = trackedCount > 0 && trackedCount < dailyShifts.length
               ? 'Time tracked'
+              : trackedCount == 0 && !allConfirmed
+              ? 'Estimated total'
               : 'Actual total';
           final totals =
               'Rostered: ${_hoursLabel(rosteredMinutes)} · '
@@ -2469,7 +2476,7 @@ class _ScheduleCollectionPageState
             }
             return false;
           }
-          return false;
+          return occurrence.item.kind == ScheduleKind.personal;
         }
 
         final pastEntries =
@@ -2481,7 +2488,7 @@ class _ScheduleCollectionPageState
                 if (activeOccurrenceKeys.contains(key)) return false;
                 if (entry.date.compareTo(today) < 0) return true;
                 if (completedOccurrenceKeys.contains(key)) return true;
-                if (widget.kind != ScheduleKind.work || entry.item.hasNoTime) {
+                if (entry.item.hasNoTime) {
                   return false;
                 }
                 final resolved = queries.resolveOccurrence(entry);
@@ -2932,7 +2939,7 @@ class _ScheduleCollectionPageState
           ].join(' · ');
         }
 
-        Iterable<Widget> compactWorkRows(List<EventOccurrence> entries) sync* {
+        Iterable<Widget> compactScheduleRows(List<EventOccurrence> entries) sync* {
           final theme = Theme.of(context);
           final colors = theme.colorScheme;
           final off = activeFilter == 'Days Off';
@@ -2954,7 +2961,7 @@ class _ScheduleCollectionPageState
               );
             }
             final title = scheduleDisplayTitle(item);
-            final code = off ? item.code?.trim() : workListCode(item, title);
+            final code = off ? item.code?.trim() : entryListCode(item, title);
             final showTitle = !off ||
                 !{'day off', 'rest day', 'days off'}.contains(
                   title.trim().toLowerCase(),
@@ -2968,15 +2975,33 @@ class _ScheduleCollectionPageState
               if (off && code != null && code.isNotEmpty && (!showTitle || code != title))
                 code,
               if (item.hasNoTime)
-                'All day'
+                item.kind == ScheduleKind.deadline ? 'Due this day' : 'All day'
               else if (reviewTime)
                 'Time needs review'
               else
                 for (final interval in intervals)
                   formatInterval(interval, use24Hour: use24),
             ].join(off ? ' · ' : '\n');
-            final heading = !off && code != null ? '$title · $code' : title;
-            final status = historyHoursLabel(entry, reviewTime);
+            final isWork = item.kind == ScheduleKind.work;
+            final heading = isWork && !off && code != null ? '$title · $code' : title;
+            final location = item.location?.trim();
+            final details = [
+              if (!isWork && code != null)
+                item.kind == ScheduleKind.personal ? code : 'Course code: $code',
+              if (!isWork && location != null && location.isNotEmpty) location,
+              if (item.kind == ScheduleKind.deadline)
+                completedOccurrenceKeys.contains('${item.id}|${entry.date}')
+                    ? 'Completed'
+                    : 'Not completed',
+              if (activeFilter == 'Overtime') ...[
+                if (item.workCategory == WorkCategory.callOut) 'Call-out',
+                shiftStatus(entry),
+                if (item.workCategory == WorkCategory.callOut)
+                  'Extra recorded: ${_hoursLabel(overtimeFor(entry))}',
+                ?overtimeHoursLabel(entry),
+              ] else if (isWork)
+                ?historyHoursLabel(entry, reviewTime),
+            ];
             final conflict = conflicts.contains(item.id);
             void openDetails() => showScheduleDetails(
               context,
@@ -2991,9 +3016,10 @@ class _ScheduleCollectionPageState
               onTap: openDetails,
               label: [
                 date,
+                if (!isWork) scheduleItemContextLabel(item),
                 heading,
                 timing,
-                ?status,
+                ...details,
                 if (conflict) 'Schedule conflict',
               ].join(', '),
               child: Material(
@@ -3039,8 +3065,8 @@ class _ScheduleCollectionPageState
                                 Text(timing, style: theme.textTheme.bodyMedium?.copyWith(
                                   color: colors.onSurfaceVariant,
                                 )),
-                                if (status != null)
-                                  Text(status, style: theme.textTheme.bodySmall?.copyWith(
+                                for (final detail in details)
+                                  Text(detail, style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
                                   )),
                                 if (conflict)
@@ -3540,7 +3566,9 @@ class _ScheduleCollectionPageState
             ],
             if (widget.kind == ScheduleKind.work &&
                 (upcoming.isNotEmpty ||
-                    (activeFilter != null && activeFilter != 'Shifts'))) ...[
+                    (activeFilter != null &&
+                        activeFilter != 'Shifts' &&
+                        (activeFilter != 'Overtime' || pastEntries.isEmpty)))) ...[
               Row(
                 children: [
                   Expanded(
@@ -3569,6 +3597,7 @@ class _ScheduleCollectionPageState
               const SizedBox(height: 12),
             ],
             if (widget.kind != ScheduleKind.work &&
+                (widget.kind != ScheduleKind.personal || upcoming.isNotEmpty || pastEntries.isEmpty) &&
                 (widget.kind != ScheduleKind.classSession ||
                     upcoming.isNotEmpty ||
                     hasUpcomingClasses)) ...[
@@ -3615,7 +3644,7 @@ class _ScheduleCollectionPageState
               )
             else if (widget.kind == ScheduleKind.work &&
                 activeFilter == 'Days Off')
-              ...compactWorkRows(visibleUpcoming)
+              ...compactScheduleRows(visibleUpcoming)
             else
               for (var index = 0; index < visibleUpcoming.length; index++) ...[
                 ScheduleEventTile(
@@ -3669,50 +3698,8 @@ class _ScheduleCollectionPageState
                     ),
                 ],
               ),
-              if (widget.kind != ScheduleKind.work)
-                Text(
-                  'Older entries remain available in your schedule history.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
               const SizedBox(height: 8),
-              if (widget.kind == ScheduleKind.work && activeFilter != 'Overtime')
-                ...compactWorkRows(visiblePastEntries)
-              else for (
-                var index = 0;
-                index < visiblePastEntries.length;
-                index++
-              ) ...[
-                ScheduleEventTile(
-                  item: visiblePastEntries[index].item,
-                  use24Hour: use24,
-                  inCallOutList: activeFilter == 'Call-outs',
-                  showExtendedWorkDetails: widget.kind != ScheduleKind.work,
-                  workHoursLabel: overtimeHoursLabel(visiblePastEntries[index]),
-                  conflict: conflicts.contains(
-                    visiblePastEntries[index].item.id,
-                  ),
-                  reviewTime: issues.contains(
-                    visiblePastEntries[index].item.id,
-                  ),
-                  dateLabel: localizations.formatMediumDate(
-                    DateTime(
-                      visiblePastEntries[index].date.year,
-                      visiblePastEntries[index].date.month,
-                      visiblePastEntries[index].date.day,
-                    ),
-                  ),
-                  onTap: () => showScheduleDetails(
-                    context,
-                    ref,
-                    visiblePastEntries[index].item,
-                    occurrenceDate: visiblePastEntries[index].date,
-                  ),
-                ),
-                if (index < visiblePastEntries.length - 1)
-                  SizedBox(height: widget.kind == ScheduleKind.work ? 4 : 10),
-              ],
+              ...compactScheduleRows(visiblePastEntries),
             ],
           ],
         );
