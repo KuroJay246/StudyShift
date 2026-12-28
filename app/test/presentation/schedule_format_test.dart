@@ -4,6 +4,24 @@ import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/presentation/schedule_format.dart';
 
 void main() {
+  test('work list codes match whole labels without hiding similar codes', () {
+    final shift = ScheduleItem(
+      id: 'synthetic-code',
+      title: 'Station TX',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      startDate: CivilDate(2026, 12, 23),
+      code: 'TX',
+      intervals: [EventInterval.sameDay(startMinute: 420, endMinute: 540)],
+    );
+    expect(workListCode(shift, 'Station tx'), isNull);
+    expect(workListCode(shift, 'Station TX2'), 'TX');
+    expect(workListCode(shift, 'Station ATX'), 'TX');
+    final dotted = shift.copyWith(code: 'T.X');
+    expect(workListCode(dotted, 'Station T.X'), isNull);
+    expect(workListCode(dotted, 'Station TAX'), 'T.X');
+  });
+
   test('overtime hour labels match the configured rate', () {
     expect(overtimeRateHoursLabel(1.5), 'Time-and-a-half hours');
     expect(overtimeRateHoursLabel(2), 'Premium hours (2×)');
