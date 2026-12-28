@@ -61,6 +61,7 @@ class AppPreferences {
     this.weatherShowLastUpdated,
     this.secureScreenEnabled,
     this.hideSensitiveNotificationContent,
+    this.workPayPeriod,
     this.shiftCheckIns = false,
     this.weatherFollowLocation = false,
     this.studyDayBefore = false,
@@ -94,6 +95,7 @@ class AppPreferences {
   final bool? weatherShowLastUpdated;
   final bool? secureScreenEnabled;
   final bool? hideSensitiveNotificationContent;
+  final String? workPayPeriod;
   final bool shiftCheckIns;
   final bool weatherFollowLocation;
   final bool studyDayBefore;
@@ -190,6 +192,7 @@ class AppPreferences {
     ),
     weatherShowLastUpdated: _boolValue(values['weather_metric_last_updated']),
     secureScreenEnabled: _boolValue(values['secure_screen_enabled']) ?? false,
+    workPayPeriod: values['work_pay_period'],
     shiftCheckIns: _boolValue(values['shift_check_ins']) ?? false,
     weatherFollowLocation:
         _boolValue(values['weather_follow_location']) ?? false,
@@ -273,6 +276,8 @@ class PreferencesRepository {
 
   Future<void> setScheduleMode(ScheduleMode value) =>
       database.setPreference('schedule_mode', value.name);
+  Future<void> setWorkPayPeriod(String value) =>
+      database.setPreference('work_pay_period', value);
   Future<void> setShiftCheckIns(bool value) =>
       database.setPreference('shift_check_ins', value.toString());
   Future<void> setWeatherFollowLocation(bool value) =>

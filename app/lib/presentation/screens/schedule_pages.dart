@@ -11,6 +11,8 @@ import 'dart:convert';
 import '../../application/dependencies.dart';
 import '../../application/day_availability.dart';
 import '../../domain/schedule.dart';
+import '../../domain/pay_period.dart';
+import '../widgets/pay_period_picker.dart';
 import '../../domain/planner_personalization.dart';
 import '../../domain/schedule_engine.dart';
 import '../../domain/work_details_text.dart';
@@ -1987,8 +1989,26 @@ class _ScheduleCollectionPageState
   bool _showAllClasses = false;
   bool _showAllWork = false;
   bool _showAllPastEntries = false;
-  late CivilDate _selectedOverviewMonth;
-  late CivilDate _lastCurrentMonth;
+  CivilDate? _browsingPeriod;
+  String? _browsingCycle;
+
+  Future<void> _choosePeriod(PayPeriod current, CivilDate today) async {
+    final choice = await pickPayPeriod(context, current, today);
+    if (choice == null || !mounted) return;
+    try {
+      await ref.read(preferencesRepositoryProvider).setWorkPayPeriod(choice.encode());
+      if (!mounted) return;
+      setState(() => _browsingPeriod = null);
+      ref.invalidate(appPreferencesProvider);
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save the pay period. Try again.')),
+        );
+      }
+    }
+  }
+
   final _filterScroll = ScrollController();
   final _filterKeys = <String, GlobalKey>{};
   Timer? _clockRefresh;
@@ -1998,9 +2018,6 @@ class _ScheduleCollectionPageState
   @override
   void initState() {
     super.initState();
-    final now = _now();
-    _selectedOverviewMonth = CivilDate(now.year, now.month, 1);
-    _lastCurrentMonth = _selectedOverviewMonth;
     WidgetsBinding.instance.addObserver(this);
     _scheduleClockRefresh();
   }
@@ -2022,14 +2039,7 @@ class _ScheduleCollectionPageState
   }
 
   void _refreshOverview() {
-    final now = _now();
-    final current = CivilDate(now.year, now.month, 1);
-    setState(() {
-      if (_selectedOverviewMonth == _lastCurrentMonth) {
-        _selectedOverviewMonth = current;
-      }
-      _lastCurrentMonth = current;
-    });
+    setState(() {});
   }
 
   @override
@@ -2552,13 +2562,22 @@ class _ScheduleCollectionPageState
         final use24 = preferenceUses24Hour(preferences, context);
         final localizations = MaterialLocalizations.of(context);
         final compactLayout = MediaQuery.sizeOf(context).height < 500;
-        final monthStart = _selectedOverviewMonth;
-        final monthEnd = CivilDate(
-          monthStart.year,
-          monthStart.month,
-          DateTime(monthStart.year, monthStart.month + 1, 0).day,
-        );
-        // A timeline includes carryovers. Monthly Work reports attribute
+        final period = PayPeriod.decode(preferences?.workPayPeriod);
+        final currentStart = period.startFor(today);
+        final monthStart = _browsingCycle == period.encode()
+            ? _browsingPeriod ?? currentStart
+            : currentStart;
+        final monthEnd = period.endFor(monthStart);
+        void movePeriod(bool forward) {
+          final start = period.startFor(
+            forward ? monthEnd.addDays(1) : monthStart.addDays(-1),
+          );
+          setState(() {
+            _browsingCycle = period.encode();
+            _browsingPeriod = start == currentStart ? null : start;
+          });
+        }
+        // A timeline includes carryovers. Work reports attribute
         // each full occurrence to its rostered start, just like Calendar.
         final monthOccurrences = queries
             .forRange(allItems, monthStart, monthEnd)
@@ -2896,9 +2915,13 @@ class _ScheduleCollectionPageState
             extraMinutesCounted +
             unscheduledShiftMinutes +
             callOutWorkMinutes;
-        final monthTitle = localizations.formatMonthYear(
-          DateTime(monthStart.year, monthStart.month),
-        );
+        final monthly = period.cycle == PayCycle.monthly;
+        final monthTitle = monthly
+            ? localizations.formatMonthYear(monthStart.toDateTime())
+            : monthStart.year == monthEnd.year && monthStart.month == monthEnd.month
+            ? '${monthStart.day}–${monthEnd.day} ${localizations.formatMonthYear(monthStart.toDateTime())}'
+            : '${localizations.formatShortDate(monthStart.toDateTime())} – '
+                '${localizations.formatShortDate(monthEnd.toDateTime())}';
         bool isUpcomingShift(EventOccurrence entry) {
           final key = '${entry.item.id}|${entry.date}';
           if (completedOccurrenceKeys.contains(key) ||
@@ -3194,38 +3217,43 @@ class _ScheduleCollectionPageState
                 children: [
                   IconButton(
                     key: const ValueKey('work-overview-previous-month'),
-                    tooltip: 'Previous month',
-                    onPressed: () => setState(() {
-                      _selectedOverviewMonth = _shiftMonth(
-                        _selectedOverviewMonth,
-                        -1,
-                      );
-                    }),
+                    tooltip: monthly ? 'Previous month' : 'Previous pay period',
+                    onPressed: () => movePeriod(false),
                     icon: const Icon(Icons.chevron_left_rounded),
                   ),
                   Expanded(
-                    child: Semantics(
-                      header: true,
-                      liveRegion: true,
-                      label: 'Work summary month: $monthTitle',
-                      child: Text(
-                        monthTitle,
-                        key: const ValueKey('work-overview-month-label'),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                    child: TextButton(
+                      key: const ValueKey('work-pay-period'),
+                      onPressed: () => _choosePeriod(period, today),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              monthTitle,
+                              key: const ValueKey('work-overview-month-label'),
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              Text(payLabels[period.cycle]!),
+                              const Icon(Icons.expand_more_rounded, size: 18),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                   ),
                   IconButton(
                     key: const ValueKey('work-overview-next-month'),
-                    tooltip: 'Next month',
-                    onPressed: () => setState(() {
-                      _selectedOverviewMonth = _shiftMonth(
-                        _selectedOverviewMonth,
-                        1,
-                      );
-                    }),
+                    tooltip: monthly ? 'Next month' : 'Next pay period',
+                    onPressed: () => movePeriod(true),
                     icon: const Icon(Icons.chevron_right_rounded),
                   ),
                 ],
