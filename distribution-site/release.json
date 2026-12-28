@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.23",
+  "version": "0.4.24",
   "releaseDate": "2026-12-28",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62273,
+  "versionCode": 62274,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,14 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1JEi9QtbJmYCmjBS72vqMCkrc5EXskfxm&export=download&confirm=t",
-  "apkSha256": "60d6530a0f5196aa830ae544e11f713f7b07d50de61119a692b2b85b335afc82",
-  "apkSizeBytes": 57809964,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1rObmaJKn8rssUQA8G8CH0EhXREliY2k5&export=download&confirm=t",
+  "apkSha256": "b49ca9097701960bbc1d9fade6f9e47ffb22dc579f2e5eedfa2b54ba259bb772",
+  "apkSizeBytes": 57826236,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "See dates first in compact lists for work, study and personal plans, including days off and call-outs.",
-    "Read split shifts one time block per line, with fewer repeated codes and labels.",
-    "Find clearer privacy information about local weather and lock-screen reminders.",
+    "Tap the date above Hours worked to choose monthly, twice a month, weekly or every two weeks.",
+    "Twice a month splits each month into days 1 to 15 and 16 to the last day. For weekly or two-week periods, choose a start date.",
+    "Use the arrows to compare hours, shifts, call-outs and training. Your selection is saved without changing your roster.",
     "If Android returns to your home screen after installation, tap StudyShift to reopen it."
   ]
 }
