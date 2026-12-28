@@ -1587,12 +1587,24 @@ void main() {
       expect(find.text(heading), findsOneWidget);
       expect(find.text(title), findsOneWidget);
       if (filter == 'Days Off') {
-        expect(find.text('OFF · All day'), findsOneWidget);
+        expect(find.text('All day · Code OFF'), findsOneWidget);
         expect(find.byIcon(Icons.weekend_outlined), findsNWidgets(2));
-        final date = MaterialLocalizations.of(
-          tester.element(find.text(title)),
-        ).formatFullDate(yesterday.toDateTime());
-        expect(find.text(date), findsOneWidget);
+        final labels = MaterialLocalizations.of(tester.element(find.text(title)));
+        final date = yesterday.year == DateTime.now().year
+            ? labels.formatMediumDate(yesterday.toDateTime())
+            : labels.formatFullDate(yesterday.toDateTime());
+        final row = find.ancestor(
+          of: find.text('All day · Code OFF'),
+          matching: find.byType(InkWell),
+        ).first;
+        expect(find.descendant(of: row, matching: find.text(date)), findsOneWidget);
+        expect(find.descendant(of: row, matching: find.text(title)), findsOneWidget);
+        expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(find.descendant(of: row, matching: find.text(date)));
+        await tester.pumpAndSettle();
+        expect(find.text('Edit'), findsOneWidget);
       }
     }
     expect(tester.takeException(), isNull);

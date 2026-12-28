@@ -2968,15 +2968,7 @@ class _ScheduleCollectionPageState
           for (final (index, entry) in entries.indexed) {
             final item = entry.item;
             final date = localizations.formatFullDate(entry.date.toDateTime());
-            if (off && (index == 0 || entries[index - 1].date != entry.date)) {
-              yield Padding(
-                padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
-                child: Semantics(
-                  header: true,
-                  child: Text(date, style: theme.textTheme.titleMedium),
-                ),
-              );
-            } else if (index > 0) {
+            if (index > 0) {
               yield Divider(
                 height: 1,
                 color: colors.outlineVariant,
@@ -2984,18 +2976,16 @@ class _ScheduleCollectionPageState
             }
             final title = scheduleDisplayTitle(item);
             final code = off ? item.code?.trim() : entryListCode(item, title);
+            final normalizedTitle = title.trim().toLowerCase();
             final showTitle = !off ||
-                !{'day off', 'rest day', 'days off'}.contains(
-                  title.trim().toLowerCase(),
-                );
+                (normalizedTitle != code?.toLowerCase() &&
+                    !{'day off', 'days off', 'off'}.contains(normalizedTitle));
             final intervals = [...item.intervals]
               ..sort((a, b) => a.startEpochMinute.compareTo(b.startEpochMinute));
             final reviewTime = !item.hasNoTime &&
                 (intervals.isEmpty ||
                     queries.resolveOccurrence(entry).issues.isNotEmpty);
             final timing = [
-              if (off && code != null && code.isNotEmpty && (!showTitle || code != title))
-                code,
               if (item.hasNoTime)
                 item.kind == ScheduleKind.deadline ? 'Due this day' : 'All day'
               else if (reviewTime)
@@ -3003,6 +2993,7 @@ class _ScheduleCollectionPageState
               else
                 for (final interval in intervals)
                   formatInterval(interval, use24Hour: use24),
+              if (off && code != null && code.isNotEmpty) 'Code $code',
             ].join(off ? ' · ' : '\n');
             final isWork = item.kind == ScheduleKind.work;
             final heading = isWork && !off && code != null ? '$title · $code' : title;
@@ -3039,14 +3030,14 @@ class _ScheduleCollectionPageState
               label: [
                 date,
                 if (!isWork) scheduleItemContextLabel(item),
-                heading,
+                if (showTitle) heading,
                 timing,
                 ...details,
                 if (conflict) 'Schedule conflict',
               ].join(', '),
               child: Material(
-                color: off ? colors.surface : colors.surfaceContainerLow,
-                borderRadius: off ? null : BorderRadius.vertical(
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.vertical(
                   top: Radius.circular(index == 0 ? 16 : 0),
                   bottom: Radius.circular(index == entries.length - 1 ? 16 : 0),
                 ),
@@ -3067,21 +3058,29 @@ class _ScheduleCollectionPageState
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                if (showTitle)
+                                if (off)
+                                  Text(
+                                    entry.date.year == today.year
+                                        ? reportDate(entry.date)
+                                        : date,
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                if (off && showTitle)
+                                  Text(heading, style: theme.textTheme.bodyMedium),
+                                if (!off)
                                   Wrap(
                                     alignment: WrapAlignment.spaceBetween,
                                     spacing: 12,
                                     children: [
                                       Text(heading, style: theme.textTheme.titleMedium),
-                                      if (!off)
-                                        Text(
-                                          entry.date.year == today.year
-                                              ? reportDate(entry.date)
-                                              : localizations.formatShortDate(entry.date.toDateTime()),
-                                          style: theme.textTheme.bodySmall?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
+                                      Text(
+                                        entry.date.year == today.year
+                                            ? reportDate(entry.date)
+                                            : localizations.formatShortDate(entry.date.toDateTime()),
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          color: colors.onSurfaceVariant,
                                         ),
+                                      ),
                                     ],
                                   ),
                                 Text(timing, style: theme.textTheme.bodyMedium?.copyWith(
@@ -3700,7 +3699,7 @@ class _ScheduleCollectionPageState
                   const SizedBox(height: 10),
               ],
             if (pastEntries.isNotEmpty) ...[
-              const SizedBox(height: 24),
+              SizedBox(height: activeFilter == 'Days Off' ? 16 : 24),
               Row(
                 children: [
                   Expanded(
