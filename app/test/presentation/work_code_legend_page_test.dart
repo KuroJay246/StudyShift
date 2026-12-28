@@ -930,7 +930,7 @@ void main() {
     final shift = ScheduleItem(
       id: 'synthetic-coworker-split',
       kind: ScheduleKind.work,
-      title: 'Synthetic split',
+      title: 'Synthetic split S1',
       startDate: CivilDate(2026, 11, 18),
       intervals: [
         EventInterval.sameDay(startMinute: 360, endMinute: 540),
@@ -964,6 +964,8 @@ void main() {
 
     expect(find.text('Search coworkers'), findsOneWidget);
     expect(find.text('Split shift'), findsOneWidget);
+    expect(find.text('Synthetic split S1'), findsOneWidget);
+    expect(find.text('Code · S1'), findsNothing);
     Finder timeRange(int start, int end) {
       final expected = _localizedTimeRange(tester, start, end);
       return find.byWidgetPredicate(

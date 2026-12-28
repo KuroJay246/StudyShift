@@ -10,6 +10,7 @@ import '../../domain/work_directory_preferences.dart';
 import '../../domain/work_details_text.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../design/studyshift_spacing.dart';
+import '../schedule_format.dart' show workListCode;
 import '../widgets/schedule_details_sheet.dart';
 import 'work_directory_settings_page.dart';
 
@@ -717,7 +718,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                       for (final interval in shift.intervals)
                         _formatInterval(context, interval, use24Hour: use24Hour),
                     ];
-                    final code = shift.code?.trim() ?? '';
+                    final code = workListCode(shift, shift.title);
                     final coworkerCounts = <String, int>{};
                     for (final coworker in entry.coworkers) {
                       coworkerCounts.update(
@@ -732,18 +733,14 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         key: ValueKey(
                           'coworker-shift-${shift.id}-${entry.date}',
                         ),
-                        title: Text(
-                          shift.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        title: Text(shift.title),
                         subtitle: Padding(
                           padding: const EdgeInsets.only(top: 4),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(date),
-                              if (code.isNotEmpty) Text('Code · $code'),
+                              if (code != null) Text('Code · $code'),
                               if (times.length > 1) const Text('Split shift'),
                               for (final time in times) _DirectoryTimeRange(time),
                               const SizedBox(height: 4),
