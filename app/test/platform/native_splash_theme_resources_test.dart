@@ -51,14 +51,19 @@ void main() {
         final name = style.getAttribute('name')!;
         final theme = variants.keys.firstWhere(
           (variant) => name.startsWith('LaunchTheme$variant'),
-          orElse: () => 'Blue',
+          orElse: () => '',
         );
-        final value = variants[theme]!;
+        final value = variants[theme];
         final icon = style
             .findElements('item')
             .where((item) => item.getAttribute('name') == 'android:windowSplashScreenAnimatedIcon')
             .map((item) => item.innerText)
             .firstOrNull;
+        if (name == 'LaunchTheme') {
+          expect(icon, isNull, reason: 'Use the active launcher icon by default');
+          continue;
+        }
+        expect(value, isNotNull, reason: name);
         expect(
           icon,
           '@drawable/studyshift_splash_icon_$value',

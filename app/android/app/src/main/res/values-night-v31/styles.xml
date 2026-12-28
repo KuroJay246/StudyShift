@@ -3,7 +3,7 @@
     <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
         <item name="android:windowBackground">@drawable/launch_background</item>
         <item name="android:windowSplashScreenBackground">@color/studyshift_launch_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/studyshift_splash_icon_blue</item>
+        <!-- Let Android use the launching alias icon until the saved theme applies. -->
     </style>
     <style name="LaunchThemeBlueLight"><item name="android:windowSplashScreenBackground">@color/studyshift_launch_background_light</item><item name="android:windowSplashScreenAnimatedIcon">@drawable/studyshift_splash_icon_blue</item></style>
     <style name="LaunchThemeTealLight"><item name="android:windowSplashScreenBackground">@color/studyshift_launch_background_light</item><item name="android:windowSplashScreenAnimatedIcon">@drawable/studyshift_splash_icon_teal</item></style>
