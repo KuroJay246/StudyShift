@@ -62,6 +62,8 @@ class AppPreferences {
     this.secureScreenEnabled,
     this.hideSensitiveNotificationContent,
     this.shiftCheckIns = false,
+    this.weatherFollowLocation = false,
+    this.studyDayBefore = false,
     this.workDirectoryJson,
     this.personalizationJson,
     this.overtimeThresholdsByEmployer = const {},
@@ -93,6 +95,8 @@ class AppPreferences {
   final bool? secureScreenEnabled;
   final bool? hideSensitiveNotificationContent;
   final bool shiftCheckIns;
+  final bool weatherFollowLocation;
+  final bool studyDayBefore;
   final String? workDirectoryJson;
   final String? personalizationJson;
   final Map<String, int> overtimeThresholdsByEmployer;
@@ -187,6 +191,9 @@ class AppPreferences {
     weatherShowLastUpdated: _boolValue(values['weather_metric_last_updated']),
     secureScreenEnabled: _boolValue(values['secure_screen_enabled']) ?? false,
     shiftCheckIns: _boolValue(values['shift_check_ins']) ?? false,
+    weatherFollowLocation:
+        _boolValue(values['weather_follow_location']) ?? false,
+    studyDayBefore: _boolValue(values['study_day_before']) ?? false,
     hideSensitiveNotificationContent:
         _boolValue(values['hide_sensitive_notification_content']) ?? false,
     workDirectoryJson: values['work_directory'],
@@ -268,6 +275,10 @@ class PreferencesRepository {
       database.setPreference('schedule_mode', value.name);
   Future<void> setShiftCheckIns(bool value) =>
       database.setPreference('shift_check_ins', value.toString());
+  Future<void> setWeatherFollowLocation(bool value) =>
+      database.setPreference('weather_follow_location', value.toString());
+  Future<void> setStudyDayBefore(bool value) =>
+      database.setPreference('study_day_before', value.toString());
   Future<void> setWorkDirectory(WorkDirectoryPreferences value) =>
       database.setPreference('work_directory', value.encode());
   Future<void> setPlannerPersonalization(
@@ -295,11 +306,16 @@ class PreferencesRepository {
   Future<void> clearCalendarColor(CalendarColorCategory category) =>
       database.deletePreference('calendar_color_${category.name}');
 
-  Future<void> setWeatherEnabled(bool value) =>
-      database.setPreference('weather_enabled', value.toString());
+  Future<void> setWeatherEnabled(bool value) => database.transaction(() async {
+    if (!value) await setWeatherFollowLocation(false);
+    await database.setPreference('weather_enabled', value.toString());
+  });
 
-  Future<void> setWeatherLocation(String json) =>
-      database.setPreference('weather_location', json);
+  Future<void> setWeatherLocation(String json, {bool activate = true}) =>
+      database.transaction(() async {
+        if (activate) await setWeatherFollowLocation(false);
+        await database.setPreference('weather_location', json);
+      });
 
   Future<void> setWeatherLocations(String json) =>
       database.setPreference('weather_locations', json);

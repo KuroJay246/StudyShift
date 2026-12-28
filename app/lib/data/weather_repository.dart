@@ -105,13 +105,49 @@ WeatherPlace? _decodePlaceString(String? value) {
 }
 
 class WeatherRepository {
-  const WeatherRepository({required this.preferences, required this.service});
+  const WeatherRepository({
+    required this.preferences,
+    required this.service,
+    this.followPlace,
+  });
+
+  final Future<WeatherPlace> Function()? followPlace;
+
+  // A moving forecast is ephemeral. Never overwrite fixed places, store fixes,
+  // or serve a previous town's cached reading as the user's current area.
+  Future<WeatherReading?> _follow(bool Function()? isForeground) async {
+    Future<bool> allowed() async {
+      final current = await preferences.load();
+      return current.weatherEnabled == true &&
+          current.weatherFollowLocation &&
+          isForeground?.call() == true;
+    }
+
+    if (!await allowed()) return null;
+    final place = await followPlace!();
+    if (!await allowed()) return null;
+    final snapshot = await service.currentWeather(place);
+    if (!await allowed()) return null;
+    return WeatherReading(
+      place: place,
+      snapshot: snapshot,
+      fetchedAt: DateTime.now(),
+      isCached: false,
+    );
+  }
 
   final PreferencesRepository preferences;
   final OpenMeteoWeatherService service;
 
-  Future<WeatherReading?> load(AppPreferences appPreferences) async {
+  Future<WeatherReading?> load(
+    AppPreferences appPreferences, {
+    bool Function()? isForeground,
+  }) async {
     if (appPreferences.weatherEnabled != true) return null;
+    if (appPreferences.weatherFollowLocation) {
+      if (followPlace == null) throw const WeatherUnavailableException();
+      return _follow(isForeground);
+    }
     final place = _decodePlace(appPreferences.weatherLocationJson);
     if (place == null) return null;
 
@@ -120,6 +156,7 @@ class WeatherRepository {
       final fetchedAt = DateTime.now();
       final current = await preferences.load();
       if (current.weatherEnabled != true ||
+          current.weatherFollowLocation ||
           current.weatherLocationJson != appPreferences.weatherLocationJson) {
         return null;
       }
@@ -146,6 +183,7 @@ class WeatherRepository {
       // the latest successful snapshot even when settings haven't changed.
       final current = await preferences.load();
       if (current.weatherEnabled != true ||
+          current.weatherFollowLocation ||
           current.weatherLocationJson != appPreferences.weatherLocationJson) {
         return null;
       }

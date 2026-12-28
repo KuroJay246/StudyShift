@@ -147,7 +147,12 @@ class _TodayPageState extends ConsumerState<TodayPage>
       // A timer armed before sleep can miss the next wall-clock minute.
       _clockRefresh?.cancel();
       _scheduleClockRefresh();
-      _refreshWeatherIfDue();
+      if (ref.read(appPreferencesProvider).value?.weatherFollowLocation == true) {
+        // The weather provider refreshes a moving forecast on every resume.
+        _lastWeatherRefreshAttempt = _now();
+      } else {
+        _refreshWeatherIfDue();
+      }
       setState(() {});
     }
   }
@@ -421,13 +426,18 @@ class _TodayPageState extends ConsumerState<TodayPage>
           }
         });
         final pendingPlace = _pendingWeatherPlace;
+        final following = weatherPreferences?.weatherFollowLocation == true;
         final weatherPlaces = weatherPreferences?.weatherEnabled == true
             ? weatherPlacesFor(weatherPreferences!)
             : const <WeatherPlace>[];
         final activeWeatherPlace =
             pendingPlace ??
             weatherReadingValue?.place ??
-            _savedWeatherPlace(weatherPreferences);
+            (following ? null : _savedWeatherPlace(weatherPreferences));
+        if (following && activeWeatherPlace != null &&
+            !weatherPlaces.any((place) => _sameWeatherPlace(place, activeWeatherPlace))) {
+          weatherPlaces.insert(0, activeWeatherPlace);
+        }
         final waitingForWeatherPlace =
             pendingPlace != null &&
             (weatherReadingValue == null ||
@@ -476,12 +486,12 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     )
                   : weatherReading.when(
                       loading: () => const _WeatherLoadingSummary(),
-                      error: (_, _) => activeWeatherPlace == null
+                      error: (_, _) => activeWeatherPlace == null && !following
                           ? _WeatherSetupSummary(
                               onTap: () => _openWeatherSettings(context),
                             )
                           : _WeatherUnavailableSummary(
-                              placeName: activeWeatherPlace.name,
+                              placeName: activeWeatherPlace?.name ?? 'Current area',
                               onTap: _invalidateWeatherReading,
                             ),
                       data: (reading) => reading == null
@@ -581,6 +591,13 @@ class _TodayPageState extends ConsumerState<TodayPage>
                               weatherPlaces.length < 2
                           ? null
                           : (direction) {
+                              if (following) {
+                                final index = weatherPlaces.indexWhere(
+                                  (place) => _sameWeatherPlace(place, activeWeatherPlace),
+                                );
+                                _selectWeatherPlace(weatherPlaces[(index + direction) % weatherPlaces.length]);
+                                return;
+                              }
                               final place = cycleWeatherPlace(
                                 weatherPreferences!,
                                 activeWeatherPlace,

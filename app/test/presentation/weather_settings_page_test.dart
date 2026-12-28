@@ -280,6 +280,71 @@ void main() {
     }
   });
 
+  testWidgets('follow asks once and refreshes without prompting on resume', (
+    tester,
+  ) async {
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'requestFollowPermission') return null;
+      if (calls.length > 2) {
+        throw PlatformException(code: 'location_permission_denied');
+      }
+      return {'latitude': 12.5, 'longitude': -58.5, 'areaName': 'North'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final service = _WeatherService();
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        openMeteoWeatherServiceProvider.overrideWith((ref) => service),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: const WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final toggle = find.text('Follow my location');
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(find.text('Follow location'));
+    await tester.pumpAndSettle();
+    expect(calls, ['requestFollowPermission', 'getForegroundLocation']);
+    expect(service.forecasts, 1);
+    expect(
+      (await PreferencesRepository(database).load()).weatherLocationJson,
+      isNull,
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(calls, [
+      'requestFollowPermission',
+      'getForegroundLocation',
+      'getForegroundLocation',
+    ]);
+    expect(service.forecasts, 1);
+    expect(find.text('Current area unavailable'), findsOneWidget);
+  });
+
   testWidgets('location is requested only after consent and then saved', (
     tester,
   ) async {

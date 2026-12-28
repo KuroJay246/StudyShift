@@ -46,6 +46,15 @@ class PlannedReminder {
   DateTime get eventStart => intervals.first.start;
 }
 
+Iterable<int> _eventOffsets(ScheduleItem item, bool studyDayBefore) sync* {
+  final offset = item.reminderMinutesBefore;
+  if (offset == null) return;
+  yield offset;
+  if (studyDayBefore && item.kind == ScheduleKind.deadline && offset < 1440) {
+    yield 1440;
+  }
+}
+
 class ReminderPlanner {
   const ReminderPlanner(this.engine);
   final ScheduleEngine engine;
@@ -110,6 +119,7 @@ class ReminderPlanner {
     List<ScheduleItem> items,
     DateTime now, {
     Set<(String, CivilDate)> started = const {},
+    bool studyDayBefore = false,
   }) {
     final today = CivilDate.fromDateTime(now);
     final occurrences = engine.expand(items, today, today.addDays(32));
@@ -119,8 +129,9 @@ class ReminderPlanner {
       if (item.isCompleted || started.contains((item.id, occurrence.date))) {
         continue;
       }
-      final minutesBefore = item.reminderMinutesBefore;
-      if (minutesBefore == null || item.hasNoTime || item.timeZoneId == null) {
+      if (item.reminderMinutesBefore == null ||
+          item.hasNoTime ||
+          item.timeZoneId == null) {
         continue;
       }
       final resolved = engine.resolveOccurrence(occurrence);
@@ -129,18 +140,20 @@ class ReminderPlanner {
         continue;
       }
       final start = resolved.intervals.first.start;
-      final trigger = start.subtract(Duration(minutes: minutesBefore));
-      if (!trigger.isAfter(now)) continue;
-      planned.add(
-        PlannedReminder(
-          key:
-              '${item.id}|${occurrence.date}|${start.toUtc().millisecondsSinceEpoch}|$minutesBefore',
-          item: item,
-          occurrenceDate: occurrence.date,
-          triggerAt: trigger,
-          intervals: resolved.intervals,
-        ),
-      );
+      for (final minutesBefore in _eventOffsets(item, studyDayBefore)) {
+        final trigger = start.subtract(Duration(minutes: minutesBefore));
+        if (!trigger.isAfter(now)) continue;
+        planned.add(
+          PlannedReminder(
+            key:
+                '${item.id}|${occurrence.date}|${start.toUtc().millisecondsSinceEpoch}|$minutesBefore',
+            item: item,
+            occurrenceDate: occurrence.date,
+            triggerAt: trigger,
+            intervals: resolved.intervals,
+          ),
+        );
+      }
     }
     planned.sort((a, b) => a.triggerAt.compareTo(b.triggerAt));
     return planned.take(maxPending).toList(growable: false);
@@ -242,6 +255,7 @@ class LocalReminderService {
   bool? use24HourTime;
   String? defaultEmployerName;
   bool shiftCheckIns = false;
+  bool studyDayBefore = false;
   List<WorkSession> sessions = const [];
   final StreamController<ReminderDestination> _destinations =
       StreamController<ReminderDestination>.broadcast();
@@ -433,7 +447,12 @@ class LocalReminderService {
       }
     }
     final planned = [
-      ...planner.plan(items, instant, started: started),
+      ...planner.plan(
+        items,
+        instant,
+        started: started,
+        studyDayBefore: studyDayBefore,
+      ),
       ...checkIns.values.where((alert) => alert.triggerAt.isAfter(instant)),
     ]..sort((a, b) => a.triggerAt.compareTo(b.triggerAt));
     final requestsByPayload = <String, PendingNotificationRequest>{
@@ -531,16 +550,19 @@ class LocalReminderService {
       return false;
     }
     final start = resolution.intervals.first.start;
-    final trigger = start.subtract(
-      Duration(minutes: item.reminderMinutesBefore!),
-    );
+    final offset = int.tryParse(parts.last);
+    if (offset == null ||
+        !_eventOffsets(item, studyDayBefore).contains(offset)) {
+      return false;
+    }
+    final trigger = start.subtract(Duration(minutes: offset));
     if (now.isBefore(trigger) || !now.isBefore(resolution.intervals.last.end)) {
       return false;
     }
     final currentKey =
-        '${item.id}|$date|${start.toUtc().millisecondsSinceEpoch}|${item.reminderMinutesBefore}';
+        '${item.id}|$date|${start.toUtc().millisecondsSinceEpoch}|$offset';
     return key == currentKey &&
-        body == _reminderBody(item, resolution.intervals);
+        body == _reminderBody(item, resolution.intervals, offset);
   }
 
   String _title(ScheduleItem item) {
@@ -618,9 +640,18 @@ class LocalReminderService {
 
   String _body(PlannedReminder reminder) => hideSensitiveContent
       ? 'Open StudyShift for details.'
-      : reminder.checkIn ?? _reminderBody(reminder.item, reminder.intervals);
+      : reminder.checkIn ??
+            _reminderBody(
+              reminder.item,
+              reminder.intervals,
+              reminder.eventStart.difference(reminder.triggerAt).inMinutes,
+            );
 
-  String _reminderBody(ScheduleItem item, List<ResolvedInterval> intervals) {
+  String _reminderBody(
+    ScheduleItem item,
+    List<ResolvedInterval> intervals,
+    int offset,
+  ) {
     if (hideSensitiveContent) return 'Open StudyShift for details.';
     final date = CivilDate.fromDateTime(intervals.first.start);
     final twentyFourHour =
@@ -635,6 +666,9 @@ class LocalReminderService {
     }
 
     final startTime = time(intervals.first.start);
+    if (item.kind == ScheduleKind.deadline && offset == 1440) {
+      return 'Exam in 24 hours · $date · $startTime';
+    }
     if (item.kind == ScheduleKind.work ||
         item.kind == ScheduleKind.classSession) {
       final type = item.kind == ScheduleKind.classSession

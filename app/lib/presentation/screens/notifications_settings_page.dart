@@ -280,6 +280,30 @@ class _NotificationsSettingsPageState
                 },
               ),
             ),
+            const SizedBox(height: 8),
+            Card(
+              child: SwitchListTile.adaptive(
+                title: const Text('Day-before exam reminders'),
+                subtitle: const Text(
+                  'Get an extra alert 24 hours before an exam if you already set a reminder closer to the start.',
+                ),
+                value:
+                    ref.watch(appPreferencesProvider).value?.studyDayBefore ??
+                    false,
+                onChanged: (enabled) async {
+                  try {
+                    await ref
+                        .read(preferencesRepositoryProvider)
+                        .setStudyDayBefore(enabled);
+                    if (mounted) ref.invalidate(appPreferencesProvider);
+                  } catch (_) {
+                    if (mounted) {
+                      setState(() => _error = 'Could not save exam reminders.');
+                    }
+                  }
+                },
+              ),
+            ),
           ],
           if (_error != null) ...[
             const SizedBox(height: 16),

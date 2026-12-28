@@ -51,10 +51,21 @@ class MainActivity : FlutterActivity() {
     private var applyLauncherIconAfterLeaving = false
     private var pendingLocationResult: MethodChannel.Result? = null
     private val locationRequestCode = 7210
+    private val followPermissionCode = 7211
+    private var foreground = false
+    private var cancelForegroundFix: (() -> Unit)? = null
+
+    override fun onPause() {
+        foreground = false
+        cancelForegroundFix?.invoke()
+        super.onPause()
+    }
+
     private val locationHandler = Handler(Looper.getMainLooper())
 
     override fun onResume() {
         super.onResume()
+        foreground = true
         UpdateInstallStatusReceiver.dismissUpdateNotice(this)
     }
 
@@ -539,6 +550,15 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getApproximateLocation" -> requestApproximateLocation(result)
+                    "requestFollowPermission" -> requestApproximateLocation(result, permissionOnly = true)
+                    "getForegroundLocation" -> {
+                        if (!foreground || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                            result.error("location_permission_denied", "Foreground location unavailable.", null)
+                        } else {
+                            cancelForegroundFix?.invoke()
+                            resolveApproximateLocation(result, following = true)
+                        }
+                    }
                     "hasApproximateLocationPermission" -> result.success(
                         checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
                             PackageManager.PERMISSION_GRANTED
@@ -983,17 +1003,17 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun requestApproximateLocation(result: MethodChannel.Result) {
+    private fun requestApproximateLocation(result: MethodChannel.Result, permissionOnly: Boolean = false) {
         if (pendingLocationResult != null) {
             result.error("location_request_in_progress", "A location request is already running.", null)
             return
         }
         if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             pendingLocationResult = result
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), locationRequestCode)
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), if (permissionOnly) followPermissionCode else locationRequestCode)
             return
         }
-        resolveApproximateLocation(result)
+        if (permissionOnly) result.success(null) else resolveApproximateLocation(result)
     }
 
     @Deprecated("Use the Android permission result APIs")
@@ -1003,18 +1023,18 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != locationRequestCode) return
+        if (requestCode != locationRequestCode && requestCode != followPermissionCode) return
         val result = pendingLocationResult ?: return
         pendingLocationResult = null
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            resolveApproximateLocation(result)
+            if (requestCode == followPermissionCode) result.success(null) else resolveApproximateLocation(result)
         } else {
             result.error("location_permission_denied", "Approximate location permission was denied.", null)
         }
     }
 
     @Suppress("MissingPermission")
-    private fun resolveApproximateLocation(result: MethodChannel.Result) {
+    private fun resolveApproximateLocation(result: MethodChannel.Result, following: Boolean = false) {
         val manager = getSystemService(LOCATION_SERVICE) as LocationManager
         val providers = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1030,7 +1050,11 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        var completed = false
         fun respond(location: Location?) {
+            if (completed) return
+            completed = true
+            if (following) cancelForegroundFix = null
             if (location == null || !isFreshWeatherFix(
                     location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
                 )
@@ -1053,10 +1077,12 @@ class MainActivity : FlutterActivity() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            var completed = false
+            val signal = android.os.CancellationSignal()
             val timeout = Runnable {
                 if (!completed) {
                     completed = true
+                    if (following) cancelForegroundFix = null
+                    signal.cancel()
                     result.error(
                         "location_timeout",
                         "Could not get a location fix. Choose a place manually.",
@@ -1065,9 +1091,12 @@ class MainActivity : FlutterActivity() {
                 }
             }
             locationHandler.postDelayed(timeout, 12_000)
-            manager.getCurrentLocation(provider, null, mainExecutor) { location ->
-                if (completed) return@getCurrentLocation
-                completed = true
+            if (following) cancelForegroundFix = {
+                locationHandler.removeCallbacks(timeout)
+                signal.cancel()
+                respond(null)
+            }
+            manager.getCurrentLocation(provider, signal, mainExecutor) { location ->
                 locationHandler.removeCallbacks(timeout)
                 respond(location)
             }
@@ -1080,6 +1109,11 @@ class MainActivity : FlutterActivity() {
                 manager.removeUpdates(this)
                 respond(location)
             }
+        }
+        if (following) cancelForegroundFix = {
+            locationHandler.removeCallbacksAndMessages(listener)
+            manager.removeUpdates(listener)
+            respond(null)
         }
         manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
         locationHandler.postAtTime(

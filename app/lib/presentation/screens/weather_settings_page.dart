@@ -40,11 +40,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     final preferences = ref.watch(appPreferencesProvider).value;
     final enabled = preferences?.weatherEnabled == true;
     final locationJson = preferences?.weatherLocationJson;
-    final location = _decodeSavedLocation(locationJson);
+    final following = enabled && preferences?.weatherFollowLocation == true;
     final savedPlaces = _savedPlaces(preferences);
-    final reading = enabled && location != null
+    final reading = enabled && (following || locationJson != null)
         ? ref.watch(weatherReadingProvider)
         : null;
+    final location = following
+        ? reading?.asData?.value?.place
+        : _decodeSavedLocation(locationJson);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Local weather')),
@@ -112,7 +115,13 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                             )
                           : const Icon(Icons.refresh_rounded),
                     ),
-              subtitle: location == null
+              subtitle: following
+                  ? Text(
+                      reading?.hasError == true
+                          ? 'Current area unavailable'
+                          : location?.label ?? 'Checking your area…',
+                    )
+                  : location == null
                   ? const Text('No area selected')
                   : Text(
                       location.name == 'Current area'
@@ -123,12 +132,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                     ),
             ),
           ),
-          if (location != null && enabled) ...[
+          if (reading != null) ...[
             const SizedBox(height: 12),
-            reading!.when(
+            reading.when(
               loading: () => const LinearProgressIndicator(),
               error: (_, _) => Text(
-                'Weather could not be refreshed. Your saved schedule is unaffected.',
+                following
+                    ? 'Check location access and your connection, then refresh or select a saved place.'
+                    : 'Weather could not be refreshed. Your saved schedule is unaffected.',
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
               data: (value) => value == null
@@ -170,6 +181,15 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   trailing: const Icon(Icons.add_rounded),
                   onTap: _saving ? null : _search,
                 ),
+                const Divider(height: 1),
+                SwitchListTile.adaptive(
+                  title: const Text('Follow my location'),
+                  subtitle: const Text(
+                    'Update the forecast for your approximate area while StudyShift is open. Selecting a fixed place stops following.',
+                  ),
+                  value: following,
+                  onChanged: _saving ? null : _setFollowing,
+                ),
               ],
             ),
           ),
@@ -188,7 +208,9 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
             ),
             const SizedBox(height: 4),
             RadioGroup<String>(
-              groupValue: location == null ? null : _placeKey(location),
+              groupValue: following || location == null
+                  ? null
+                  : _placeKey(location),
               onChanged: (key) {
                 if (_saving || key == null) return;
                 final selected = savedPlaces.where(
@@ -444,10 +466,81 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       await repository.setWeatherEnabled(true);
       ref.invalidate(appPreferencesProvider);
       ref.invalidate(weatherReadingProvider);
-      if (mounted) setState(() => _places = const []);
+      if (mounted) {
+        setState(() => _places = const []);
+        if (activate) await _showForecast();
+      }
     } on Object {
       if (mounted) {
         setState(() => _message = 'The weather place could not be saved.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _showForecast() async {
+    if (!_pageController.hasClients) return;
+    await _pageController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Future<void> _setFollowing(bool follow) async {
+    if (follow) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Follow your approximate location?'),
+          content: const Text(
+            'When StudyShift opens or weather refreshes in the foreground, '
+            'approximate coordinates go to Open-Meteo for the forecast. '
+            'Android may use a geocoding service to name the area. '
+            'StudyShift keeps no location history. Your saved places stay fixed.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Follow location'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    setState(() {
+      _saving = true;
+      _message = null;
+    });
+    try {
+      final repository = ref.read(preferencesRepositoryProvider);
+      if (follow) {
+        await ref
+            .read(approximateWeatherLocationProvider)
+            .requestFollowPermission();
+        if (!mounted) return;
+        await repository.setWeatherEnabled(true);
+      }
+      await repository.setWeatherFollowLocation(follow);
+      if (mounted) {
+        ref.invalidate(appPreferencesProvider);
+        if (follow) await _showForecast();
+      }
+    } on PlatformException {
+      if (mounted) {
+        setState(
+          () => _message = 'Allow approximate location in Android settings or choose a fixed place.',
+        );
+      }
+    } on Object {
+      if (mounted) {
+        setState(() => _message = 'Could not change location following.');
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -555,6 +648,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         } else {
           await repository.setWeatherLocation(
             jsonEncode(_placeToJson(places.first)),
+            activate: false,
           );
         }
       }

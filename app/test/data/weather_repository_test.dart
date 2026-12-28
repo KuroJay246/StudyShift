@@ -61,6 +61,65 @@ void main() {
     );
   }
 
+  test('following is optional and never persists moving forecasts', () async {
+    await configure(enabled: true);
+    final fixed = await preferences.load();
+    expect(fixed.weatherFollowLocation, isFalse);
+    await repository.load(fixed);
+    final cached = (await preferences.load()).weatherSnapshotJson;
+    await preferences.setWeatherFollowLocation(true);
+    final settings = await preferences.load();
+    var fixes = 0;
+    final moving = WeatherRepository(
+      preferences: preferences,
+      service: service,
+      followPlace: () async => WeatherPlace(
+        name: 'Area ${++fixes}',
+        label: 'Approximate',
+        latitude: 14,
+        longitude: -60,
+      ),
+    );
+    expect(await moving.load(settings, isForeground: () => false), isNull);
+    expect(fixes, 0);
+    for (var i = 1; i <= 2; i++) {
+      final forecast = await moving.load(settings, isForeground: () => true);
+      expect(forecast?.place.name, 'Area $i');
+    }
+    final saved = await preferences.load();
+    expect(saved.weatherLocationJson, fixed.weatherLocationJson);
+    expect(saved.weatherLocationsJson, isNull);
+    expect(saved.weatherSnapshotJson, cached);
+    service.shouldFail = true;
+    await expectLater(
+      moving.load(settings, isForeground: () => true),
+      throwsA(isA<SocketException>()),
+    );
+    await preferences.setWeatherLocation(fixed.weatherLocationJson!);
+    expect((await preferences.load()).weatherFollowLocation, isFalse);
+    expect(await moving.load(settings, isForeground: () => true), isNull);
+    expect(fixes, 3);
+  });
+
+  test('opting out during a fix prevents sharing coordinates', () async {
+    await preferences.setWeatherEnabled(true);
+    await preferences.setWeatherFollowLocation(true);
+    final moving = WeatherRepository(
+      preferences: preferences,
+      service: service,
+      followPlace: () async {
+        await preferences.setWeatherEnabled(false);
+        return place;
+      },
+    );
+    expect(
+      await moving.load(await preferences.load(), isForeground: () => true),
+      isNull,
+    );
+    expect(service.requestCount, 0);
+    expect((await preferences.load()).weatherFollowLocation, isFalse);
+  });
+
   test('disabled weather never makes a provider request', () async {
     await configure(enabled: false);
 

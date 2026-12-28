@@ -20,10 +20,16 @@ class ApproximateWeatherLocationBridge {
     }
   }
 
-  Future<WeatherPlace> currentPlace() async {
-    final value = await _channel.invokeMapMethod<String, Object?>(
-      'getApproximateLocation',
-    );
+  Future<void> requestFollowPermission() async {
+    await _channel.invokeMethod<void>('requestFollowPermission');
+  }
+
+  Future<WeatherPlace> currentPlace() => _read('getApproximateLocation');
+
+  Future<WeatherPlace> foregroundPlace() => _read('getForegroundLocation');
+
+  Future<WeatherPlace> _read(String method) async {
+    final value = await _channel.invokeMapMethod<String, Object?>(method);
     final latitude = (value?['latitude'] as num?)?.toDouble();
     final longitude = (value?['longitude'] as num?)?.toDouble();
     if (latitude == null ||

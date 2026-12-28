@@ -496,6 +496,7 @@ void main() {
     expect(find.text('Schedule reminder channel'), findsOneWidget);
     expect(find.text('Blocked in Android settings'), findsOneWidget);
     expect(find.text('Manage reminder notifications'), findsOneWidget);
+    expect(find.text('Day-before exam reminders'), findsNothing);
 
     await tester.tap(find.text('Manage reminder notifications'));
     await tester.pumpAndSettle();
@@ -518,6 +519,13 @@ void main() {
           .shiftCheckIns,
       isTrue,
     );
+    final exams = find.text('Day-before exam reminders');
+    await tester.ensureVisible(exams);
+    await tester.tap(exams);
+    await tester.pumpAndSettle();
+    final saved = await container.read(preferencesRepositoryProvider).load();
+    expect(saved.studyDayBefore, isTrue);
+    expect(saved.shiftCheckIns, isTrue);
     debugDefaultTargetPlatformOverride = previousPlatform;
   });
 

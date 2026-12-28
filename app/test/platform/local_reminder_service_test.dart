@@ -17,6 +17,90 @@ void main() {
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
 
   test(
+    'day-before exam alert is optional, private and independently cancelled',
+    () async {
+      final exam = ScheduleItem(
+        id: 'qa-exam',
+        title: 'Mathematics',
+        kind: ScheduleKind.deadline,
+        startDate: CivilDate(2096, 12, 28),
+        timeZoneId: 'America/Barbados',
+        reminderMinutesBefore: 15,
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+      );
+      final now = DateTime.utc(2096, 12, 26);
+      final pending = <int, Map<String, Object?>>{};
+      var issued = 0;
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'initialize':
+          case 'areNotificationsEnabled':
+          case 'canScheduleExactNotifications':
+            return true;
+          case 'pendingNotificationRequests':
+            return pending.values.toList();
+          case 'getActiveNotifications':
+            return const <Map<String, Object?>>[];
+          case 'zonedSchedule':
+            issued++;
+            final args = call.arguments as Map;
+            pending[args['id'] as int] = {
+              for (final key in ['id', 'title', 'body', 'payload'])
+                key: args[key],
+            };
+          case 'cancel':
+            pending.remove(call.arguments['id']);
+        }
+        return null;
+      });
+      final service = LocalReminderService(use24HourTime: true);
+      await service.reconcile([exam], now: now);
+      final regular = pending.values.single;
+      service.studyDayBefore = true;
+      await service.reconcile([exam], now: now);
+      await service.reconcile([exam], now: now);
+      expect(issued, 2);
+      expect(pending, hasLength(2));
+      final early = pending.values.singleWhere((a) => a != regular);
+      expect(early['body'], 'Exam in 24 hours · 2096-12-28 · 09:00');
+      final payload = early['payload'] as String;
+      expect(Uri.decodeComponent(payload), endsWith('|1440'));
+      expect(
+        ReminderDestination.parse(payload)?.resolve([exam])?.date,
+        exam.startDate,
+      );
+      final delayed = DateTime.utc(2096, 12, 27, 13, 1);
+      await service.reconcile([exam], now: delayed);
+      expect(pending, hasLength(2));
+      service.studyDayBefore = false;
+      await service.reconcile([exam], now: delayed);
+      expect(pending.values.single, regular);
+      service.studyDayBefore = true;
+      await service.reconcile([
+        exam.copyWith(reminderMinutesBefore: 1440),
+      ], now: now);
+      expect(pending.values.single['payload'], payload);
+      await service.reconcile([
+        exam.copyWith(reminderMinutesBefore: null),
+      ], now: now);
+      expect(pending, isEmpty);
+      service.hideSensitiveContent = true;
+      await service.reconcile([exam], now: now);
+      expect(pending, hasLength(2));
+      for (final alert in pending.values) {
+        expect(alert['title'], 'StudyShift reminder');
+        expect(alert['body'], 'Open StudyShift for details.');
+      }
+      await service.reconcile([exam.copyWith(isCompleted: true)], now: now);
+      expect(pending, isEmpty);
+    },
+  );
+
+  test(
     'shift check-ins follow the saved occurrence and cancel on early finish',
     () async {
       final day = CivilDate(2026, 12, 28);

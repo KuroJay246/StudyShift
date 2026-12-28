@@ -123,13 +123,25 @@ final weatherRepositoryProvider = Provider<WeatherRepository>(
   (ref) => WeatherRepository(
     preferences: ref.watch(preferencesRepositoryProvider),
     service: ref.watch(openMeteoWeatherServiceProvider),
+    followPlace: ref.watch(approximateWeatherLocationProvider).foregroundPlace,
   ),
 );
 
 final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
   final preferences = await ref.watch(appPreferencesProvider.future);
+  if (!ref.mounted) return null;
+  if (preferences.weatherEnabled == true && preferences.weatherFollowLocation) {
+    final listener = AppLifecycleListener(onResume: () => ref.invalidateSelf());
+    ref.onDispose(listener.dispose);
+    return ref.read(weatherRepositoryProvider).load(
+      preferences,
+      isForeground: () => ref.mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    );
+  }
   return ref.read(weatherRepositoryProvider).load(preferences);
-});
+  // A denied location must wait for a new foreground refresh, not backoff retries.
+}, retry: (_, _) => null);
 
 final approximateWeatherLocationProvider = Provider(
   (ref) => const ApproximateWeatherLocationBridge(),
@@ -303,6 +315,7 @@ final localReminderSyncProvider = Provider<void>((ref) {
       preferences.hideSensitiveNotificationContent ?? false;
   service.use24HourTime = preferences.use24HourTime;
   service.shiftCheckIns = preferences.shiftCheckIns;
+  service.studyDayBefore = preferences.studyDayBefore;
   service.sessions = sessions;
   service.defaultEmployerName = preferences.personalization.work.workplace;
 
