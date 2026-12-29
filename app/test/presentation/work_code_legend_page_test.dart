@@ -1123,6 +1123,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The call-out remains in history, without creating a new code card.
+    expect(find.text('Z9'), findsNothing);
+    expect(find.textContaining('Separate times from saved shifts'), findsNothing);
     await tester.tap(find.text('Coworkers'));
     await tester.pumpAndSettle();
 

@@ -81,6 +81,9 @@ List<ScheduleItem> _currentCodeObservationItems(
   }
   return items
       .where((item) {
+        // A one-off cover assignment is not evidence of a roster definition.
+        // Keep the original occurrence available to history and team lookups.
+        if (item.workCategory == WorkCategory.callOut) return false;
         if (item.kind != ScheduleKind.work) return true;
         final code = item.code?.trim();
         if (code == null || code.isEmpty) return true;

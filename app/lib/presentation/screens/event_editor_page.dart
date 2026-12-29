@@ -8,6 +8,7 @@ import '../../domain/schedule.dart';
 import '../../domain/planner_personalization.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
+import '../../domain/work_overtime.dart' show callOutOvertimeMultiplier;
 import '../../domain/work_occurrence_coworkers.dart';
 import '../../domain/work_details_text.dart';
 import '../../data/preferences_repository.dart';
@@ -1142,6 +1143,28 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                     }
                   },
                 ),
+              if (widget.kind == ScheduleKind.work &&
+                  _workCategory == WorkCategory.callOut)
+                ListenableBuilder(
+                  listenable: Listenable.merge([_employer, _title]),
+                  builder: (context, _) {
+                    final employer = preferences?.overtimeEmployerFor(
+                      employer: _employer.text,
+                      title: _title.text,
+                    );
+                    final rate = preferences?.callOutMultiplierForEmployer(employer) ??
+                        callOutOvertimeMultiplier;
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        '${workRateText(rate)} from the first hour, including extra time.',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    );
+                  },
+                ),
               if (widget.kind == ScheduleKind.deadline)
                 DropdownButtonFormField<DeadlineType>(
                   initialValue: _deadlineType,
@@ -1531,11 +1554,13 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         initialValue: _legendForCode(legends)?.id,
                         isExpanded: true,
                         menuMaxHeight: _dropdownMenuMaxHeight(context),
-                        decoration: const InputDecoration(
-                          labelText: 'Choose a saved shift code',
-                          helperText: 'Selecting a code fills its usual time and duties. You can still edit them.',
-                          helperMaxLines: 2,
-                        ),
+                        decoration: _workCategory == WorkCategory.callOut
+                            ? const InputDecoration(labelText: 'Shift code (optional)')
+                            : const InputDecoration(
+                                labelText: 'Choose a saved shift code',
+                                helperText: 'Selecting a code fills its usual time and duties. You can still edit them.',
+                                helperMaxLines: 2,
+                              ),
                         items: [
                           const DropdownMenuItem<String?>(
                             value: null,
@@ -1633,6 +1658,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                         label: const Text('Set up shift codes'),
                       ),
                     if (showRosterCodeFields &&
+                        _workCategory != WorkCategory.callOut &&
                         _code.text.isNotEmpty &&
                         _legendForCode(legends) == null)
                       Padding(

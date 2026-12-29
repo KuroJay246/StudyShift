@@ -353,7 +353,8 @@ class _OvertimeRuleDialogState extends State<_OvertimeRuleDialog> {
             decoration: const InputDecoration(
               labelText: 'Overtime multiplier',
               suffixText: '×',
-              helperText: 'Applies to hours above the standard limit.',
+              helperText: 'Applies above the standard daily hours.',
+              helperMaxLines: 3,
             ),
             validator: (value) {
               final multiplier = double.tryParse(value?.trim() ?? '');
@@ -373,7 +374,8 @@ class _OvertimeRuleDialogState extends State<_OvertimeRuleDialog> {
             decoration: const InputDecoration(
               labelText: 'Call-out multiplier',
               suffixText: '×',
-              helperText: 'Default for extra shifts worked on a day off.',
+              helperText: 'Applies from the first call-out hour, including extra time.',
+              helperMaxLines: 3,
             ),
             validator: (value) {
               final multiplier = double.tryParse(value?.trim() ?? '');

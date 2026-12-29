@@ -522,6 +522,7 @@ void main() {
 
     expect(find.text('Call-out'), findsOneWidget);
     expect(find.text('Add call-out'), findsOneWidget);
+    expect(find.textContaining('1.5\u00d7 from the first hour'), findsOneWidget);
     expect(find.text('Repeat weekly'), findsNothing);
     expect(
       find.text('This call-out entry is credited at time-and-a-half (1.5×).'),
