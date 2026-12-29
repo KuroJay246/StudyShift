@@ -2701,6 +2701,11 @@ class _ScheduleCollectionPageState
         var extraMinutesCounted = 0;
         var unscheduledShiftMinutes = 0;
         var callOutWorkMinutes = 0;
+        final callOutMinutesByRate = <double, int>{};
+        void countCallOut(double rate, int minutes) {
+          if (minutes <= 0) return;
+          callOutMinutesByRate[rate] = (callOutMinutesByRate[rate] ?? 0) + minutes;
+        }
         var doubleDayMinutes = 0;
 
         var overtimeMinutes = 0;
@@ -2808,7 +2813,14 @@ class _ScheduleCollectionPageState
             final key = '${entry.item.id}|${entry.date}';
             final isActive = startedSessionOccurrenceKeys.contains(key);
             final isCompleted = completedOccurrenceKeys.contains(key);
-            if (!isActive && !isCompleted) continue;
+            if (!isActive && !isCompleted) {
+              final extra = overtimeFor(entry);
+              if (extra > 0) {
+                unconfirmedOvertimeMinutes += extra;
+                pendingExtra.add((entry, extra));
+              }
+              continue;
+            }
             final scheduledCallOutMinutes = WorkHoursSummary.sumIntervalMinutes(
               entry.item.intervals,
             );
@@ -2819,20 +2831,21 @@ class _ScheduleCollectionPageState
                   sessions: workSessions,
                   now: now,
                 );
-            final workedMinutes = callOutRecordedWorkedMinutes(
+            final hours = CallOutHours(
+              doubleDay: overtimeByOccurrence[key]?.doubleDay == true,
               scheduledMinutes: isActive
                   ? elapsedMinutesFor(entry)
                   : scheduledCallOutMinutes,
               loggedExtraMinutes: overtimeFor(entry),
               actualMinutes: actualCallOutMinutes,
             );
-            callOutWorkMinutes += workedMinutes;
-            if (overtimeByOccurrence[key]?.doubleDay == true) {
-              doubleDayMinutes += doubleDayBaseMinutes(
-                scheduledMinutes: scheduledCallOutMinutes,
-                actualMinutes: workedMinutes,
-              );
-            }
+            callOutWorkMinutes += hours.totalMinutes;
+            doubleDayMinutes += hours.doubleDayMinutes;
+            countCallOut(
+              preferences?.callOutMultiplierForEmployer(overtimeEmployerFor(entry)) ??
+                  callOutOvertimeMultiplier,
+              hours.atCallOutRate,
+            );
           } else if (category == WorkCategory.overtime) {
             final occurrenceKey = '${entry.item.id}|${entry.date}';
             final isActive = startedSessionOccurrenceKeys.contains(
@@ -2891,6 +2904,15 @@ class _ScheduleCollectionPageState
           final minutes = session.workedDurationAt(now.toUtc()).inMinutes;
           if (session.category == WorkCategory.callOut) {
             callOutWorkMinutes += minutes;
+            final employer = preferences?.overtimeEmployerFor(
+              employer: session.employerName,
+              title: session.title,
+            );
+            countCallOut(
+              preferences?.callOutMultiplierForEmployer(employer) ??
+                  callOutOvertimeMultiplier,
+              minutes,
+            );
           } else {
             unscheduledShiftMinutes += minutes;
           }
@@ -2963,6 +2985,38 @@ class _ScheduleCollectionPageState
           return 'Not marked complete';
         }
 
+        String callOutBreakdown(EventOccurrence entry) {
+          final key = '${entry.item.id}|${entry.date}';
+          final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+            item: entry.item,
+            occurrenceDate: entry.date,
+            sessions: workSessions,
+            now: now,
+          );
+          final hours = CallOutHours(
+            scheduledMinutes: WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
+            loggedExtraMinutes: overtimeFor(entry),
+            actualMinutes: actual,
+            doubleDay: overtimeByOccurrence[key]?.doubleDay == true,
+          );
+          final rate = preferences?.callOutMultiplierForEmployer(overtimeEmployerFor(entry)) ??
+              callOutOvertimeMultiplier;
+          final label = actual != null
+              ? 'Tracked'
+              : completedOccurrenceKeys.contains(key) ? 'Total' : 'Estimated';
+          return [
+            'Rostered: ${_hoursLabel(hours.scheduledMinutes)}',
+            'Extra recorded: ${_hoursLabel(overtimeFor(entry))}',
+            if (hours.doubleDayMinutes > 0) ...[
+              '$label: ${_hoursLabel(hours.totalMinutes)}',
+              'Double day: ${_hoursLabel(hours.doubleDayMinutes)}',
+              if (hours.atCallOutRate > 0)
+                '${callOutRateLabel(rate)}: ${_hoursLabel(hours.atCallOutRate)}',
+            ] else
+              '$label: ${_hoursLabel(hours.totalMinutes)} at ${workRateText(rate)}',
+          ].join(' \u00b7 ');
+        }
+
         String? historyHoursLabel(EventOccurrence entry, bool reviewTime) {
           final training = entry.item.workCategory == WorkCategory.training;
           if (!isShift(entry) && !training) return null;
@@ -2980,6 +3034,9 @@ class _ScheduleCollectionPageState
             training ? trainingStatus(entry) : shiftStatus(entry),
             if (tracked != null)
               '${_hoursLabel(tracked)} tracked'
+            else if (entry.item.workCategory == WorkCategory.callOut &&
+                overtimeFor(entry) > 0 && completedOccurrenceKeys.contains('${entry.item.id}|${entry.date}'))
+              '${_hoursLabel(scheduled + overtimeFor(entry))} total'
             else if (!reviewTime && entry.item.intervals.isNotEmpty)
               '${_hoursLabel(scheduled)} rostered',
           ].join(' · ');
@@ -3059,7 +3116,7 @@ class _ScheduleCollectionPageState
                 if (item.workCategory == WorkCategory.callOut) 'Call-out',
                 shiftStatus(entry),
                 if (item.workCategory == WorkCategory.callOut)
-                  'Extra recorded: ${_hoursLabel(overtimeFor(entry))}',
+                  callOutBreakdown(entry),
                 ?overtimeHoursLabel(entry),
               ] else if (isWork && past)
                 ?historyHoursLabel(entry, reviewTime),
@@ -3299,8 +3356,11 @@ class _ScheduleCollectionPageState
                                   'Extra time counted',
                                   _hoursLabel(extraMinutesCounted),
                                 ),
-                              if (doubleDayMinutes > 0) ...[
+                              if (doubleDayMinutes > 0 || callOutMinutesByRate.isNotEmpty)
                                 ('Included in hours worked', null),
+                              for (final rate in callOutMinutesByRate.entries)
+                                (callOutRateLabel(rate.key), _hoursLabel(rate.value)),
+                              if (doubleDayMinutes > 0) ...[
                                 (
                                   'Double day · 2×',
                                   _hoursLabel(doubleDayMinutes),
@@ -3491,6 +3551,17 @@ class _ScheduleCollectionPageState
                 pendingReview(
                   '${_hoursLabel(unconfirmedOvertimeMinutes)} extra awaiting confirmation',
                   pendingExtra,
+                ),
+              if (activeFilter == 'Overtime' && callOutMinutesByRate.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    [
+                      for (final rate in callOutMinutesByRate.entries)
+                        '${callOutRateLabel(rate.key)}: ${_hoursLabel(rate.value)}',
+                    ].join('\n'),
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
                 ),
               if (activeFilter == 'Overtime' &&
                   (standardRateTopUpMinutes > 0 ||

@@ -1071,12 +1071,17 @@ void main() {
     await _tapDetailAction(tester, 'Add overtime hours');
     await tester.pumpAndSettle();
     expect(find.text('Call-out this extra time is for'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '5');
+    await tester.pumpAndSettle();
+    expect(find.text('9h'), findsNWidgets(2));
+    expect(find.textContaining('No top-up applies'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, '1');
     await tester.pumpAndSettle();
     expect(find.text('Scheduled call-out hours'), findsOneWidget);
     expect(find.text('Extra time logged'), findsOneWidget);
     expect(find.textContaining('credited'), findsNothing);
-    expect(find.textContaining('×'), findsNothing);
+    expect(find.text('Call-out at 1.5\u00d7'), findsOneWidget);
+    expect(find.text('Total hours'), findsOneWidget);
     expect(find.text('Estimated call-out credit'), findsNothing);
     await tester.tap(find.text('Save overtime'));
     await tester.pumpAndSettle();
@@ -1180,7 +1185,8 @@ void main() {
     expect(find.textContaining('Actual time worked'), findsNothing);
     expect(find.text('Call-out rate · Time-and-a-half'), findsNothing);
     expect(find.text('Call-out rate'), findsNothing);
-    expect(find.text('1.75×'), findsNothing);
+    expect(find.textContaining('Tracked: 4h at 1.75\u00d7'), findsOneWidget);
+    expect(find.textContaining('5h at 1.75\u00d7'), findsNothing);
     expect(find.textContaining('credited'), findsNothing);
     expect(tester.takeException(), isNull);
   });

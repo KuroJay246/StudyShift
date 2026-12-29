@@ -34,6 +34,33 @@ int callOutRecordedWorkedMinutes({
   return actualMinutes ?? scheduledMinutes + loggedExtraMinutes;
 }
 
+/// A call-out starts at its own rate, without filling the normal day.
+/// Double-day base minutes and call-out minutes are mutually exclusive.
+class CallOutHours {
+  CallOutHours({
+    required this.scheduledMinutes,
+    required int loggedExtraMinutes,
+    required int? actualMinutes,
+    required this.doubleDay,
+  }) : totalMinutes = callOutRecordedWorkedMinutes(
+         scheduledMinutes: scheduledMinutes,
+         loggedExtraMinutes: loggedExtraMinutes,
+         actualMinutes: actualMinutes,
+       );
+
+  final int scheduledMinutes;
+  final int totalMinutes;
+  final bool doubleDay;
+
+  int get doubleDayMinutes => doubleDay
+      ? doubleDayBaseMinutes(
+          scheduledMinutes: scheduledMinutes,
+          actualMinutes: totalMinutes,
+        )
+      : 0;
+  int get atCallOutRate => totalMinutes - doubleDayMinutes;
+}
+
 enum WorkOvertimeSubmissionStatus { draft, submitted }
 
 /// Parses the user's whole-hour and minute fields without decimal rounding.

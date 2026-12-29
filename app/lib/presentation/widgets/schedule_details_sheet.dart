@@ -870,6 +870,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         ) ??
         item.employerName?.trim();
     final detailEmployer = overtimeEmployerFor(detailItem);
+    final callOutRate = preferences?.callOutMultiplierForEmployer(detailEmployer) ??
+        callOutOvertimeMultiplier;
     final overtimeMultiplier = detailEmployer == null
         ? 1.5
         : preferences?.overtimeMultiplierForEmployer(detailEmployer) ?? 1.5;
@@ -964,11 +966,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         overtimeMinutes > 0 ||
         overtimeAdjustment?.doubleDay == true ||
         overtimeAdjustment?.mealAllowanceReceived == true;
-    final callOutWorkedMinutes = callOutRecordedWorkedMinutes(
+    final callOutHours = CallOutHours(
+      doubleDay: overtimeAdjustment?.doubleDay == true,
       scheduledMinutes: callOutScheduledMinutes,
       loggedExtraMinutes: overtimeMinutes,
       actualMinutes: callOutActualMinutes,
     );
+    final callOutWorkedMinutes = callOutHours.totalMinutes;
     final callOutHoursLabel = callOutHasTrackedTime
         ? _hoursText(callOutWorkedMinutes)
         : overtimeMinutes > 0
@@ -1211,7 +1215,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                         detailItem.workCategory == WorkCategory.callOut
                             ? null
                             : hoursSummary?.standardDayMinutes,
-                        overtimeMultiplier,
+                        detailItem.workCategory == WorkCategory.callOut
+                            ? callOutRate
+                            : overtimeMultiplier,
                         detailItem.workCategory == WorkCategory.callOut
                             ? WorkHoursSummary.sumIntervalMinutes(
                                 detailItem.intervals,
@@ -1327,7 +1333,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                                 WorkCategory.callOut
                                             ? null
                                             : hoursSummary?.standardDayMinutes,
-                                        overtimeMultiplier,
+                                        detailItem.workCategory == WorkCategory.callOut
+                                            ? callOutRate
+                                            : overtimeMultiplier,
                                         detailItem.workCategory ==
                                                 WorkCategory.callOut
                                             ? WorkHoursSummary.sumIntervalMinutes(
@@ -2133,6 +2141,11 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 'Double day \u00b7 ${_hoursText(doubleDayMinutes)} at 2\u00d7',
                               if (overtimeAdjustment.minutes > 0)
                                 '${_hoursText(overtimeAdjustment.minutes)} extra',
+                              if (detailItem.workCategory == WorkCategory.callOut &&
+                                  overtimeMinutes > 0 &&
+                                  callOutHours.atCallOutRate > 0)
+                                '${callOutHours.doubleDayMinutes > 0 ? "Extension" : pendingHours ? "Estimated" : callOutHasTrackedTime ? "Tracked" : "Total"}: '
+                                '${_hoursText(callOutHours.atCallOutRate)} at ${workRateText(callOutRate)}',
                               if (!overtimeAdjustment.doubleDay &&
                                   overtimeAdjustment.minutes == 0)
                                 'Meal allowance received',
@@ -3482,6 +3495,14 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
             .toDouble();
     final parsedMinutes = _actualExtraMinutes;
     final scheduledMinutes = widget.dailyScheduledMinutes;
+    final callOut = isCallOut
+        ? CallOutHours(
+            scheduledMinutes: scheduledMinutes,
+            loggedExtraMinutes: parsedMinutes ?? 0,
+            actualMinutes: widget.trackedMinutes,
+            doubleDay: _doubleDay,
+          )
+        : null;
     final combinedDailyOvertimeMinutes =
         widget.otherDailyOvertimeMinutes + (parsedMinutes ?? 0);
     final preview = parsedMinutes == null
@@ -3582,7 +3603,7 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                   ),
                 ],
               ),
-              if (preview == null) ...[
+              if (preview == null && callOut == null) ...[
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
@@ -3641,12 +3662,35 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                             : 'Daily extra including this entry',
                         value: _hoursText(combinedDailyOvertimeMinutes),
                       ),
-                      if (!isCallOut) ...[
+                      if (callOut != null) ...[
+                        if (callOut.doubleDayMinutes > 0)
+                          _OvertimeSummaryRow(
+                            label: 'Double day at 2\u00d7',
+                            value: _hoursText(callOut.doubleDayMinutes),
+                          ),
+                        const Divider(height: 16),
+                        _OvertimeSummaryRow(
+                          label: widget.trackedMinutes != null
+                              ? 'Tracked total'
+                              : widget.pendingHours ? 'Estimated total' : 'Total hours',
+                          value: _hoursText(callOut.totalMinutes),
+                          emphasized: true,
+                        ),
+                        if (callOut.atCallOutRate > 0)
+                          _OvertimeSummaryRow(
+                            label: callOutRateLabel(widget.overtimeMultiplier),
+                            value: _hoursText(callOut.atCallOutRate),
+                          ),
+                        const Text('Call-outs skip the regular daily threshold. No top-up applies.'),
+                      ] else if (preview != null) ...[
                         _OvertimeSummaryRow(
                           label: 'Daily extra credit preview',
                           value: _hoursText(preview.creditedAdditionalMinutes),
                         ),
                         if (widget.standardDayMinutes != null) ...[
+                          Text(
+                            'Top-up fills the gap to ${_hoursText(widget.standardDayMinutes!)} at your regular rate.',
+                          ),
                           _OvertimeSummaryRow(
                             label: 'Standard-rate top-up',
                             value: _hoursText(preview.standardRateTopUpMinutes),

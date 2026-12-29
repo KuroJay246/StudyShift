@@ -48,6 +48,13 @@ String formatInterval(
 bool preferenceUses24Hour(AppPreferences? preferences, BuildContext context) =>
     preferences?.use24HourTime ?? MediaQuery.alwaysUse24HourFormatOf(context);
 
+String workRateText(double multiplier) {
+  final rate = multiplier.toString().replaceFirst(RegExp(r'\.0$'), '');
+  return '$rate\u00d7';
+}
+
+String callOutRateLabel(double multiplier) => 'Call-out at ${workRateText(multiplier)}';
+
 String overtimeRateName(double multiplier) {
   if (multiplier == 1.5) return 'Time-and-a-half';
   final rate = multiplier.toString().replaceFirst(RegExp(r'\.0$'), '');
