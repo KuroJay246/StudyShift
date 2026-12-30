@@ -424,8 +424,22 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
           .formatMediumDate(createdAt.toLocal());
       return AlertDialog(
         title: const Text('Review this backup'),
-        content: Text(
-          'Created $date · $count ${count == 1 ? 'event' : 'events'} · $termCount ${termCount == 1 ? 'academic term' : 'academic terms'} · $legendCount ${legendCount == 1 ? 'roster code' : 'roster codes'} · $supervisorCount ${supervisorCount == 1 ? 'supervisor' : 'supervisors'} · $overtimeCount ${overtimeCount == 1 ? 'overtime entry' : 'overtime entries'} · $correctionCount ${correctionCount == 1 ? 'finish-time correction' : 'finish-time corrections'} · $coworkerCount ${coworkerCount == 1 ? 'shift coworker list' : 'shift coworker lists'} · $workSessionCount ${workSessionCount == 1 ? 'tracked shift time' : 'tracked shift times'}.\n\nOnly schedules and their linked details are restored. Your current app settings and widget setup stay as they are. Nothing changes until you choose.',
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Created $date · $count ${count == 1 ? 'event' : 'events'} · $termCount ${termCount == 1 ? 'academic term' : 'academic terms'} · $legendCount ${legendCount == 1 ? 'roster code' : 'roster codes'} · $supervisorCount ${supervisorCount == 1 ? 'supervisor' : 'supervisors'} · $overtimeCount ${overtimeCount == 1 ? 'overtime entry' : 'overtime entries'} · $correctionCount ${correctionCount == 1 ? 'finish-time correction' : 'finish-time corrections'} · $coworkerCount ${coworkerCount == 1 ? 'shift coworker list' : 'shift coworker lists'} · $workSessionCount ${workSessionCount == 1 ? 'tracked shift time' : 'tracked shift times'}.',
+            ),
+            const SizedBox(height: StudyShiftSpacing.x3),
+            const Text(
+              'This device keeps its settings and widget setup. '
+              'Check your pay period and overtime rules before comparing totals.',
+            ),
+            const SizedBox(height: StudyShiftSpacing.x3),
+            const Text('Nothing changes until you choose.'),
+          ],
         ),
         actions: [
           TextButton(

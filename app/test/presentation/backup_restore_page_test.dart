@@ -524,6 +524,16 @@ void main() {
         find.textContaining('Nothing changes until you choose.'),
         findsOneWidget,
       );
+      tester.view.physicalSize = const Size(320, 640);
+      await tester.pumpAndSettle();
+      final reminder = find.textContaining(
+        'Check your pay period and overtime rules before comparing totals.',
+      );
+      expect(reminder, findsOneWidget);
+      await tester.ensureVisible(reminder);
+      await tester.pumpAndSettle();
+      expect(reminder.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
 
       await tester.tap(find.text('Merge schedules'));
       await tester.pumpAndSettle();
