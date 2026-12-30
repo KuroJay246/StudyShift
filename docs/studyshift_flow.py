@@ -1,6 +1,6 @@
 """Build the integrated flow guide from this checkout. No app data or network access.
 
-python docs/studyshift_flow.py --revision "785f7912337c" --trace -
+python docs/studyshift_flow.py --revision "f1656cae3c57" --trace -
 Pass --trace PATH for a Markdown table relative to the docs directory.
 Requires reportlab and pypdf. Use --fonts to supply a directory of Segoe UI fonts.
 """
@@ -18,7 +18,7 @@ from reportlab.lib.colors import HexColor
 DOCS = Path(__file__).resolve().parent
 ROOT = DOCS.parent
 OUT = DOCS / "StudyShift-Integrated-Flow.pdf"
-DEFAULT = "785f7912337c"
+DEFAULT = "f1656cae3c57"
 # key | library (app/lib) | verified source anchor | related test (app/test)
 INDEX = """
 mode|presentation/app|class ModeSetupPage|presentation/mode_setup_page
@@ -70,6 +70,7 @@ doc|data/hour_evidence_repository|Future<void> save(|data/hour_evidence_reposito
 backup|presentation/screens/backup_restore_page|class BackupRestorePage|presentation/backup_restore_page
 encode|data/schedule_backup_restore_service|createBackup(|data/schedule_backup_restore
 decode|data/schedule_backup|Future<ScheduleBackup> decode(|data/schedule_backup
+links|data/schedule_backup_restore_service|Future<void> linkMissingEmployers(|data/employer_link_recovery
 restore|data/schedule_backup_restore_service|Future<ScheduleRestoreResult> restore(|data/schedule_backup_restore
 reset|presentation/screens/backup_restore_page|Future<void> _resetAppData()|presentation/backup_restore_page
 db|data/schedule_database|int get schemaVersion|data/schedule_repository
@@ -121,7 +122,7 @@ C4 r team 5 Inspect references|Read roster links, or open Hours for the time bre
 A1 a start 0 Open the occurrence|Choose whether to track actual time or record completion without a timer.
 B1 s session 0 Active session|Keep the actual start. Reopen by item and date after returning to the app.
 C1 s pause 0 Pause and resume|Pause when work stops. Resume to start the next actual interval.
-A2 r detail 0 Completion only|An untimed marker can show completion while tracked time stays unknown.
+A2 r detail 0 Completion only|Untracked hours stay estimated. If the marker precedes the shift, check the date and prior correction.
 B2 q tracked 0 Did you pause?|Keep tracking through a roster gap if still working. At finish, count time outside planned blocks separately.
 C2 r tracked 0 Exclude the pause|Pause when you stop. Resume when work restarts, or finish if you are done.
 A3 w correct 0 Correct an error|Review the start or finish. Save a correction to recalculate, or cancel to keep the recorded times.
@@ -142,7 +143,7 @@ A3 r detail 2 Refresh visible records|Today, Calendar, Work and Study open the c
 B3 n snapshot 0 Widget snapshot v8|Publish a complete derived snapshot with its generation time and next changes.
 C3 q alarms 0 Eligible and permitted?|Check timing, completion and permissions. Skip blocked or obsolete reminders.
 A4 w publish 0 Defer widget refresh|When an input is missing, retain the prior snapshot. Rebuild when data returns.
-B4 n widget 0 Request launcher redraw|Eight providers read cached data. A tap can return to the relevant app view.
+B4 n widget 0 Request launcher redraw|If one update fails, try the other widgets and the next refresh. Taps can open the relevant app view.
 C4 n refill 0 Queue and refill|Plan up to 60 entries across 32 days. Android controls background execution.
 ""","B1-A1:No B1-C1:Yes C1~C2 C1~B2 C1~A2 A2~A3 B2-B3:Yes B3-B4 C2~C3 C3-C4:Yes B2~A4:No C3-C2:No"),
 ("Explain a shared assignment", "Each link needs direct evidence within an employer and date. Different shift codes can share one reference without sharing every duty.",
@@ -203,10 +204,10 @@ A2 s encode 0 Encode saved records|Include linked work, evidence, profiles and s
 B2 q decode 0 Valid and supported?|Check the passphrase, version and links. An invalid backup leaves local data intact.
 C2 q reset 0 Confirm reset explicitly?|Use the dedicated confirmation dialog. Cancel to keep schedules and settings.
 A3 q backup 0 Did the file save?|Wait for the picker and write result. Cancellation is not success.
-B3 q restore 0 Confirm the scope?|Review merge or replacement. Cancel to keep all existing records.
+B3 q links 0 Confirm the scope?|Choose merge, replace or eligible employer links only. Review the shifts or cancel to keep local records.
 C3 s reset 0 Reset the local database|After confirmation, clear schedules and app settings on this device.
 A4 r backup 0 File saved|Report success only after a completed write. On failure, choose a destination again.
-B4 s restore 4 Restore transaction|Commit supported records together. On failure, roll back and return to review.
+B4 s restore 4 Apply in one transaction|Recheck selected links. Preserve local hours in link mode. On failure, roll back and review again.
 C4 a mode 1 Return to setup|Following a successful reset, choose a mode again. Handle an error before retrying.
 ""","A1-A2 A2-A3 A3-A4:Yes A3-A1:No B1-B2 B2-B3:Yes B2-B1:No B3-B4:Yes B3-B1:No C1-C2 C2-C3:Yes C2-C1:No C3-C4:Success"),
 ("See commitments together", "Calendar reads work, academic and personal commitments in the selected mode. Only an explicit edit can change a record.",
@@ -462,7 +463,7 @@ def footer(note,revision):
         segment([(xx,800),(xx+32,800)],SLATE if dash else BLUE,1.5,dash)
         text(xx+42,804,label,11,'Semibold',SLATE)
     segment([(M,817),(W-M,817)])
-    text(M,841,f'Source   /   {revision}     •     Android Review 62276 reference',11,'Semibold',SLATE,650)
+    text(M,841,f'Source   /   {revision}     •     Android Review 0.5.0 +62277 reference',11,'Semibold',SLATE,650)
     text(W-M,841,'Source map only    /    Runtime and release acceptance remain separate',11,'Regular',SLATE,450,'right')
 
 def table():
@@ -482,7 +483,7 @@ def run(args):
     index=validate_inputs()
     for font,name in [('Regular','segoeui'),('Semibold','seguisb'),('Bold','segoeuib'),('Brand','segoeuiz')]:
         pdfmetrics.registerFont(TTFont(font,str(args.fonts/(name+'.ttf'))))
-    trace=['## Integrated application flow trace', '', f'Source revision **{args.revision}**. Android Review 62276 is a reference build. Each test link identifies related coverage only. See [Android observations](ROUTE_COVERAGE_MATRIX.md) for tested paths. No runtime or release pass is implied. Proposed nodes link to the current boundary, without claiming implementation.', '']
+    trace=['## Integrated application flow trace', '', f'Source revision **{args.revision}**. Android Review 0.5.0 +62277 is a reference build. Each test link identifies related coverage only. See [Android observations](ROUTE_COVERAGE_MATRIX.md) for tested paths. No runtime or release pass is implied. Proposed nodes link to the current boundary, without claiming implementation.', '']
     c=canvas.Canvas(str(OUT),pagesize=(W,H),pageCompression=1,invariant=1)
     c.setTitle('StudyShift | Integrated application flow')
     c.setAuthor('StudyShift')
