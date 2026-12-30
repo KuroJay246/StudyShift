@@ -5,14 +5,13 @@ import '../../application/dependencies.dart';
 import '../../application/work_code_references.dart';
 import '../../domain/roster_association.dart';
 import '../../domain/schedule.dart';
-import '../../domain/shift_refresh.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
 import '../../domain/work_directory_preferences.dart';
 import '../../domain/work_details_text.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../design/studyshift_spacing.dart';
-import '../schedule_format.dart' show formatInterval, workListCode;
+import '../schedule_format.dart' show workListCode;
 import '../widgets/roster_team.dart';
 import '../widgets/schedule_details_sheet.dart';
 import 'work_directory_settings_page.dart';
@@ -416,9 +415,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                                 current,
                               ),
                             ),
-                            query.isEmpty
-                                ? shiftRefreshSuggestions(scheduleItems)
-                                : const [],
                             query,
                             use24Hour,
                           );
@@ -1036,7 +1032,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     BuildContext context,
     List<WorkCodeLegend> definitions,
     List<ObservedWorkCodeReference> observed,
-    List<ShiftRefresh> refreshes,
     String query,
     bool use24Hour,
   ) {
@@ -1229,26 +1224,6 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              if (refreshes.isNotEmpty)
-                TextButton.icon(
-                  icon: const Icon(Icons.history_rounded),
-                  label: const Text('Review older split shifts'),
-                  onPressed: () async {
-                    final changed = await Navigator.of(context).push<bool>(
-                      MaterialPageRoute(
-                        builder: (_) => _ShiftRefreshReview(
-                          changes: refreshes,
-                          use24Hour: use24Hour,
-                        ),
-                      ),
-                    );
-                    if (changed == true && context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Shift details updated.')),
-                      );
-                    }
-                  },
-                ),
               if (query.isNotEmpty)
                 Semantics(
                   liveRegion: true,
@@ -2106,180 +2081,6 @@ Widget _savedPatternSummary(
       ],
     ),
   );
-}
-
-class _ShiftRefreshReview extends ConsumerStatefulWidget {
-  const _ShiftRefreshReview({required this.changes, required this.use24Hour});
-
-  final List<ShiftRefresh> changes;
-  final bool use24Hour;
-
-  @override
-  ConsumerState<_ShiftRefreshReview> createState() =>
-      _ShiftRefreshReviewState();
-}
-
-class _ShiftRefreshReviewState extends ConsumerState<_ShiftRefreshReview> {
-  final _selected = <String>{};
-  late final List<List<ShiftRefresh>> _pairs;
-  bool _busy = false;
-  bool _failed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final grouped = <String, List<ShiftRefresh>>{};
-    for (final change in widget.changes) {
-      grouped.putIfAbsent(change.groupKey, () => []).add(change);
-    }
-    _pairs = grouped.values.toList();
-  }
-
-  Future<void> _apply() async {
-    if (_busy || _selected.isEmpty) return;
-    final changes = widget.changes
-        .where((change) => _selected.contains(change.groupKey))
-        .toList();
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        scrollable: true,
-        title: const Text('Update saved details?'),
-        content: Text(
-          'Update the titles and details of ${changes.length} selected records. '
-          'Hours, dates and linked work stay unchanged.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('Update details'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirm != true || _busy) return;
-    setState(() => _busy = true);
-    try {
-      await ref.read(scheduleRepositoryProvider).applyShiftRefresh(changes);
-      if (mounted) Navigator.pop(context, true);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _failed = true;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => PopScope<bool>(
-    canPop: !_busy,
-    child: Scaffold(
-      appBar: AppBar(
-        leading: CloseButton(
-          onPressed: _busy ? () {} : () => Navigator.pop(context),
-        ),
-        title: const Text('Split shifts'),
-      ),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
-                itemCount: _pairs.length + 1,
-                itemBuilder: (context, index) => index == 0
-                    ? const Text(
-                        'Choose which older shifts to update. Each pair stays as two records with the same hours.',
-                      )
-                    : _pair(_pairs[index - 1]),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
-              child: _failed
-                  ? Semantics(
-                      liveRegion: true,
-                      child: const Text(
-                        'Could not update the shifts. Close this review and reopen it to check the latest details.',
-                      ),
-                    )
-                  : FilledButton(
-                      onPressed: _busy || _selected.isEmpty ? null : _apply,
-                      child: Text(
-                        _busy
-                            ? 'Updating…'
-                            : 'Update selected (${_selected.length})',
-                      ),
-                    ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-
-  Widget _pair(List<ShiftRefresh> changes) {
-    final first = changes.first;
-    final day = MaterialLocalizations.of(context)
-        .formatFullDate(first.before.startDate.toDateTime());
-    final text = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.only(top: StudyShiftSpacing.x3),
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: StudyShiftSpacing.x2,
-            children: [
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(day),
-                subtitle: Text(first.reason),
-                value: _selected.contains(first.groupKey),
-                onChanged: _busy || _failed
-                    ? null
-                    : (checked) => setState(() {
-                        if (checked == true) {
-                          _selected.add(first.groupKey);
-                        } else {
-                          _selected.remove(first.groupKey);
-                        }
-                      }),
-              ),
-              for (final change in changes) ...[
-                const Divider(),
-                for (final interval in change.before.intervals)
-                  Text(
-                    formatInterval(interval, use24Hour: widget.use24Hour),
-                    style: text.titleMedium,
-                  ),
-                for (final (heading, item) in [
-                  ('Current', change.before),
-                  ('Proposed', change.after),
-                ]) ...[
-                  Text(heading, style: text.labelLarge),
-                  Text(item.title),
-                  Text(
-                    item.codeMeaning?.trim().isNotEmpty == true
-                        ? item.codeMeaning!
-                        : 'No saved details',
-                    style: text.bodySmall,
-                  ),
-                ],
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _DirectoryTimeRange extends StatelessWidget {

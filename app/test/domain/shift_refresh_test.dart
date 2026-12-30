@@ -49,7 +49,7 @@ void main() {
   );
   final last = _shift();
   test(
-    'one optional pair uses its own scheduled times and preserves actual work',
+    'one legacy pair uses its own scheduled times and preserves actual work',
     () {
       final rows = shiftRefreshSuggestions([last, first]);
       expect(rows.map((r) => r.before), [first, last]);
@@ -69,7 +69,6 @@ void main() {
         expect(after.coworkers, before.coworkers);
         expect(after.reportingInstruction, before.reportingInstruction);
         expect(after.reminderMinutesBefore, before.reminderMinutesBefore);
-        expect(row.reason, isNotEmpty);
       }
       expect(first.title, 'Example Workshop T1 - Morning block');
       expect(

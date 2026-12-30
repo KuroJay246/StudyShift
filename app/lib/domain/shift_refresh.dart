@@ -3,20 +3,17 @@ import 'dart:convert';
 import 'clock_time.dart';
 import 'schedule.dart';
 
-/// Two suggestions share one review decision. Originals remain untouched
-/// until the caller checks both records and explicitly applies the pair.
+/// Both halves share one identity and are validated again before writing.
 class ShiftRefresh {
   const ShiftRefresh({
     required this.before,
     required this.after,
     required this.groupKey,
-    required this.reason,
   });
 
   final ScheduleItem before;
   final ScheduleItem after;
   final String groupKey;
-  final String reason;
 }
 
 List<ShiftRefresh> shiftRefreshSuggestions(List<ScheduleItem> items) {
@@ -91,7 +88,6 @@ List<ShiftRefresh> shiftRefreshSuggestions(List<ScheduleItem> items) {
             codeMeaning: details,
           ),
           groupKey: key,
-          reason: 'Two saved shifts with the same code and work date. Only the titles and split times in the details change.',
         ),
       );
     }

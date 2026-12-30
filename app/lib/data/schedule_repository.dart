@@ -19,8 +19,26 @@ class ScheduleRepository {
   const ScheduleRepository(this.database);
   final ScheduleDatabase database;
 
-  Stream<List<ScheduleItem>> watchItems() =>
-      database.watchItems().asyncMap(_load);
+  Stream<List<ScheduleItem>> watchItems() {
+    // Repair older generated split labels once when this schedule opens.
+    // Ordinary edits and later emissions must never trigger a rewrite loop.
+    var initial = true;
+    return database.watchItems().asyncMap((rows) async {
+      final items = await _load(rows);
+      if (!initial) return items;
+      initial = false;
+      final pairs = shiftRefreshSuggestions(items);
+      if (pairs.isEmpty) return items;
+      try {
+        await applyShiftRefresh(pairs);
+      } on Exception {
+        // A competing edit or storage failure rolls back the entire batch.
+        // Keep the planner usable and retry only on the next open.
+      }
+      return getItems();
+    });
+  }
+
   Future<List<ScheduleItem>> getItems() async =>
       _load(await database.getItems());
 
@@ -211,7 +229,7 @@ class ScheduleRepository {
     if (selected.isEmpty) return;
     final changes = List<ShiftRefresh>.of(selected);
     const stale = FormatException(
-      'These shifts changed. Review both parts again. Nothing was updated.',
+      'The saved shifts changed. No older shift details were updated.',
     );
     await database.transaction(() async {
       final grouped = changes.map((e) => e.groupKey).toSet();
