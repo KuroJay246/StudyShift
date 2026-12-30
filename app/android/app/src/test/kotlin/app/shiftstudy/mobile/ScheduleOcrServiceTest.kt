@@ -3,9 +3,47 @@ package app.shiftstudy.mobile
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import org.junit.Assert.assertEquals
 
 class ScheduleOcrServiceTest {
+    @Test
+    fun `dense grid survives bounded pipe transport without losing any observations`() {
+        val tokens = List(1550) { i ->
+            OcrTextToken("Q$i", .01f, .1f, .9f, .2f, 0, observationId = "example-grid-position-$i")
+        }
+        val layout = tokens.toJsonWithinLimit(MAX_PIPE_LAYOUT_CHARS)
+        assertTrue(layout.length > 300_000)
+        val text = "Synthetic résumé 🌎".repeat(12_000)
+        val output = ByteArrayOutputStream()
+        writeOcrPayload(output, text, layout)
+        val bytes = output.toByteArray()
+        assertTrue(bytes.size > 562_412)
+        assertEquals(text to layout, readOcrPayload(ByteArrayInputStream(bytes)))
+        assertThrows(IOException::class.java) {
+            readOcrPayload(ByteArrayInputStream(bytes, 0, bytes.size - 1))
+        }
+    }
+
+    @Test
+    fun `invalid lengths and malformed strings fail closed before reaching review`() {
+        for (bytes in listOf(
+            byteArrayOf(-1, -1, -1, -1),
+            byteArrayOf(127, -1, -1, -1),
+            byteArrayOf(0, 0, 0, 1, -1, 0, 0, 0, 2, 91, 93),
+        )) {
+            assertThrows(IOException::class.java) { readOcrPayload(ByteArrayInputStream(bytes)) }
+        }
+        assertThrows(IOException::class.java) {
+            writeOcrPayload(ByteArrayOutputStream(), "x".repeat(500_001), "[]")
+        }
+        assertThrows(IOException::class.java) {
+            writeOcrPayload(ByteArrayOutputStream(), "text", "x".repeat(MAX_PIPE_LAYOUT_CHARS + 1))
+        }
+    }
+
     @Test
     fun `positioned OCR payload overflow is rejected instead of silently truncated`() {
         val token = OcrTextToken("x".repeat(300_001), .1f, .1f, .9f, .2f, 0)

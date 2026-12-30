@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
 import android.provider.AlarmClock
 import android.provider.DocumentsContract
@@ -1547,49 +1548,80 @@ class MainActivity : FlutterActivity() {
     ) {
         var connection: ServiceConnection? = null
         var finished = false
+        val handler = Handler(Looper.getMainLooper())
+        var reading: ParcelFileDescriptor? = null
         fun finish(block: () -> Unit) {
             if (finished) return
             finished = true
+            handler.removeCallbacksAndMessages(null)
+            reading?.let { runCatching { it.close() } }
             connection?.let { runCatching { unbindService(it) } }
             block()
         }
+        fun transferFailed() = finish {
+            pending.error(
+                ScheduleOcrService.ERROR_OCR_FAILED,
+                "Could not finish reading this document. Try again or choose a smaller PDF.",
+                null,
+            )
+        }
 
+        // Backstop a lost service response. A late reply must close its own
+        // descriptor and must never complete a second request.
+        handler.postDelayed({ transferFailed() }, 180_000L)
         val client = Messenger(
             Handler(Looper.getMainLooper()) { response ->
                 if (response.what != ScheduleOcrService.MESSAGE_RESULT) return@Handler true
-                val text = response.data.getString(ScheduleOcrService.KEY_TEXT)
-                val tokens = response.data.getString(ScheduleOcrService.KEY_TOKENS)
-                val extractionId = response.data.getString(ScheduleOcrService.KEY_EXTRACTION_ID)
-                val visualVerificationIncomplete = response.data.getBoolean(
-                    ScheduleOcrService.KEY_VISUAL_VERIFICATION_INCOMPLETE,
-                )
-                val errorCode = response.data.getString(ScheduleOcrService.KEY_ERROR_CODE)
-                val error = response.data.getString(ScheduleOcrService.KEY_ERROR)
-                finish {
-                    if (text != null) {
-                        pending.success(
-                            mapOf(
-                                "name" to name,
-                                "text" to text,
-                                "tokens" to tokens,
-                                "extractionId" to extractionId,
-                                "visualVerificationIncomplete" to visualVerificationIncomplete,
-                            ),
-                        )
-                    } else {
+                @Suppress("DEPRECATION")
+                val pipe = response.data.getParcelable<ParcelFileDescriptor>(ScheduleOcrService.KEY_PAYLOAD)
+                if (finished) {
+                    pipe?.close()
+                    return@Handler true
+                }
+                if (pipe == null) {
+                    finish {
                         pending.error(
-                            errorCode ?: ScheduleOcrService.ERROR_OCR_FAILED,
-                            error ?: "Text could not be read from this file. Try a clearer image or a smaller PDF.",
+                            response.data.getString(ScheduleOcrService.KEY_ERROR_CODE)
+                                ?: ScheduleOcrService.ERROR_OCR_FAILED,
+                            response.data.getString(ScheduleOcrService.KEY_ERROR)
+                                ?: "Could not finish reading this document. Try again.",
                             null,
                         )
                     }
+                    return@Handler true
                 }
+                val extractionId = response.data.getString(ScheduleOcrService.KEY_EXTRACTION_ID)
+                val incomplete = response.data.getBoolean(
+                    ScheduleOcrService.KEY_VISUAL_VERIFICATION_INCOMPLETE,
+                )
+                reading = pipe
+                Thread({
+                    try {
+                        val (text, tokens) = ParcelFileDescriptor.AutoCloseInputStream(pipe).use(::readOcrPayload)
+                        handler.post {
+                            finish {
+                                pending.success(
+                                    mapOf(
+                                        "name" to name,
+                                        "text" to text,
+                                        "tokens" to tokens,
+                                        "extractionId" to extractionId,
+                                        "visualVerificationIncomplete" to incomplete,
+                                    ),
+                                )
+                            }
+                        }
+                    } catch (_: Exception) {
+                        handler.post { transferFailed() }
+                    }
+                }, "studyshift-ocr-result").start()
                 true
             },
         )
 
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(component: ComponentName, binder: IBinder) {
+                if (finished) return
                 try {
                     Messenger(binder).send(
                         Message.obtain(null, ScheduleOcrService.MESSAGE_EXTRACT).apply {

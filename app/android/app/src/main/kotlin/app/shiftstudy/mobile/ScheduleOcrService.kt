@@ -9,8 +9,13 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.util.Log
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.TimeoutException
 
 internal class ScheduleOcrService : Service() {
@@ -53,15 +58,27 @@ internal class ScheduleOcrService : Service() {
                 rosterTable = data.getBoolean(KEY_ROSTER_TABLE),
                 forceVisualVerification = data.getBoolean(KEY_FORCE_VISUAL_VERIFICATION),
             )
-            result.data.putString(KEY_TEXT, document.text)
+            val layout = document.tokens.toJsonWithinLimit(MAX_PIPE_LAYOUT_CHARS)
             result.data.putString(KEY_EXTRACTION_ID, document.extractionRunId)
-            result.data.putString(KEY_TOKENS, document.tokens.toJsonWithinLimit())
             result.data.putBoolean(
                 KEY_VISUAL_VERIFICATION_INCOMPLETE,
                 document.visualVerificationIncomplete,
             )
+            // Messenger has a shared, limited Binder buffer. Pass only the read
+            // descriptor and metadata. The private worker writes off the UI thread.
+            val (reader, writer) = ParcelFileDescriptor.createPipe()
+            ParcelFileDescriptor.AutoCloseOutputStream(writer).use { output ->
+                reader.use {
+                    result.data.putParcelable(KEY_PAYLOAD, it)
+                    replyTo.send(result)
+                }
+                writeOcrPayload(output, document.text, layout)
+            }
         } catch (error: Exception) {
             Log.w(TAG, "Schedule OCR failed (${error.javaClass.simpleName}).")
+            // Never resend a closed descriptor. An interrupted stream also
+            // reports failure to the reader, whose completion guard runs once.
+            result.data = Bundle()
             result.data.putString(
                 KEY_ERROR_CODE,
                 if (error is TimeoutException) ERROR_VISUAL_VERIFICATION_TIMEOUT else ERROR_OCR_FAILED,
@@ -74,8 +91,9 @@ internal class ScheduleOcrService : Service() {
                     "Text could not be read from this file. Try a clearer image or a smaller PDF."
                 },
             )
+            runCatching { replyTo.send(result) }
+                .onFailure { Log.w(TAG, "Unable to deliver document reader error.") }
         }
-        runCatching { replyTo.send(result) }
     }
 
     companion object {
@@ -86,9 +104,8 @@ internal class ScheduleOcrService : Service() {
         const val KEY_NAME = "name"
         const val KEY_ROSTER_TABLE = "rosterTable"
         const val KEY_FORCE_VISUAL_VERIFICATION = "forceVisualVerification"
-        const val KEY_TEXT = "text"
+        const val KEY_PAYLOAD = "payload"
         const val KEY_EXTRACTION_ID = "extractionId"
-        const val KEY_TOKENS = "tokens"
         const val KEY_VISUAL_VERIFICATION_INCOMPLETE = "visualVerificationIncomplete"
         const val KEY_ERROR_CODE = "errorCode"
         const val KEY_ERROR = "error"
@@ -99,7 +116,45 @@ internal class ScheduleOcrService : Service() {
 
 private const val MAX_OCR_LAYOUT_JSON_CHARS = 300_000
 
-internal fun List<OcrTextToken>.toJsonWithinLimit(): String = buildString {
+// Allow several blocks of observations on the pipe, retaining the existing
+// single-observation, character, page, pixel and token count guards.
+internal const val MAX_PIPE_LAYOUT_CHARS = 4 * MAX_OCR_LAYOUT_JSON_CHARS
+private const val MAX_PIPE_TEXT_CHARS = 500_000
+
+internal fun writeOcrPayload(stream: OutputStream, text: String, layout: String) {
+    val output = DataOutputStream(stream)
+    fun field(value: String, limit: Int) {
+        if (value.length > limit) throw IOException("Oversized document field")
+        val bytes = value.encodeToByteArray(throwOnInvalidSequence = true)
+        output.writeInt(bytes.size)
+        output.write(bytes)
+    }
+    field(text, MAX_PIPE_TEXT_CHARS)
+    field(layout, MAX_PIPE_LAYOUT_CHARS)
+    output.flush()
+}
+
+internal fun readOcrPayload(stream: InputStream): Pair<String, String> {
+    val input = DataInputStream(stream)
+    fun field(limit: Int): String {
+        val length = input.readInt()
+        // UTF-8 needs at most three bytes per UTF-16 code unit.
+        if (length !in 0..(3 * limit)) throw IOException("Invalid document field size")
+        val bytes = ByteArray(length)
+        input.readFully(bytes)
+        val value = bytes.decodeToString(throwOnInvalidSequence = true)
+        if (value.length > limit) throw IOException("Oversized document field")
+        return value
+    }
+    val text = field(MAX_PIPE_TEXT_CHARS)
+    val layout = field(MAX_PIPE_LAYOUT_CHARS)
+    if (input.read() != -1) throw IOException("Unexpected document data")
+    return text to layout
+}
+
+internal fun List<OcrTextToken>.toJsonWithinLimit(
+    maxChars: Int = MAX_OCR_LAYOUT_JSON_CHARS,
+): String = buildString {
     append('[')
     var count = 0
     for (token in this@toJsonWithinLimit) {
@@ -137,7 +192,7 @@ internal fun List<OcrTextToken>.toJsonWithinLimit(): String = buildString {
             append('}')
         }
         val extra = value.length + if (count == 0) 0 else 1
-        if (length + extra + 1 > MAX_OCR_LAYOUT_JSON_CHARS) {
+        if (value.length > MAX_OCR_LAYOUT_JSON_CHARS || length + extra + 1 > maxChars) {
             throw IOException(
                 "This document has too much positioned text to verify completely. " +
                     "Choose fewer pages or a smaller export.",
