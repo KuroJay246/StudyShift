@@ -222,12 +222,24 @@ class ScheduleDatabase extends _$ScheduleDatabase {
   ScheduleDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 33;
+  int get schemaVersion => 34;
+
+  // Independent evidence, deliberately without a cascading schedule FK.
+  // A removed or edited shift must not rewrite the original transcription.
+  Future<void> _createHourHistory() => customStatement('''
+    CREATE TABLE IF NOT EXISTS hour_document_rows (
+      document_id TEXT NOT NULL,
+      revision INTEGER NOT NULL CHECK (revision > 0),
+      payload TEXT NOT NULL,
+      PRIMARY KEY (document_id, revision)
+    )
+  ''');
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
       await m.createAll();
+      await _createHourHistory();
       await customStatement('''
         CREATE UNIQUE INDEX IF NOT EXISTS work_session_schedule_occurrence_uq
         ON work_session_rows (schedule_item_id, occurrence_date)
@@ -383,6 +395,7 @@ class ScheduleDatabase extends _$ScheduleDatabase {
           }
         }
       }
+      if (from < 34) await _createHourHistory();
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
@@ -582,6 +595,7 @@ class ScheduleDatabase extends _$ScheduleDatabase {
       (delete(preferenceRows)..where((row) => row.key.equals(key))).go();
 
   Future<void> resetLocalData() => transaction(() async {
+    await customStatement('DELETE FROM hour_document_rows');
     await delete(intervalRows).go();
     await delete(scheduleRows).go();
     await delete(academicTermRows).go();

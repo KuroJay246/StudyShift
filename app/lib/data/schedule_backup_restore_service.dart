@@ -1,4 +1,7 @@
+import 'dart:typed_data';
+
 import 'academic_term_repository.dart';
+import 'hour_evidence_repository.dart';
 import 'schedule_backup.dart';
 import 'schedule_database.dart';
 import 'schedule_repository.dart';
@@ -8,11 +11,56 @@ import 'work_occurrence_coworker_repository.dart';
 import 'work_overtime_repository.dart';
 import 'work_session_repository.dart';
 import '../domain/work_overtime.dart';
+import '../domain/work_code_legend.dart';
 
 /// Restores saved schedules and the reference records needed to understand
 /// them, without changing the device's app preferences or widget setup.
 class ScheduleBackupRestoreService {
   const ScheduleBackupRestoreService();
+
+  /// Capture linked events and hour revisions at the same database snapshot.
+  /// Release the transaction before encryption and Android file selection.
+  Future<Uint8List> createBackup(
+    ScheduleDatabase database, {
+    required String passphrase,
+  }) async {
+    final data = await database.transaction(() async {
+      final List<WorkCodeLegend> legends;
+      try {
+        legends = await WorkCodeLegendRepository(database).getItems();
+      } on FormatException {
+        throw const FormatException(
+          'A saved shift-code definition could not be read. No backup file was created. Check Work > Shift codes and try again.',
+        );
+      }
+      final overtime = WorkOvertimeRepository(database);
+      return ScheduleBackup(
+        createdAt: DateTime.now().toUtc(),
+        items: await ScheduleRepository(database).getItems(),
+        workCodeLegends: legends,
+        academicTerms: await AcademicTermRepository(database).getItems(),
+        supervisors: await SupervisorRepository(database).getItems(),
+        overtimeAdjustments: await overtime.getAll(),
+        finishTimeCorrections: await overtime.getFinishTimeCorrections(),
+        occurrenceCoworkers: await WorkOccurrenceCoworkerRepository(database).getAll(),
+        workSessions: await WorkSessionRepository(database).getAll(),
+        hourDocuments: await HourEvidenceRepository(database).getAll(includeHistory: true),
+      );
+    });
+    return const ScheduleBackupCodec().encode(
+      data.items,
+      passphrase: passphrase,
+      createdAt: data.createdAt,
+      workCodeLegends: data.workCodeLegends,
+      academicTerms: data.academicTerms,
+      supervisors: data.supervisors,
+      overtimeAdjustments: data.overtimeAdjustments,
+      finishTimeCorrections: data.finishTimeCorrections,
+      occurrenceCoworkers: data.occurrenceCoworkers,
+      workSessions: data.workSessions,
+      hourDocuments: data.hourDocuments,
+    );
+  }
 
   Future<ScheduleRestoreResult> restore(
     ScheduleDatabase database,
@@ -117,6 +165,10 @@ class ScheduleBackupRestoreService {
       ]);
       await WorkSessionRepository(database)
           .restoreItems(backup.workSessions, replaceExisting: replaceExisting);
+      await HourEvidenceRepository(database).restoreItems(
+        backup.hourDocuments,
+        replaceExisting: replaceExisting,
+      );
     });
     return result;
   }

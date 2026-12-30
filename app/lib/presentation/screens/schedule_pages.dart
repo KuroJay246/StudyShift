@@ -2,6 +2,7 @@ export '../weather_condition_icon.dart'
     show weatherIconFor, weatherIconColorFor, greetingForWeather;
 
 import 'package:flutter/material.dart';
+import 'hour_reconciliation_page.dart';
 import '../widgets/guide_highlight.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -3305,6 +3306,11 @@ class _ScheduleCollectionPageState
                           onTap: () => _showWorkSummarySheet(
                             context,
                             title: 'Hours worked · $monthTitle',
+                            reconciliation: HourReconciliationPage(
+                              start: monthStart,
+                              end: monthEnd,
+                              clock: widget.clock,
+                            ),
                             rows: [
                               ('Hours worked', _hoursLabel(totalWorkMinutes)),
                               if (scheduledMinutes > 0 &&
@@ -3852,10 +3858,31 @@ class _WorkSummary extends StatelessWidget {
   );
 }
 
+// Keep the compact hours breakdown together, including its rate equivalents.
+// The other sheets can contain long histories and continue to build lazily.
+Widget _summaryBody({
+  required bool hours,
+  required List<Widget> children,
+}) {
+  const padding = EdgeInsets.fromLTRB(20, 4, 20, 24);
+  if (hours) {
+    return SingleChildScrollView(
+      padding: padding,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+  }
+  return ListView(shrinkWrap: true, padding: padding, children: children);
+}
+
 Future<void> _showWorkSummarySheet(
   BuildContext context, {
   required String title,
   required List<(String, String?)> rows,
+  HourReconciliationPage? reconciliation,
 }) => showModalBottomSheet<void>(
   context: context,
   isScrollControlled: true,
@@ -3865,16 +3892,26 @@ Future<void> _showWorkSummarySheet(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * .72,
       ),
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      child: _summaryBody(
+        hours: reconciliation != null,
         children: [
           Row(
             children: [
               Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleLarge,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(title, style: Theme.of(context).textTheme.titleLarge),
+                    if (reconciliation != null)
+                      TextButton.icon(
+                        onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(builder: (_) => reconciliation),
+                        ),
+                        icon: const Icon(Icons.compare_arrows),
+                        label: const Text('Reconcile hours'),
+                      ),
+                  ],
                 ),
               ),
               const CloseButton(),

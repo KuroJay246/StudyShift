@@ -61,7 +61,7 @@ void main() {
     expect(find.text('Back up or restore your schedule.'), findsOneWidget);
     expect(
       find.text(
-        'Includes schedules, tracked shift times, training, overtime, roster codes, and course terms. App settings are not included.',
+        'Includes schedules, tracked shift times, training, overtime, hour records and revisions, roster codes, and course terms. App settings are not included.',
       ),
       findsOneWidget,
     );

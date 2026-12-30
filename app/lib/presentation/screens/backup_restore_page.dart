@@ -10,7 +10,6 @@ import '../../data/schedule_backup_metadata_repository.dart';
 import '../../data/schedule_backup_restore_service.dart';
 import '../../data/schedule_repository.dart';
 import '../../domain/schedule.dart';
-import '../../domain/work_code_legend.dart';
 import '../../platform/app_owned_state_reset_bridge.dart';
 import '../../platform/schedule_backup_file_bridge.dart';
 import '../design/studyshift_spacing.dart';
@@ -154,41 +153,9 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       _message = null;
     });
     try {
-      final items = await ref.read(scheduleRepositoryProvider).getItems();
-      final List<WorkCodeLegend> legends;
-      try {
-        legends = await ref.read(workCodeLegendRepositoryProvider).getItems();
-      } on FormatException {
-        throw const FormatException(
-          'A saved shift-code definition could not be read. No backup file was created. Check Work > Shift codes and try again.',
-        );
-      }
-      final terms = await ref.read(academicTermRepositoryProvider).getItems();
-      final supervisors = await ref
-          .read(supervisorRepositoryProvider)
-          .getItems();
-      final overtimeAdjustments = await ref
-          .read(workOvertimeRepositoryProvider)
-          .getAll();
-      final finishTimeCorrections = await ref
-          .read(workOvertimeRepositoryProvider)
-          .getFinishTimeCorrections();
-      final occurrenceCoworkers = await ref
-          .read(workOccurrenceCoworkerRepositoryProvider)
-          .getAll();
-      final workSessions = await ref
-          .read(workSessionRepositoryProvider)
-          .getAll();
-      final bytes = await _codec.encode(
-        items,
+      final bytes = await const ScheduleBackupRestoreService().createBackup(
+        ref.read(scheduleDatabaseProvider),
         passphrase: passphrase,
-        workCodeLegends: legends,
-        academicTerms: terms,
-        supervisors: supervisors,
-        overtimeAdjustments: overtimeAdjustments,
-        finishTimeCorrections: finishTimeCorrections,
-        occurrenceCoworkers: occurrenceCoworkers,
-        workSessions: workSessions,
       );
       final now = DateTime.now();
       final saved = await _files.save(
@@ -256,6 +223,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         backup.finishTimeCorrections.length,
         backup.occurrenceCoworkers.length,
         backup.workSessions.length,
+        backup.hourDocuments.map((doc) => doc.id).toSet().length,
         backup.createdAt,
       );
       if (choice == null || !mounted) return;
@@ -272,7 +240,11 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       ref.invalidate(workOccurrenceCoworkersProvider);
       ref.invalidate(workSessionsProvider);
       if (mounted) {
-        _showMessage(_restoreSummary(result, choice));
+        final count = backup.hourDocuments.map((doc) => doc.id).toSet().length;
+        final detail = count == 0
+            ? ''
+            : " $count hour ${count == 1 ? 'record' : 'records'} processed with revision history.";
+        _showMessage('${_restoreSummary(result, choice)}$detail');
       }
     } on Object catch (error) {
       if (mounted) _showMessage(_safeError(error), isError: true);
@@ -291,7 +263,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         ),
         title: const Text('Reset StudyShift?'),
         content: const Text(
-          'This permanently clears your StudyShift schedule, overtime, coworkers, shift codes, supervisors, terms, import history, preferences and widget settings. Android permission grants, home-screen widget placements, Clock and Calendar entries, and backup files you saved are kept. Create a backup first if you may need this data.',
+            'This permanently clears your StudyShift schedule, hour records and revisions, overtime, coworkers, shift codes, supervisors, terms, import history, preferences and widget settings. Android permission grants, home-screen widget placements, Clock and Calendar entries, and backup files you saved are kept. Create a backup first if you may need this data.',
         ),
         actions: [
           TextButton(
@@ -416,6 +388,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
     int correctionCount,
     int coworkerCount,
     int workSessionCount,
+    int hourRecordCount,
     DateTime createdAt,
   ) => showDialog<_RestoreChoice>(
     context: context,
@@ -433,6 +406,14 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
               'Created $date · $count ${count == 1 ? 'event' : 'events'} · $termCount ${termCount == 1 ? 'academic term' : 'academic terms'} · $legendCount ${legendCount == 1 ? 'roster code' : 'roster codes'} · $supervisorCount ${supervisorCount == 1 ? 'supervisor' : 'supervisors'} · $overtimeCount ${overtimeCount == 1 ? 'overtime entry' : 'overtime entries'} · $correctionCount ${correctionCount == 1 ? 'finish-time correction' : 'finish-time corrections'} · $coworkerCount ${coworkerCount == 1 ? 'shift coworker list' : 'shift coworker lists'} · $workSessionCount ${workSessionCount == 1 ? 'tracked shift time' : 'tracked shift times'}.',
             ),
             const SizedBox(height: StudyShiftSpacing.x3),
+            if (hourRecordCount > 0) ...[
+              Text(
+                '$hourRecordCount ${hourRecordCount == 1 ? 'hour record' : 'hour records'} with revision history. '
+                'Replace schedule also replaces all saved hour records and their history. '
+                'Choose Merge schedules to keep existing records.',
+              ),
+              const SizedBox(height: StudyShiftSpacing.x3),
+            ],
             const Text(
               'This device keeps its settings and widget setup. '
               'Check your pay period and overtime rules before comparing totals.',
@@ -513,7 +494,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Includes schedules, tracked shift times, training, overtime, roster codes, and course terms. App settings are not included.',
+                    'Includes schedules, tracked shift times, training, overtime, hour records and revisions, roster codes, and course terms. App settings are not included.',
                   ),
                   const SizedBox(height: 16),
                   _backupHistory(),

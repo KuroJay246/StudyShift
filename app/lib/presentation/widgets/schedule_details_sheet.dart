@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/dependencies.dart';
+import '../../domain/hour_evidence.dart';
+import '../screens/hour_reconciliation_page.dart';
 import '../../domain/schedule.dart';
 import '../../domain/schedule_engine.dart';
 import '../../domain/supervisor_profile.dart';
@@ -2075,6 +2077,29 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                       ),
                       const SizedBox(height: StudyShiftSpacing.x3),
                     ],
+                    if (detailItem.kind == ScheduleKind.work &&
+                        const {
+                          WorkCategory.shift,
+                          WorkCategory.callOut,
+                          WorkCategory.overtime,
+                        }.contains(detailItem.workCategory))
+                      ListTile(
+                        leading: const Icon(Icons.compare_arrows),
+                        title: const Text('Reconcile hours'),
+                        subtitle: const Text('Manual records and statements'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => HourReconciliationPage(
+                              start: detailDate,
+                              end: detailDate,
+                              initialEmployer: detailItem.employerName?.trim(),
+                              initialLink: occurrenceLink(detailItem.id, detailDate),
+                              clock: clock,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (overtimeAdjustment != null && hasOvertimeDetails) ...[
                       Card(
                         key: const ValueKey('overtime-details'),

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import '../domain/academic_term.dart';
+import '../domain/hour_evidence.dart';
 import '../domain/schedule.dart';
 import '../domain/supervisor_profile.dart';
 import '../domain/work_code_legend.dart';
@@ -13,6 +14,7 @@ import '../domain/work_occurrence_coworkers.dart';
 import '../domain/work_session.dart';
 import '../domain/widget_configuration_profile.dart';
 import 'schedule_import_history_repository.dart';
+import 'hour_evidence_repository.dart';
 
 class ScheduleBackup {
   const ScheduleBackup({
@@ -25,6 +27,7 @@ class ScheduleBackup {
     this.finishTimeCorrections = const [],
     this.occurrenceCoworkers = const [],
     this.workSessions = const [],
+    this.hourDocuments = const [],
     this.importHistory = const [],
     this.preferences = const {},
     this.widgetProfiles = const [],
@@ -39,6 +42,7 @@ class ScheduleBackup {
   final List<WorkFinishTimeCorrection> finishTimeCorrections;
   final List<WorkOccurrenceCoworkers> occurrenceCoworkers;
   final List<WorkSession> workSessions;
+  final List<HourDocument> hourDocuments;
 
   /// Legacy-only data decoded from backup versions 1 through 8.
   final List<ScheduleImportHistoryEntry> importHistory;
@@ -72,6 +76,7 @@ class ScheduleBackupCodec {
       jsonEncode(_encodeItem(left)) == jsonEncode(_encodeItem(right));
   static const _ordinaryVersion = 11;
   static const _payFlagsVersion = 12;
+  static const _hourEvidenceVersion = 13;
   static const _supportedVersions = {
     1,
     2,
@@ -85,6 +90,7 @@ class ScheduleBackupCodec {
     10,
     _ordinaryVersion,
     _payFlagsVersion,
+    _hourEvidenceVersion,
   };
 
   static String _aadFor(int version) => 'ShiftStudy.ScheduleBackup.v$version';
@@ -100,6 +106,7 @@ class ScheduleBackupCodec {
     List<WorkFinishTimeCorrection> finishTimeCorrections = const [],
     List<WorkOccurrenceCoworkers> occurrenceCoworkers = const [],
     List<WorkSession> workSessions = const [],
+    List<HourDocument> hourDocuments = const [],
   }) async {
     _validatePassphrase(passphrase);
     if (items.length > maxItems) {
@@ -116,6 +123,10 @@ class ScheduleBackupCodec {
     _checkFinishTimeCorrectionReferences(items, finishTimeCorrections);
     _checkOccurrenceCoworkerReferences(items, occurrenceCoworkers);
     _checkWorkSessionReferences(items, workSessions);
+    if (hourDocuments.length > maxItems) {
+      throw const FormatException('Too many hour record revisions to back up.');
+    }
+    HourEvidenceRepository.validateHistory(hourDocuments);
     if (supervisors.length > 1000) {
       throw const FormatException(
         'This schedule contains too many supervisors.',
@@ -160,16 +171,21 @@ class ScheduleBackupCodec {
     }
     // Older readers would silently drop a double day or reject a receipt
     // without extra minutes. Keep ordinary backups readable by those apps.
-    final version = overtimeAdjustments.any(
+    final needsPayFlags = overtimeAdjustments.any(
       (entry) => entry.doubleDay ||
           (entry.mealAllowanceReceived && !entry.isCompleted && entry.minutes == 0),
-    ) ? _payFlagsVersion : _ordinaryVersion;
+    );
+    final version = hourDocuments.isNotEmpty
+        ? _hourEvidenceVersion
+        : needsPayFlags ? _payFlagsVersion : _ordinaryVersion;
     final plain = utf8.encode(
       jsonEncode({
         'format': _payloadFormat,
         'version': version,
         'createdAt': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
         'events': [for (final item in items) _encodeItem(item)],
+        if (hourDocuments.isNotEmpty)
+          'hourDocuments': [for (final doc in hourDocuments) doc.toJson()],
         'workOvertimeAdjustments': [
           for (final adjustment in overtimeAdjustments)
             {
@@ -387,6 +403,22 @@ class ScheduleBackupCodec {
       throw const FormatException('Backup date is invalid.');
     }
     final rawItems = payload['events']! as List;
+    final hourDocuments = <HourDocument>[];
+    if (version >= _hourEvidenceVersion) {
+      final raw = payload['hourDocuments'];
+      if (raw is! List || raw.isEmpty || raw.length > maxItems) {
+        throw const FormatException('Backup hour records are missing or invalid.');
+      }
+      for (final item in raw) {
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('A backup hour record is invalid.');
+        }
+        hourDocuments.add(HourDocument.fromJson(item));
+      }
+      HourEvidenceRepository.validateHistory(hourDocuments);
+    } else if (payload.containsKey('hourDocuments')) {
+      throw const FormatException('This backup version cannot contain hour records.');
+    }
     if (rawItems.length > maxItems) {
       throw const FormatException('This backup contains too many events.');
     }
@@ -757,6 +789,7 @@ class ScheduleBackupCodec {
       finishTimeCorrections: finishTimeCorrections,
       occurrenceCoworkers: occurrenceCoworkers,
       workSessions: workSessions,
+      hourDocuments: hourDocuments,
       importHistory: importHistory,
       preferences: preferences,
       widgetProfiles: widgetProfiles,
