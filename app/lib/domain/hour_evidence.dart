@@ -393,7 +393,18 @@ class HourDocument {
 }
 
 class HourFact {
+  final String? zone;
+  final List<(int, int)> spans;
+  final bool doubleDay, hasPause;
+  final int extraMinutes;
+  final String? payScope;
   const HourFact({
+    this.zone,
+    this.spans = const [],
+    this.doubleDay = false,
+    this.hasPause = false,
+    this.extraMinutes = 0,
+    this.payScope,
     required this.link,
     required this.date,
     required this.employer,

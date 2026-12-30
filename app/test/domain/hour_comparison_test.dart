@@ -11,6 +11,7 @@ HourFact fact(
   String employer = 'A',
   bool pending = false,
   String version = 'v1',
+  String? scope,
 }) => HourFact(
   link: id,
   date: day,
@@ -22,6 +23,7 @@ HourFact fact(
   values: const {(ot, base): 120, (HourCategory.regular, HourUnit.worked): 360},
   explanation: const [],
   fingerprint: version,
+  payScope: scope,
 );
 HourLine line(
   String? h, {
@@ -58,6 +60,45 @@ HourDocument doc(
   lines: lines,
 );
 void main() {
+  test(
+    'explicit estimates never pool unrelated jobs and keep reviewed revisions',
+    () {
+      final single = doc([line('2')]);
+      final linked = fact('a', scope: 'job-a');
+      final summary = doc([line('4', link: null, role: LineRole.subtotal)]);
+      HourComparison compare(List<HourFact> rows) =>
+          compareHours(summary, rows, [], profileEstimate: true).first;
+      expect(compare([linked, fact('b', scope: 'job-a')]).vsCalculated, 0);
+      for (final other in [fact('b'), fact('b', scope: 'job-b')]) {
+        expect(compare([linked, other]).calculated, isNull);
+        expect(compare([linked, other]).state, ComparisonState.rule);
+      }
+      final prior = compareHours(
+        single,
+        [linked],
+        [],
+        profileEstimate: true,
+      ).first;
+      final reviewed = single.reviewLine(
+        'L',
+        HourReview(status: ReviewStatus.reviewed, snapshot: prior.snapshot),
+      );
+      expect(
+        compareHours(reviewed, [linked], [], profileEstimate: true).first.stale,
+        isFalse,
+      );
+      expect(
+        compareHours(
+          reviewed,
+          [fact('a', scope: 'job-a', version: 'v2')],
+          [],
+          profileEstimate: true,
+        ).first.stale,
+        isTrue,
+      );
+      expect(compareHours(reviewed, [linked], []).first.stale, isTrue);
+    },
+  );
   final manual = doc([line('3')], manual: true);
   final facts = [fact('a'), fact('b', employer: 'B')];
   HourComparison compare(HourLine input) =>

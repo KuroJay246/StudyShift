@@ -5,6 +5,8 @@ import '../../application/dependencies.dart';
 import '../../domain/work_overtime.dart';
 import '../design/studyshift_spacing.dart';
 
+import 'pay_profiles_page.dart';
+
 class WorkOvertimeSettingsPage extends ConsumerWidget {
   const WorkOvertimeSettingsPage({super.key});
 
@@ -116,6 +118,32 @@ class WorkOvertimeSettingsPage extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: StudyShiftSpacing.x3),
+          ListTile(
+            leading: const Icon(Icons.request_quote_outlined),
+            title: const Text('Pay profiles'),
+            subtitle: const Text(
+              'Optional estimates by contract, separate from actual pay',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => PayProfilesPage(
+                  clock: DateTime.now,
+                  employers: <String>{
+                    ...?ref
+                        .read(scheduleItemsProvider)
+                        .value
+                        ?.map((s) => s.employerName?.trim() ?? ''),
+                    ...?ref
+                        .read(workSessionsProvider)
+                        .value
+                        ?.map((s) => s.employerName?.trim() ?? ''),
+                    ...?preferences?.overtimeThresholdsByEmployer.keys,
+                  }.where((name) => name.isNotEmpty).toList(),
+                ),
+              ),
+            ),
+          ),
           if (preferences == null || rules == null || rules.isEmpty)
             _EmptyOvertimeRules(onAdd: () => _editRule(context, ref))
           else ...[
@@ -374,7 +402,8 @@ class _OvertimeRuleDialogState extends State<_OvertimeRuleDialog> {
             decoration: const InputDecoration(
               labelText: 'Call-out multiplier',
               suffixText: '×',
-              helperText: 'Applies from the first call-out hour, including extra time.',
+              helperText:
+                  'Applies from the first call-out hour, including extra time.',
               helperMaxLines: 3,
             ),
             validator: (value) {

@@ -12,6 +12,8 @@ import '../../domain/schedule.dart';
 import '../design/studyshift_spacing.dart';
 import '../widgets/schedule_details_sheet.dart';
 import 'hour_entry_page.dart';
+import 'pay_profiles_page.dart';
+import '../../application/pay_estimate.dart';
 
 final _historyProvider = FutureProvider.autoDispose<List<HourDocument>>(
   (ref) =>
@@ -55,6 +57,7 @@ class _ReconciliationState extends ConsumerState<HourReconciliationPage> {
   late CivilDate start = widget.start, end = widget.end;
   late String? employer = widget.initialEmployer, link = widget.initialLink;
   bool busy = false;
+  final _estimateChoice = <String, bool>{};
   Timer? _timer;
   DateTime get now => widget.clock?.call() ?? DateTime.now();
   HourEvidenceRepository get repository =>
@@ -299,6 +302,13 @@ class _ReconciliationState extends ConsumerState<HourReconciliationPage> {
         end: end,
         now: now,
       );
+      final book = ref.watch(payBookProvider).value;
+      final estimates = book == null
+          ? <String, HourFact>{}
+          : {
+              for (final e in projectPay(facts, book.profiles, book.pins))
+                e.fact.link: e.reference,
+            };
       final employers = {
         for (final f in facts) f.employer,
         for (final d in current)
@@ -321,6 +331,17 @@ class _ReconciliationState extends ConsumerState<HourReconciliationPage> {
                     : d.lines.any((l) => l.link == link)),
           )
           .toList();
+      final scopeKey = '$selected/$start/$end/$link';
+      final comparing =
+          _estimateChoice[scopeKey] ??
+          docs.any(
+            (d) => d.lines.any(
+              (l) => reviewData(l.review)['inputs']?['profileEstimate'] == true,
+            ),
+          );
+      final comparisonFacts = comparing
+          ? [for (final f in facts) estimates[f.link] ?? f]
+          : facts;
       final theme = Theme.of(context);
       body = ListView(
         padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
@@ -391,6 +412,24 @@ class _ReconciliationState extends ConsumerState<HourReconciliationPage> {
               ],
             ),
           ),
+          PayEstimatePanel(
+            facts: facts,
+            visible: visible,
+            comparing: comparing,
+            onCompare: (v) => setState(() => _estimateChoice[scopeKey] = v),
+          ),
+          if (comparing)
+            ListTile(
+              title: const Text('Comparing profile estimates'),
+              subtitle: const Text(
+                'Only linked shifts with compatible hours can be compared.',
+              ),
+              trailing: TextButton(
+                onPressed: () =>
+                    setState(() => _estimateChoice[scopeKey] = false),
+                child: const Text('Reset'),
+              ),
+            ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -445,7 +484,12 @@ class _ReconciliationState extends ConsumerState<HourReconciliationPage> {
               _DocumentCard(
                 key: ValueKey(d.id),
                 doc: d,
-                rows: compareHours(d, facts, current),
+                rows: compareHours(
+                  d,
+                  comparisonFacts,
+                  current,
+                  profileEstimate: comparing,
+                ),
                 history: all
                     .where((v) => v.id == d.id && v.revision < d.revision)
                     .toList(),
@@ -728,7 +772,10 @@ class _DocumentCardState extends State<_DocumentCard> {
                           if (past.label.isNotEmpty) past.label,
                           if (past.rate.isNotEmpty) 'Rate · ${past.rate}',
                           (before['period'] as List).join(' – '),
-                          if (before['estimate'] == true) 'Untracked estimate',
+                          if (before['profileEstimate'] == true)
+                            'Profile estimate'
+                          else if (before['estimate'] == true)
+                            'Untracked estimate',
                           'Calculated · ${_duration(before['calculated'])}',
                           if (doc.isStatement)
                             'Manual · ${_duration(before['manual'])}',

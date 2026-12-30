@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'academic_term_repository.dart';
 import 'hour_evidence_repository.dart';
+import 'pay_profile_repository.dart';
 import 'schedule_backup.dart';
 import 'schedule_database.dart';
 import 'schedule_repository.dart';
@@ -34,6 +35,7 @@ class ScheduleBackupRestoreService {
         );
       }
       final overtime = WorkOvertimeRepository(database);
+      final pay = PayProfileRepository(database);
       return ScheduleBackup(
         createdAt: DateTime.now().toUtc(),
         items: await ScheduleRepository(database).getItems(),
@@ -45,6 +47,8 @@ class ScheduleBackupRestoreService {
         occurrenceCoworkers: await WorkOccurrenceCoworkerRepository(database).getAll(),
         workSessions: await WorkSessionRepository(database).getAll(),
         hourDocuments: await HourEvidenceRepository(database).getAll(includeHistory: true),
+        payProfiles: await pay.profiles(),
+        payAssignments: await pay.assignments(),
       );
     });
     return const ScheduleBackupCodec().encode(
@@ -59,6 +63,8 @@ class ScheduleBackupRestoreService {
       occurrenceCoworkers: data.occurrenceCoworkers,
       workSessions: data.workSessions,
       hourDocuments: data.hourDocuments,
+      payProfiles: data.payProfiles,
+      payAssignments: data.payAssignments,
     );
   }
 
@@ -79,6 +85,38 @@ class ScheduleBackupRestoreService {
                 : item.copyWith(academicTermId: termIds[termId]);
           })
           .toList(growable: false);
+      if (!replaceExisting && backup.payAssignments.isNotEmpty) {
+        // Deleted work may leave historical pins. Never bind them to a
+        // different local record during a merge, even with an identical ID.
+        final local = {
+          for (final item in await ScheduleRepository(database).getItems()) item.id: item,
+        };
+        final incoming = {for (final item in restoredItems) item.id: item};
+        final sessions = {
+          for (final session in await WorkSessionRepository(database).getAll()) session.id: session,
+        };
+        final imported = {for (final s in backup.workSessions) s.id: s};
+        const conflict = FormatException(
+          'A pay assignment conflicts with existing work. Nothing was restored.',
+        );
+        for (final pin in backup.payAssignments) {
+          pin.validate();
+          if (pin.link.startsWith('session:')) {
+            final id = pin.link.substring('session:'.length);
+            if (sessions.containsKey(id) && sessions[id] != imported[id]) {
+              throw conflict;
+            }
+          } else {
+            final id = pin.link.substring('occ:${pin.date}:'.length);
+            final saved = local[id];
+            final restored = incoming[id];
+            if (saved != null && (restored == null ||
+                !ScheduleBackupCodec.eventContentsMatch(saved, restored))) {
+              throw conflict;
+            }
+          }
+        }
+      }
       if (backup.overtimeAdjustments.isNotEmpty ||
           backup.occurrenceCoworkers.isNotEmpty ||
           backup.finishTimeCorrections.isNotEmpty ||
@@ -167,6 +205,11 @@ class ScheduleBackupRestoreService {
           .restoreItems(backup.workSessions, replaceExisting: replaceExisting);
       await HourEvidenceRepository(database).restoreItems(
         backup.hourDocuments,
+        replaceExisting: replaceExisting,
+      );
+      await PayProfileRepository(database).restoreItems(
+        backup.payProfiles,
+        backup.payAssignments,
         replaceExisting: replaceExisting,
       );
     });

@@ -63,8 +63,9 @@ bool _sameScope(HourDocument left, HourLine a, HourDocument right, HourLine b) {
 List<HourComparison> compareHours(
   HourDocument doc,
   List<HourFact> facts,
-  List<HourDocument> records,
-) {
+  List<HourDocument> records, {
+  bool profileEstimate = false,
+}) {
   final scoped = {
     for (final f in facts)
       if (f.employer == doc.employer.trim() && doc.covers(f.date)) f.link: f,
@@ -83,7 +84,14 @@ List<HourComparison> compareHours(
         .where((f) => f.values.containsKey(key))
         .toList();
     final unresolved = candidates.any((f) => f.pending);
-    final unsupported = candidates.any((f) => f.unavailable.contains(key));
+    final incompatibleScope =
+        profileEstimate &&
+        line.unit != HourUnit.worked &&
+        (candidates.any((f) => f.payScope == null) ||
+            candidates.map((f) => f.payScope).toSet().length > 1 ||
+            line.unit != HourUnit.base && line.unit != HourUnit.equivalent);
+    final unsupported =
+        incompatibleScope || candidates.any((f) => f.unavailable.contains(key));
     final repeated = doc.lines.any(
       (other) =>
           other.id != line.id &&
@@ -184,6 +192,7 @@ List<HourComparison> compareHours(
       ),
     };
     final baseline = <String, dynamic>{
+      if (profileEstimate) 'profileEstimate': true,
       'document': doc.id,
       'employer': doc.employer,
       'period': [doc.start.toString(), doc.end.toString()],

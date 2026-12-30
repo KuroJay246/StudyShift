@@ -288,6 +288,19 @@ HourFact _fact({
       )
       .toString();
   return HourFact(
+    zone: session?.timeZoneId ?? item?.timeZoneId,
+    doubleDay: doubleDay,
+    hasPause: (session?.intervals.length ?? 0) > 1,
+    extraMinutes: extra,
+    spans: [
+      if (session != null)
+        for (final block in session.intervals)
+          if (block.endedAt != null)
+            (
+              block.startedAt.microsecondsSinceEpoch,
+              block.endedAt!.microsecondsSinceEpoch,
+            ),
+    ],
     link: link,
     date: date,
     employer: employer,
