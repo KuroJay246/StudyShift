@@ -251,7 +251,7 @@ class AppTheme {
           error: const Color(0xFFD92D20),
           surface: _background,
           surfaceContainerLow: Color.alphaBlend(
-            primary.withValues(alpha: .045),
+            primary.withValues(alpha: .012),
             Colors.white,
           ),
           surfaceContainer: Color.alphaBlend(tint, _surfaceAlt),
@@ -289,7 +289,7 @@ class AppTheme {
           surface: _darkSurface,
           surfaceContainerLowest: Colors.black,
           surfaceContainerLow: Color.alphaBlend(
-            tint.withValues(alpha: .10),
+            tint.withValues(alpha: .055),
             _darkSurfaceAlt,
           ),
           surfaceContainer: Color.alphaBlend(
@@ -313,52 +313,61 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: scheme.surface,
-      fontFamily: 'Roboto',
+      fontFamily: 'Inter',
+      fontFamilyFallback: const ['Roboto', 'sans-serif'],
       textTheme: const TextTheme(
         headlineLarge: TextStyle(
           fontSize: 28,
+          letterSpacing: -0.75,
           height: 34 / 28,
           fontWeight: FontWeight.w700,
         ),
         headlineMedium: TextStyle(
           fontSize: 24,
+          letterSpacing: -0.55,
           height: 30 / 24,
           fontWeight: FontWeight.w700,
         ),
         headlineSmall: TextStyle(
           fontSize: 20,
+          letterSpacing: -0.35,
           height: 26 / 20,
           fontWeight: FontWeight.w700,
         ),
         titleLarge: TextStyle(
           fontSize: 18,
+          letterSpacing: -0.25,
           height: 24 / 18,
           fontWeight: FontWeight.w700,
         ),
         titleMedium: TextStyle(
           fontSize: 16,
+          letterSpacing: 0,
           height: 22 / 16,
           fontWeight: FontWeight.w600,
         ),
         titleSmall: TextStyle(
           fontSize: 14,
+          letterSpacing: 0,
           height: 20 / 14,
           fontWeight: FontWeight.w600,
         ),
-        bodyLarge: TextStyle(fontSize: 16, height: 24 / 16),
-        bodyMedium: TextStyle(fontSize: 14, height: 20 / 14),
-        bodySmall: TextStyle(fontSize: 12, height: 16 / 12),
+        bodyLarge: TextStyle(fontSize: 16, height: 24 / 16, letterSpacing: 0),
+        bodyMedium: TextStyle(fontSize: 14, height: 20 / 14, letterSpacing: 0),
+        bodySmall: TextStyle(fontSize: 12, height: 16 / 12, letterSpacing: .1),
         labelLarge: TextStyle(
           fontSize: 14,
+          letterSpacing: 0,
           height: 20 / 14,
           fontWeight: FontWeight.w600,
         ),
         labelMedium: TextStyle(
           fontSize: 12,
+          letterSpacing: .1,
           height: 16 / 12,
           fontWeight: FontWeight.w500,
         ),
-        labelSmall: TextStyle(fontSize: 12, height: 16 / 12),
+        labelSmall: TextStyle(fontSize: 12, height: 16 / 12, letterSpacing: .1),
       ),
       extensions: [schedulePalette],
     );
@@ -375,13 +384,37 @@ class AppTheme {
           color: scheme.onSurface,
         ),
       ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        surfaceTintColor: Colors.transparent,
+        dragHandleColor: scheme.onSurfaceVariant.withValues(alpha: .55),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        surfaceTintColor: Colors.transparent,
+        titleTextStyle: base.textTheme.headlineSmall?.copyWith(
+          color: scheme.onSurface,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      ),
+      listTileTheme: ListTileThemeData(
+        titleTextStyle: base.textTheme.titleMedium?.copyWith(
+          color: scheme.onSurface,
+        ),
+        subtitleTextStyle: base.textTheme.bodyMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
       cardTheme: CardThemeData(
         color: scheme.surfaceContainerLow,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(StudyShiftSpacing.cardRadius),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .6)),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .4)),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -397,13 +430,17 @@ class AppTheme {
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: scheme.outlineVariant),
+          borderSide: BorderSide(
+            color: scheme.onSurfaceVariant.withValues(alpha: .68),
+          ),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: scheme.surface,
         height: StudyShiftSpacing.bottomNavigationHeight,
-        indicatorColor: Colors.transparent,
+        indicatorColor: scheme.primary.withValues(
+          alpha: scheme.brightness == Brightness.dark ? .20 : .12,
+        ),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           return IconThemeData(
             color: states.contains(WidgetState.selected)

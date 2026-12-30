@@ -977,6 +977,55 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'Today distinguishes event time from local availability across zones',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final today = CivilDate.fromDateTime(DateTime.now());
+      await ScheduleRepository(database).save(
+        ScheduleItem(
+          id: 'synthetic-study-gap-shift',
+          kind: ScheduleKind.work,
+          title: 'Synthetic afternoon shift',
+          startDate: today,
+          timeZoneId: 'UTC',
+          intervals: [
+            EventInterval.sameDay(startMinute: 16 * 60, endMinute: 17 * 60),
+          ],
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: TodayPage(
+              selectedDay: today,
+              clock: () => DateTime(today.year, today.month, today.day, 9),
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('UTC'), findsOneWidget);
+      expect(find.textContaining('local time'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('available periods do not create a fixed study block draft', (
     tester,
   ) async {
@@ -1020,6 +1069,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.textContaining('local time'), findsNothing);
     expect(find.textContaining('Available'), findsOneWidget);
     expect(
       tester.getBottomLeft(find.textContaining('Available')).dy,

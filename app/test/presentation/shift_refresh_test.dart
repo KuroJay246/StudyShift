@@ -8,6 +8,7 @@ import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/shift_refresh.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/screens/schedule_pages.dart';
 import 'package:shift_study/presentation/screens/work_code_legend_page.dart';
 
 final _pair = [
@@ -30,7 +31,10 @@ final _pair = [
     ),
 ];
 
-Future<ProviderContainer> _open(WidgetTester t) async {
+Future<ProviderContainer> _open(
+  WidgetTester t, {
+  Widget page = const WorkCodeLegendPage(),
+}) async {
   final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
   final container = ProviderContainer(
     overrides: [
@@ -49,7 +53,7 @@ Future<ProviderContainer> _open(WidgetTester t) async {
       container: container,
       child: MaterialApp(
         theme: AppTheme.dark(),
-        home: const WorkCodeLegendPage(),
+        home: page,
       ),
     ),
   );
@@ -58,6 +62,66 @@ Future<ProviderContainer> _open(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets(
+    'Work explains a committed refresh once and links both source entries',
+    (t) async {
+      final container = await _open(t, page: const Scaffold(body: WorkPage()));
+      final notice = find.text('2 older shift entries updated');
+      expect(notice, findsOneWidget);
+      await t.tap(notice);
+      await t.pumpAndSettle();
+      expect(find.text('All dates · Hours unchanged'), findsOneWidget);
+      expect(find.text('Example AB - Morning shift'), findsOneWidget);
+      expect(find.text('Example AB - Afternoon shift'), findsOneWidget);
+      await t.tap(find.byType(CloseButton));
+      await t.pumpAndSettle();
+      expect(notice, findsNothing);
+      container.invalidate(scheduleItemsProvider);
+      await t.pumpAndSettle();
+      expect(notice, findsNothing);
+    },
+  );
+
+  test(
+    'legacy lowercase split details refresh only for the matching half',
+    () async {
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = ScheduleRepository(db);
+      for (final item in _pair) {
+        final period = item == _pair.first ? 'morning' : 'afternoon';
+        await repo.save(
+          item.copyWith(codeMeaning: 'Split shift - $period block'),
+        );
+      }
+      final saved = await repo.watchItems().first;
+      expect(
+        saved.map((item) => item.title),
+        unorderedEquals([
+          'Example AB - Morning shift',
+          'Example AB - Afternoon shift',
+        ]),
+      );
+      expect(
+        saved.map((item) => item.codeMeaning),
+        everyElement('Split shift: 07:30-10:30 and 13:10-16:40'),
+      );
+      expect(saved.map((item) => item.notes), everyElement('Keep this note'));
+      for (final custom in [
+        'Split shift - morning block',
+        'Split shift - afternoon block (cover)',
+      ]) {
+        expect(
+          shiftRefreshSuggestions([
+            _pair.first,
+            _pair.last.copyWith(codeMeaning: custom),
+          ]),
+          isEmpty,
+        );
+      }
+    },
+  );
+
   test(
     'a changed second record or partial selection rolls back the entire update',
     () async {
@@ -124,15 +188,25 @@ void main() {
     await db.customStatement(
       "CREATE TRIGGER fail_second BEFORE UPDATE OF title ON schedule_rows WHEN OLD.id='sample-Afternoon' BEGIN SELECT RAISE(ABORT, 'test error'); END",
     );
+    final notices = <Set<String>>[];
     expect(
-      (await repo.watchItems().first).map((r) => r.title),
+      (await repo.watchItems(onShiftRefresh: notices.add).first).map(
+        (r) => r.title,
+      ),
       unorderedEquals(_pair.map((r) => r.title)),
     );
     expect(
       (await repo.getItems()).map((r) => r.title),
       unorderedEquals(_pair.map((r) => r.title)),
     );
+    expect(notices.single, isEmpty);
     await db.customStatement('DROP TRIGGER fail_second');
-    expect(shiftRefreshSuggestions(await repo.watchItems().first), isEmpty);
+    expect(
+      shiftRefreshSuggestions(
+        await repo.watchItems(onShiftRefresh: notices.add).first,
+      ),
+      isEmpty,
+    );
+    expect(notices.last, unorderedEquals(_pair.map((item) => item.id)));
   });
 }

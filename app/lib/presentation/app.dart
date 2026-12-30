@@ -936,14 +936,23 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
                   hasVisibleEntries))
             GuideHighlight(
               hint: 'Open the entry form',
-              child: IconButton(
-                tooltip: addTooltip,
-                onPressed: () => _add(
-                  initialDate: _selected == _Destination.week
-                      ? _selectedDay
-                      : null,
+              child: Padding(
+                padding: const EdgeInsetsDirectional.only(end: 12),
+                child: IconButton.filledTonal(
+                  style: IconButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.primary,
+                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                    minimumSize: const Size.square(40),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                  ),
+                  tooltip: addTooltip,
+                  onPressed: () => _add(
+                    initialDate: _selected == _Destination.week
+                        ? _selectedDay
+                        : null,
+                  ),
+                  icon: const ShiftIcon('plus'),
                 ),
-                icon: const ShiftIcon('plus'),
               ),
             ),
         ],

@@ -27,6 +27,10 @@ Future<void> downloadStudyShiftUpdate(List<String> args) =>
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString('assets/fonts/OFL.txt');
+    yield LicenseEntryWithLineBreaks(['Inter'], license);
+  });
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
     LicenseRegistry.addLicense(() async* {
       for (final name in const [

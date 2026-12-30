@@ -105,6 +105,64 @@ void main() {
   );
 
   test(
+    'legacy split captions can be repaired without assigning an employer',
+    () {
+      final morning = first.copyWith(
+        employerName: null,
+        jobRole: null,
+        departmentName: null,
+        codeMeaning: 'Split shift - morning block',
+      );
+      final afternoon = last.copyWith(
+        employerName: null,
+        jobRole: null,
+        departmentName: null,
+        codeMeaning: 'Split shift - afternoon block',
+      );
+      for (final second in [afternoon, last.copyWith(codeMeaning: null)]) {
+        final edits = shiftRefreshSuggestions([second, morning]);
+        expect(edits, hasLength(2));
+        for (final edit in edits) {
+          expect(edit.after.employerName, edit.before.employerName);
+          expect(edit.after.jobRole, edit.before.jobRole);
+          expect(edit.after.departmentName, edit.before.departmentName);
+          expect(edit.after.intervals, edit.before.intervals);
+          expect(edit.after.actualIntervals, edit.before.actualIntervals);
+          expect(edit.after.title, endsWith(' shift'));
+          expect(
+            edit.after.codeMeaning,
+            edit.before == morning
+                ? 'Morning shift: 07:05-09:55'
+                : 'Afternoon shift: 12:45-16:00',
+          );
+        }
+        expect(
+          shiftRefreshSuggestions(edits.map((e) => e.after).toList()),
+          isEmpty,
+        );
+      }
+      for (final other in [
+        afternoon.copyWith(title: 'Other T1 - Afternoon block'),
+        afternoon.copyWith(
+          codeMeaning: 'Split shift - afternoon block plus extra duties',
+        ),
+        afternoon.copyWith(employerName: 'Other'),
+        _shift(zone: 'Europe/London'),
+        afternoon.copyWith(code: 'T2'),
+        afternoon.copyWith(departmentName: 'Independent'),
+        _shift(day: _day.addDays(1)),
+      ]) {
+        expect(shiftRefreshSuggestions([morning, other]), isEmpty);
+      }
+      expect(
+        shiftRefreshSuggestions([morning, afternoon, _shift(id: 'third')]),
+        isEmpty,
+      );
+      expect(shiftRefreshSuggestions([morning]), isEmpty);
+    },
+  );
+
+  test(
     'custom text, mismatched scopes and ambiguous records stay untouched',
     () {
       for (final other in [

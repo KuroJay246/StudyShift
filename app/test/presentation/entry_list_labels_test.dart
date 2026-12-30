@@ -1,10 +1,67 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/widgets/schedule_event_tile.dart';
 
 void main() {
+  testWidgets(
+    'large text keeps deadline status and the full work time visible',
+    (tester) async {
+      const date = CivilDate(2030, 1, 7);
+      final items = [
+        for (final kind in [ScheduleKind.deadline, ScheduleKind.work])
+          ScheduleItem(
+            id: kind.name,
+            kind: kind,
+            title: kind == ScheduleKind.work ? 'Morning shift' : 'Quiz',
+            startDate: date,
+            intervals: [
+              EventInterval.sameDay(startMinute: 480, endMinute: 780),
+            ],
+          ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+              child: SingleChildScrollView(
+                child: SizedBox(
+                  width: 256,
+                  child: Column(
+                    children: [
+                      for (final item in items)
+                        ScheduleEventTile(
+                          item: item,
+                          dateLabel: 'Monday, January 7, 2030',
+                          use24Hour: false,
+                          onTap: () {},
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      for (final label in [
+        'Not completed',
+        'Monday, January 7, 2030 · 8:00 AM – 1:00 PM',
+      ]) {
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.text(label),
+        );
+        expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+      }
+    },
+  );
+
   testWidgets('entries show distinct codes and chronological time blocks', (
     tester,
   ) async {

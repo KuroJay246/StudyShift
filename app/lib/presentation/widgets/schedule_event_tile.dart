@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../domain/schedule.dart';
 import '../../domain/work_details_text.dart';
 import '../app_theme.dart';
+import '../design/studyshift_spacing.dart';
 import '../motion.dart';
 import '../schedule_format.dart';
 import 'shift_icon.dart';
@@ -16,6 +17,7 @@ class ScheduleEventTile extends StatefulWidget {
     this.conflict = false,
     this.reviewTime = false,
     this.dateLabel,
+    this.zoneLabel,
     this.showEndDayOffset = true,
     this.countdownLabel,
     this.statusLabel,
@@ -31,6 +33,7 @@ class ScheduleEventTile extends StatefulWidget {
   final bool conflict;
   final bool reviewTime;
   final String? dateLabel;
+  final String? zoneLabel;
   final bool showEndDayOffset;
   final String? countdownLabel;
   final String? statusLabel;
@@ -134,7 +137,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
         !widget.showExtendedWorkDetails;
     final splitWork =
         compactWork && !widget.reviewTime && widget.item.intervals.length > 1;
-    final timeText = widget.item.hasNoTime
+    final intervalText = widget.item.hasNoTime
         ? widget.item.workCategory != null
               ? '${workCategoryName(widget.item.workCategory!)} · all day'
               : widget.item.deadlineType != null
@@ -151,6 +154,27 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                 ),
               )
               .join('\n');
+    final timeText = widget.zoneLabel == null || widget.reviewTime
+        ? intervalText
+        : '$intervalText · ${widget.zoneLabel}';
+    final workSummary = compactWork
+        ? [
+            if (widget.item.workCategory == WorkCategory.callOut &&
+                !widget.inCallOutList &&
+                !RegExp(
+                  r'call[ -]?out',
+                  caseSensitive: false,
+                ).hasMatch(displayTitle))
+              'Call-out',
+            ?listCode,
+            ?widget.dateLabel,
+            if (!splitWork) timeText,
+          ].join(' · ')
+        : null;
+    final timeStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     final semanticsLabel = <String>[
       '${scheduleKindName(widget.item.kind)}: $displayTitle',
       ?statusLabel,
@@ -194,63 +218,34 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                 onTapCancel: () => setState(() => _pressed = false),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    border: Border(
-                      left: BorderSide(
+                    border: BorderDirectional(
+                      start: BorderSide(
                         color: categoryColor,
                         width: widget.isNext ? 6 : 4,
                       ),
                     ),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                    padding: const EdgeInsetsDirectional.fromSTEB(
+                      StudyShiftSpacing.x3,
+                      StudyShiftSpacing.x4,
+                      StudyShiftSpacing.x3,
+                      StudyShiftSpacing.x4,
+                    ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: categoryColor.withValues(alpha: .10),
-                              borderRadius: BorderRadius.circular(11),
-                            ),
-                            alignment: Alignment.center,
-                            child: IconTheme(
-                              data: IconThemeData(color: categoryInk),
-                              child: ShiftIcon(
-                                scheduleKindIconAsset(widget.item.kind),
-                                size: 20,
-                              ),
-                            ),
+                        IconTheme(
+                          data: IconThemeData(color: categoryInk),
+                          child: ShiftIcon(
+                            scheduleKindIconAsset(widget.item.kind),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: StudyShiftSpacing.x2),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              if (statusLabel != null) ...[
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.primaryContainer,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    statusLabel,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color:
-                                          theme.colorScheme.onPrimaryContainer,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 5),
-                              ],
                               Row(
                                 children: [
                                   Expanded(
@@ -258,8 +253,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                       displayTitle,
                                       style: theme.textTheme.titleMedium
                                           ?.copyWith(
-                                            color: categoryInk,
-                                            fontWeight: FontWeight.w600,
+                                            color: theme.colorScheme.onSurface,
                                           ),
                                     ),
                                   ),
@@ -273,9 +267,43 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                   ],
                                 ],
                               ),
+                              const SizedBox(height: StudyShiftSpacing.x1),
+                              if (workSummary != null && workSummary.isNotEmpty)
+                                Text(workSummary, style: timeStyle),
+                              if (!compactWork || splitWork)
+                                Text(timeText, style: timeStyle),
+                              if (statusLabel != null ||
+                                  widget.countdownLabel != null) ...[
+                                const SizedBox(height: StudyShiftSpacing.x1),
+                                Wrap(
+                                  spacing: StudyShiftSpacing.x2,
+                                  runSpacing: StudyShiftSpacing.x1,
+                                  children: [
+                                    if (statusLabel != null)
+                                      Text(
+                                        statusLabel,
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: theme.colorScheme.primary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                    if (widget.countdownLabel != null)
+                                      Text(
+                                        widget.countdownLabel!,
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                      ),
+                                  ],
+                                ),
+                              ],
                               if (widget.item.kind ==
                                   ScheduleKind.deadline) ...[
-                                const SizedBox(height: 3),
+                                const SizedBox(height: StudyShiftSpacing.x1),
                                 Row(
                                   children: [
                                     Icon(
@@ -288,172 +316,64 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                           ? theme.colorScheme.primary
                                           : theme.colorScheme.onSurfaceVariant,
                                     ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      widget.item.isCompleted
-                                          ? 'Completed'
-                                          : 'Not completed',
-                                      style: theme.textTheme.labelMedium
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                              if (widget.countdownLabel != null) ...[
-                                const SizedBox(height: 3),
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Icon(
-                                      Icons.hourglass_bottom_rounded,
-                                      size: 15,
-                                      color: categoryInk,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Expanded(
+                                    const SizedBox(width: StudyShiftSpacing.x1),
+                                    Flexible(
                                       child: Text(
-                                        widget.countdownLabel!,
+                                        widget.item.isCompleted
+                                            ? 'Completed'
+                                            : 'Not completed',
                                         style: theme.textTheme.labelMedium
                                             ?.copyWith(
-                                              color: categoryInk,
-                                              fontWeight: FontWeight.w600,
+                                              color: theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
                                             ),
                                       ),
                                     ),
                                   ],
                                 ),
                               ],
-                              if (compactWork) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  [
-                                    if (widget.item.workCategory ==
-                                            WorkCategory.callOut &&
-                                        !widget.inCallOutList &&
-                                        !RegExp(
-                                          r'call[ -]?out',
-                                          caseSensitive: false,
-                                        ).hasMatch(displayTitle))
-                                      'Call-out',
-                                    ?listCode,
-                                    if (widget.dateLabel != null)
-                                      widget.dateLabel!,
-                                    if (!splitWork) timeText,
-                                  ].join(' · '),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                                if (splitWork)
-                                  Text(
-                                    timeText,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                                  ),
-                                if (widget.workHoursLabel != null) ...[
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    widget.workHoursLabel!,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ] else if (codeDisplay != null) ...[
-                                const SizedBox(height: 2),
+                              if (!compactWork &&
+                                  (codeDisplay != null ||
+                                      !widget.item.hasNoTime)) ...[
+                                const SizedBox(height: StudyShiftSpacing.x1),
                                 Wrap(
-                                  spacing: 7,
-                                  runSpacing: 3,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: StudyShiftSpacing.x2,
+                                  runSpacing: StudyShiftSpacing.x1,
                                   children: [
                                     if (!widget.item.hasNoTime)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 3,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: categoryColor.withValues(
-                                            alpha: .10,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          contextLabel,
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(
-                                                color: categoryInk,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                        ),
+                                      Text(
+                                        contextLabel,
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(color: categoryInk),
                                       ),
-                                    Text(
-                                      codeDisplay,
-                                      style: theme.textTheme.labelMedium
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
-                                    ),
+                                    if (codeDisplay != null)
+                                      Text(
+                                        codeDisplay,
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                      ),
                                   ],
                                 ),
-                              ] else if (!widget.item.hasNoTime) ...[
-                                const SizedBox(height: 4),
+                              ],
+                              if (widget.workHoursLabel != null) ...[
+                                const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
-                                  contextLabel,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: categoryInk,
+                                  widget.workHoursLabel!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ],
-                              if (!compactWork) ...[
-                                const SizedBox(height: 5),
-                                Text(
-                                  timeText,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: theme.colorScheme.onSurface,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                                if (widget.workHoursLabel != null) ...[
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    widget.workHoursLabel!,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ],
                               if (!compactWork &&
                                   (widget.item.location?.isNotEmpty ??
                                       false)) ...[
-                                const SizedBox(height: 3),
+                                const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   widget.item.location!,
                                   maxLines: 1,
@@ -465,7 +385,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                               ],
                               if (widget.showExtendedWorkDetails &&
                                   reportingInstruction?.isNotEmpty == true) ...[
-                                const SizedBox(height: 3),
+                                const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   'Report: $reportingInstruction',
                                   maxLines: 1,
@@ -477,7 +397,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                               ],
                               if (widget.showExtendedWorkDetails &&
                                   codeMeaning?.isNotEmpty == true) ...[
-                                const SizedBox(height: 3),
+                                const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   'Code assignment: $codeMeaning',
                                   maxLines: 1,
@@ -500,7 +420,11 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        Icon(Icons.chevron_right_rounded, color: categoryInk),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: theme.colorScheme.onSurfaceVariant,
+                          size: 20,
+                        ),
                       ],
                     ),
                   ),

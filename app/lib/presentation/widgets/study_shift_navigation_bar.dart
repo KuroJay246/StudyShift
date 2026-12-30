@@ -1,6 +1,23 @@
+import 'dart:math' as math;
 import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
+
+import '../motion.dart';
+
+TextStyle _labelStyle(BuildContext context, bool selected) {
+  final theme = Theme.of(context);
+  final states = <WidgetState>{if (selected) WidgetState.selected};
+  return NavigationBarTheme.of(context).labelTextStyle?.resolve(states) ??
+      theme.textTheme.labelMedium?.copyWith(
+        color: selected
+            ? theme.colorScheme.primary
+            : theme.colorScheme.onSurfaceVariant,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      ) ??
+      const TextStyle(fontSize: 12);
+}
 
 /// StudyShift's fixed destination bar.
 ///
@@ -35,23 +52,58 @@ class StudyShiftNavigationBar extends StatelessWidget {
       child: SafeArea(
         child: SizedBox(
           height: height,
-          child: Row(
-            children: [
-              for (var index = 0; index < destinations.length; index++)
-                Expanded(
-                  child: _StudyShiftNavigationDestination(
-                    index: index,
-                    count: destinations.length,
-                    destination: destinations[index],
-                    selected: index == selectedIndex,
-                    theme: barTheme,
-                    onTap: () => onDestinationSelected(index),
-                  ),
-                ),
-            ],
-          ),
+          child: LayoutBuilder(builder: _buildTabs),
         ),
       ),
+    );
+  }
+
+  Widget _buildTabs(BuildContext context, BoxConstraints constraints) {
+    // Measure both weights so changing the selection never moves a target.
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.maybeLocaleOf(context),
+      maxLines: 1,
+    );
+    final widths = List.filled(destinations.length, kMinInteractiveDimension);
+    final bold = MediaQuery.boldTextOf(context);
+    for (final selected in [false, true]) {
+      final style = DefaultTextStyle.of(context).style
+          .merge(_labelStyle(context, selected));
+      for (var i = 0; i < destinations.length; i++) {
+        painter.text = TextSpan(
+          text: destinations[i].label,
+          style: bold ? style.copyWith(fontWeight: FontWeight.bold) : style,
+        );
+        painter.layout();
+        widths[i] = math.max(widths[i], painter.width.ceilToDouble() + 4);
+      }
+    }
+    painter.dispose();
+    final equal = constraints.maxWidth / destinations.length;
+    final extra =
+        constraints.maxWidth - widths.fold<double>(0, (a, b) => a + b);
+    final selectedOnly = extra < 0;
+    final redistribute = !selectedOnly && widths.any((width) => width > equal);
+    return Row(
+      children: [
+        for (var index = 0; index < destinations.length; index++)
+          SizedBox(
+            width: redistribute ? widths[index] + extra / widths.length : equal,
+            child: _StudyShiftNavigationDestination(
+              index: index,
+              count: destinations.length,
+              destination: destinations[index],
+              selected: index == selectedIndex,
+              selectedLabelWidth: selectedOnly
+                  ? constraints.maxWidth - 4
+                  : null,
+              theme: NavigationBarTheme.of(context),
+              onTap: () => onDestinationSelected(index),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -62,6 +114,7 @@ class _StudyShiftNavigationDestination extends StatelessWidget {
     required this.count,
     required this.destination,
     required this.selected,
+    required this.selectedLabelWidth,
     required this.theme,
     required this.onTap,
   });
@@ -70,6 +123,7 @@ class _StudyShiftNavigationDestination extends StatelessWidget {
   final int count;
   final NavigationDestination destination;
   final bool selected;
+  final double? selectedLabelWidth;
   final NavigationBarThemeData theme;
   final VoidCallback onTap;
 
@@ -83,15 +137,17 @@ class _StudyShiftNavigationDestination extends StatelessWidget {
           color: selected ? colors.primary : colors.onSurfaceVariant,
           size: 24,
         );
-    final labelStyle =
-        theme.labelTextStyle?.resolve(states) ??
-        Theme.of(context).textTheme.labelMedium?.copyWith(
-          color: selected ? colors.primary : colors.onSurfaceVariant,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-        );
+    final label = Text(
+      destination.label,
+      style: _labelStyle(context, selected),
+      maxLines: 1,
+      textAlign: TextAlign.center,
+    );
     final icon = selected
         ? destination.selectedIcon ?? destination.icon
         : destination.icon;
+    final tint = theme.indicatorColor ?? colors.secondaryContainer;
+    final shape = theme.indicatorShape ?? const StadiumBorder();
 
     return Semantics(
       key: ValueKey('schedule-tab-$index'),
@@ -101,26 +157,52 @@ class _StudyShiftNavigationDestination extends StatelessWidget {
       inMutuallyExclusiveGroup: true,
       onTap: onTap,
       excludeSemantics: true,
-      child: InkWell(
+      child: Tooltip(
+        message: destination.tooltip ?? destination.label,
         excludeFromSemantics: true,
-        onTap: onTap,
-        customBorder: theme.indicatorShape ?? const StadiumBorder(),
-        overlayColor: theme.overlayColor,
-        child: SizedBox.expand(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                IconTheme(data: iconTheme, child: icon),
-                const SizedBox(height: 4),
-                DefaultTextStyle(
-                  style: labelStyle ?? const TextStyle(fontSize: 12),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  child: Text(destination.label, textAlign: TextAlign.center),
-                ),
-              ],
+        child: InkWell(
+          excludeFromSemantics: true,
+          onTap: onTap,
+          customBorder: shape,
+          overlayColor: theme.overlayColor,
+          child: SizedBox.expand(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  AnimatedContainer(
+                    duration: AppMotion.duration(context, AppMotion.change),
+                    curve: Curves.easeOutCubic,
+                    width: 56,
+                    height: 32,
+                    alignment: Alignment.center,
+                    decoration: ShapeDecoration(
+                      shape: shape,
+                      color: selected ? tint : tint.withValues(alpha: 0),
+                    ),
+                    child: IconTheme(data: iconTheme, child: icon),
+                  ),
+                  const SizedBox(height: 4),
+                  if (selectedLabelWidth case final width?)
+                    // Let the selected caption borrow the empty caption row.
+                    // Bias edge labels inward and preserve icon positions.
+                    OverflowBox(
+                      maxWidth: width,
+                      fit: OverflowBoxFit.deferToChild,
+                      alignment: AlignmentDirectional(
+                        count == 1 ? 0 : 2 * index / (count - 1) - 1,
+                        0,
+                      ),
+                      child: Visibility.maintain(
+                        visible: selected,
+                        child: label,
+                      ),
+                    )
+                  else
+                    label,
+                ],
+              ),
             ),
           ),
         ),

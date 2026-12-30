@@ -50,11 +50,13 @@ class SettingsSection extends StatelessWidget {
               top: StudyShiftSpacing.x2,
               bottom: StudyShiftSpacing.x1,
             ),
-            child: Text(
-              title,
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: theme.colorScheme.primary,
-                fontWeight: FontWeight.w700,
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: theme.colorScheme.primary,
+                ),
               ),
             ),
           ),
@@ -68,6 +70,27 @@ class SettingsSection extends StatelessWidget {
             children[index],
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon(this.icon);
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Icon(icon, size: 20, color: accent),
       ),
     );
   }
@@ -89,18 +112,17 @@ class SettingsNavigationRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return ListTile(
       minTileHeight: 56,
       contentPadding: const EdgeInsets.symmetric(
         horizontal: StudyShiftSpacing.x1,
       ),
-      leading: Icon(icon, size: 24, color: colors.primary),
+      leading: _SettingsIcon(icon),
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: Icon(
         Icons.chevron_right_rounded,
-        color: colors.onSurfaceVariant,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
       ),
       onTap: onTap,
     );
@@ -129,7 +151,7 @@ class SettingsValueRow extends StatelessWidget {
       contentPadding: const EdgeInsets.symmetric(
         horizontal: StudyShiftSpacing.x1,
       ),
-      leading: Icon(icon, size: 24, color: colors.primary),
+      leading: _SettingsIcon(icon),
       title: Text(title),
       subtitle: Text(value),
       trailing: Icon(
@@ -157,13 +179,12 @@ class SettingsActionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return ListTile(
       minTileHeight: 56,
       contentPadding: const EdgeInsets.symmetric(
         horizontal: StudyShiftSpacing.x1,
       ),
-      leading: Icon(icon, size: 24, color: colors.primary),
+      leading: _SettingsIcon(icon),
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
       onTap: onTap,

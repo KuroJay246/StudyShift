@@ -4,6 +4,28 @@ import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 
 void main() {
+  test('offline typography and selected tab contrast across appearances', () {
+    for (final accent in AccentTheme.values) {
+      for (final theme in [
+        AppTheme.light(accentTheme: accent),
+        AppTheme.dark(accentTheme: accent),
+      ]) {
+        expect(theme.textTheme.bodyLarge!.fontFamily, 'Inter');
+        expect(theme.textTheme.headlineMedium!.fontFamily, 'Inter');
+        final nav = theme.navigationBarTheme;
+        final indicator = Color.alphaBlend(
+          nav.indicatorColor!,
+          nav.backgroundColor!,
+        );
+        expect(indicator, isNot(nav.backgroundColor));
+        final icon = nav.iconTheme!.resolve({WidgetState.selected})!.color!;
+        final l1 = icon.computeLuminance() + .05;
+        final l2 = indicator.computeLuminance() + .05;
+        expect(l1 > l2 ? l1 / l2 : l2 / l1, greaterThanOrEqualTo(3));
+      }
+    }
+  });
+
   test(
     'accent options adapt while preserving separate light and dark surfaces',
     () {
@@ -38,7 +60,12 @@ void main() {
     expect(theme.textTheme.headlineLarge?.fontSize, 28);
     expect(theme.textTheme.titleMedium?.fontSize, 16);
     expect(theme.navigationBarTheme.height, 80);
-    expect(theme.navigationBarTheme.indicatorColor, Colors.transparent);
+    // The active destination now has a tonal indicator in addition to
+    // its filled icon. All five accents must keep their own selection tint.
+    expect(
+      theme.navigationBarTheme.indicatorColor,
+      theme.colorScheme.primary.withValues(alpha: .12),
+    );
   });
 
   test('system bar icons keep contrast in light and dark appearance', () {

@@ -310,6 +310,14 @@ class _TodayPageState extends ConsumerState<TodayPage>
                   !isCompletedOccurrence(occurrence),
             );
         final deviceZone = ref.watch(deviceTimeZoneIdProvider).value;
+        // Availability is local. Agenda times retain the original wall clock.
+        String? otherZone(ScheduleItem item) =>
+            deviceZone == null ||
+                item.hasNoTime ||
+                item.timeZoneId == deviceZone
+            ? null
+            : item.timeZoneId;
+
         final today = CivilDate.fromDateTime(now);
         final isToday = selectedDay == today;
         final availabilityOccurrences = queries.forRange(
@@ -667,6 +675,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         agendaOccurrences.isNotEmpty)
                       _AvailablePeriodsPanel(
                         periods: availability,
+                        showLocalTime: agendaOccurrences.any(
+                          (entry) => otherZone(entry.item) != null,
+                        ),
                         use24Hour: use24,
                       ),
                     SizedBox(height: compactLayout ? 4 : 12),
@@ -699,6 +710,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         const SizedBox(height: 16),
                         ScheduleEventTile(
                           item: later.item,
+                          zoneLabel: otherZone(later.item),
                           use24Hour: use24,
                           isNext: true,
                           statusLabel: 'Next up',
@@ -744,6 +756,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                             '${agendaOccurrences[index].date}',
                           ),
                           item: agendaOccurrences[index].item,
+                          zoneLabel: otherZone(agendaOccurrences[index].item),
                           use24Hour: use24,
                           isNext:
                               occurrenceKey(agendaOccurrences[index]) ==
@@ -1444,6 +1457,16 @@ class _WeekPageState extends ConsumerState<WeekPage> {
           ],
         };
         final use24 = preferenceUses24Hour(preferences, context);
+        final localizations = MaterialLocalizations.of(context);
+        final weekRange = _monthView
+            ? localizations.formatMonthYear(
+                DateTime(focusDate.year, focusDate.month),
+              )
+            : formatWeekRange(localizations, weekStart);
+        final compactRange =
+            !_monthView &&
+            MediaQuery.sizeOf(context).width <
+                MediaQuery.textScalerOf(context).scale(16) * 14;
         final weekHeaderUsesIconToday =
             MediaQuery.sizeOf(context).width < 360 ||
             MediaQuery.textScalerOf(context).scale(16) > 20;
@@ -1481,31 +1504,21 @@ class _WeekPageState extends ConsumerState<WeekPage> {
                       child: KeyedSubtree(
                         key: ValueKey(weekStart),
                         child: Text(
-                          _monthView
-                              ? MaterialLocalizations.of(context)
-                                    .formatMonthYear(
-                                      DateTime(focusDate.year, focusDate.month),
-                                    )
-                              : formatWeekRange(
-                                  MaterialLocalizations.of(context),
-                                  weekStart,
-                                ),
+                          compactRange
+                              ? '${localizations.formatShortMonthDay(weekStart.toDateTime())} –\n'
+                                    '${localizations.formatShortMonthDay(weekStart.addDays(6).toDateTime())}'
+                              : weekRange,
                           textAlign: TextAlign.center,
                           key: const Key('week-range-label'),
                           maxLines: 2,
                           softWrap: true,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                          semanticsLabel: _monthView
-                              ? MaterialLocalizations.of(context)
-                                    .formatMonthYear(
-                                      DateTime(focusDate.year, focusDate.month),
-                                    )
-                              : formatWeekRange(
-                                  MaterialLocalizations.of(context),
-                                  weekStart,
-                                ),
+                          style:
+                              (compactRange
+                                      ? Theme.of(context).textTheme.titleSmall
+                                      : Theme.of(context).textTheme.titleMedium)
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                          semanticsLabel: weekRange,
                         ),
                       ),
                     ),
@@ -3073,7 +3086,9 @@ class _ScheduleCollectionPageState
             if (index > 0) {
               yield Divider(
                 height: 1,
-                color: colors.outlineVariant,
+                indent: 60,
+                endIndent: 16,
+                color: colors.outlineVariant.withValues(alpha: .70),
               );
             }
             final title = scheduleDisplayTitle(item);
@@ -3159,21 +3174,51 @@ class _ScheduleCollectionPageState
                       padding: const EdgeInsets.all(12),
                       child: Row(
                         children: [
-                          Icon(icon, color: tint ?? colors.primary),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: (tint ?? colors.primary).withValues(
+                                alpha: .12,
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Icon(
+                                icon,
+                                size: 20,
+                                color: tint ?? colors.primary,
+                              ),
+                            ),
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Text(
-                                  entry.date.year == today.year ? reportDate(entry.date) : date,
-                                  style: theme.textTheme.titleMedium,
+                                  entry.date.year == today.year
+                                      ? reportDate(entry.date)
+                                      : date,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
                                 ),
                                 if (showTitle)
-                                  Text(title, style: theme.textTheme.bodyMedium),
-                                Text(timing, style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                )),
+                                  Text(
+                                    title,
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                Text(
+                                  timing,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w500,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                if (details.isNotEmpty)
+                                  const SizedBox(height: 4),
                                 for (final detail in details)
                                   Text(detail, style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
@@ -3189,7 +3234,8 @@ class _ScheduleCollectionPageState
                             ),
                           ),
                           Icon(
-                            Icons.chevron_right,
+                            Icons.chevron_right_rounded,
+                            size: 20,
                             color: colors.onSurfaceVariant,
                           ),
                         ],
@@ -3202,7 +3248,11 @@ class _ScheduleCollectionPageState
           }
         }
 
-        Widget pendingReview(String label, List<(EventOccurrence, int)> rows) {
+        Widget entryReview(
+          String label,
+          List<(EventOccurrence, int)> rows, {
+          bool refreshed = false,
+        }) {
           return TextButton(
             onPressed: () async {
               final selected = await showModalBottomSheet<EventOccurrence>(
@@ -3221,7 +3271,11 @@ class _ScheduleCollectionPageState
                         if (index == 0) {
                           return ListTile(
                             title: Text(label),
-                            subtitle: Text(monthTitle),
+                            subtitle: Text(
+                              refreshed
+                                  ? 'All dates · Hours unchanged'
+                                  : monthTitle,
+                            ),
                             trailing: const CloseButton(),
                           );
                         }
@@ -3229,7 +3283,10 @@ class _ScheduleCollectionPageState
                         return ListTile(
                           title: Text(scheduleDisplayTitle(entry.item)),
                           subtitle: Text([
-                            reportDate(entry.date),
+                            if (refreshed)
+                              localizations.formatShortDate(entry.date.toDateTime())
+                            else
+                              reportDate(entry.date),
                             if (entry.item.workCategory == WorkCategory.callOut)
                               'Call-out',
                             for (final block in entry.item.intervals)
@@ -3244,7 +3301,11 @@ class _ScheduleCollectionPageState
                   ),
                 ),
               );
-              if (selected == null || !context.mounted) return;
+              if (!context.mounted) return;
+              if (refreshed) {
+                ref.read(shiftRefreshNoticeProvider.notifier).dismiss();
+              }
+              if (selected == null) return;
               showScheduleDetails(
                 context,
                 ref,
@@ -3254,15 +3315,33 @@ class _ScheduleCollectionPageState
             },
             child: Row(
               children: [
-                const Icon(Icons.pending_actions_outlined, size: 20),
+                Icon(
+                  refreshed
+                      ? Icons.check_circle_outline
+                      : Icons.pending_actions_outlined,
+                  size: 20,
+                ),
                 const SizedBox(width: 8),
                 Expanded(child: Text(label)),
                 const SizedBox(width: 8),
-                const Text('Review'),
+                Text(refreshed ? 'View' : 'Review'),
               ],
             ),
           );
         }
+
+        final refresh = widget.kind == ScheduleKind.work
+            ? ref.watch(shiftRefreshNoticeProvider)
+            : null;
+        final updated = [
+          if (refresh != null && refresh.isNotEmpty)
+            for (final item in allItems)
+              if (refresh.contains(item.id))
+                (
+                  EventOccurrence(item: item, date: item.startDate),
+                  WorkHoursSummary.sumIntervalMinutes(item.intervals),
+                ),
+        ];
 
         return ListView(
           padding: const EdgeInsets.fromLTRB(
@@ -3280,6 +3359,7 @@ class _ScheduleCollectionPageState
                     tooltip: monthly ? 'Previous month' : 'Previous pay period',
                     onPressed: () => movePeriod(false),
                     icon: const Icon(Icons.chevron_left_rounded),
+                    style: _periodArrowStyle(context),
                   ),
                   Expanded(
                     child: TextButton(
@@ -3294,15 +3374,22 @@ class _ScheduleCollectionPageState
                               monthTitle,
                               key: const ValueKey('work-overview-month-label'),
                               textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.w600),
+                              style: Theme.of(context).textTheme.titleLarge,
                             ),
                           ),
                           Wrap(
                             crossAxisAlignment: WrapCrossAlignment.center,
                             alignment: WrapAlignment.center,
                             children: [
-                              Text(payLabels[period.cycle]!),
+                              Text(
+                                payLabels[period.cycle]!,
+                                style: Theme.of(context).textTheme.labelMedium
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary,
+                                    ),
+                              ),
                               const Icon(Icons.expand_more_rounded, size: 18),
                             ],
                           ),
@@ -3315,11 +3402,19 @@ class _ScheduleCollectionPageState
                     tooltip: monthly ? 'Next month' : 'Next pay period',
                     onPressed: () => movePeriod(true),
                     icon: const Icon(Icons.chevron_right_rounded),
+                    style: _periodArrowStyle(context),
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
               Card(
                 key: const ValueKey('work-overview-summary'),
+                color: Theme.of(context).colorScheme.surfaceContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    StudyShiftSpacing.cardRadius,
+                  ),
+                ),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -3552,8 +3647,28 @@ class _ScheduleCollectionPageState
                   ),
                 ),
               ),
+              if (updated.isNotEmpty)
+                entryReview(
+                  updated.length == 1
+                      ? '1 older shift entry updated'
+                      : '${updated.length} older shift entries updated',
+                  updated,
+                  refreshed: true,
+                ),
+              if (refresh != null && refresh.isEmpty)
+                ListTile(
+                  title: const Text('Older shift details could not be updated'),
+                  subtitle: const Text('Your saved entries are unchanged.'),
+                  trailing: TextButton(
+                    onPressed: () {
+                      ref.read(shiftRefreshNoticeProvider.notifier).dismiss();
+                      ref.invalidate(scheduleItemsProvider);
+                    },
+                    child: const Text('Retry'),
+                  ),
+                ),
               if (pastUnconfirmedRosteredShiftMinutes > 0)
-                pendingReview(
+                entryReview(
                   '${_hoursLabel(pastUnconfirmedRosteredShiftMinutes)} rostered awaiting confirmation',
                   [
                     for (final entry in pendingRoster)
@@ -3561,7 +3676,7 @@ class _ScheduleCollectionPageState
                   ],
                 ),
               if (unconfirmedOvertimeMinutes > 0)
-                pendingReview(
+                entryReview(
                   '${_hoursLabel(unconfirmedOvertimeMinutes)} extra awaiting confirmation',
                   pendingExtra,
                 ),
@@ -3617,6 +3732,14 @@ class _ScheduleCollectionPageState
                             () => GlobalKey(),
                           ),
                           label: Text(filters[index]),
+                          shape: const StadiumBorder(),
+                          side: BorderSide.none,
+                          backgroundColor: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerLow,
+                          labelPadding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                          ),
                           materialTapTargetSize: MaterialTapTargetSize.padded,
                           selected: activeFilter == filters[index],
                           selectedColor: Theme.of(context).colorScheme.primary,
@@ -3641,7 +3764,10 @@ class _ScheduleCollectionPageState
                                 _filterScroll.position.ensureVisible(
                                   chip,
                                   alignment: .5,
-                                  duration: const Duration(milliseconds: 180),
+                                  duration: AppMotion.duration(
+                                    context,
+                                    AppMotion.change,
+                                  ),
                                 );
                               }
                             });
@@ -3813,6 +3939,13 @@ class _ScheduleCollectionPageState
   }
 }
 
+ButtonStyle _periodArrowStyle(BuildContext context) => IconButton.styleFrom(
+  backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+  foregroundColor: Theme.of(context).colorScheme.onSurface,
+  minimumSize: const Size.square(40),
+  tapTargetSize: MaterialTapTargetSize.padded,
+);
+
 class _WorkMetrics extends StatelessWidget {
   const _WorkMetrics({required this.children});
 
@@ -3866,9 +3999,9 @@ class _WorkSummary extends StatelessWidget {
                   child: Text(
                     value,
                     textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: Theme.of(context).colorScheme.primary,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -3881,7 +4014,8 @@ class _WorkSummary extends StatelessWidget {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
-                height: 1.05,
+                height: 1.25,
+                fontWeight: FontWeight.w500,
               ),
             ),
           ],
@@ -4013,9 +4147,12 @@ class WorkPage extends ConsumerWidget {
                 ? null
                 : Card(
                     child: ListTile(
-                      dense: true,
+                      minTileHeight: StudyShiftSpacing.touchTarget,
                       minVerticalPadding: 4,
-                      leading: const Icon(Icons.folder_open_outlined),
+                      leading: Icon(
+                        Icons.folder_open_rounded,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
                       title: Text(directory.title),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.of(context).push(
@@ -4347,10 +4484,12 @@ class _TodayEmptyState extends StatelessWidget {
 class _AvailablePeriodsPanel extends StatelessWidget {
   const _AvailablePeriodsPanel({
     required this.periods,
+    required this.showLocalTime,
     required this.use24Hour,
   });
 
   final List<AvailablePeriod> periods;
+  final bool showLocalTime;
   final bool use24Hour;
 
   @override
@@ -4388,10 +4527,9 @@ class _AvailablePeriodsPanel extends StatelessWidget {
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                   TextSpan(text: '$start–$end'),
+                  if (showLocalTime) const TextSpan(text: ' · local time'),
                 ],
               ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],

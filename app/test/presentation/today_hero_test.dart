@@ -3,6 +3,79 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/presentation/widgets/today_hero.dart';
 
 void main() {
+  group('Today header layout', () {
+    const date = 'Wednesday, September 10, 2031';
+    const greeting = 'Good Afternoon';
+    const weather = SizedBox(
+      key: ValueKey('temperature'),
+      width: 124,
+      height: 48,
+    );
+
+    Widget screen({Widget? summary, double scale = 1}) => MaterialApp(
+      home: Scaffold(
+        body: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+          child: SingleChildScrollView(
+            child: SizedBox(
+              width: 320,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TodayHero(
+                  greeting: greeting,
+                  hour: 14,
+                  dateLabel: date,
+                  isToday: true,
+                  onChooseDay: () {},
+                  onToday: () {},
+                  weatherSummary: summary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    testWidgets('greeting and date share the agenda edge and clear the sun', (
+      tester,
+    ) async {
+      await tester.pumpWidget(screen());
+      final title = tester.getRect(find.text(greeting));
+      final label = tester.getRect(find.text(date));
+      expect(title.left, 16);
+      expect(label.left, title.left);
+      expect(
+        title.right,
+        lessThanOrEqualTo(320 * .82 - TodayHero.sunHaloRadius),
+      );
+      expect(
+        tester.getSize(find.byType(TextButton)).height,
+        greaterThanOrEqualTo(48),
+      );
+    });
+
+    testWidgets('enlarged greeting gets the full width above weather', (
+      tester,
+    ) async {
+      await tester.pumpWidget(screen(summary: weather, scale: 2));
+      final title = tester.getRect(find.text(greeting));
+      final summary = tester.getRect(find.byKey(const ValueKey('temperature')));
+      expect(summary.top, greaterThanOrEqualTo(title.bottom));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('replacing the sky with weather stops its animation', (
+      tester,
+    ) async {
+      await tester.pumpWidget(screen());
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(screen(summary: weather));
+      await tester.pump();
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+  });
+
   testWidgets('weather swipe does not intercept the featured schedule card', (
     tester,
   ) async {

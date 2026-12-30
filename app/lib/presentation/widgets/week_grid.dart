@@ -122,6 +122,27 @@ class _WeekGridState extends State<WeekGrid> {
   final _gridScrollController = ScrollController();
   final _timeScrollController = ScrollController();
   bool _syncingScroll = false;
+  (int, double, double)? _stripLayout;
+
+  // Keep the chosen date visible after resizing or changing week, while
+  // leaving manual scrolling alone when only event data refreshes.
+  void _positionDateStrip(int index, double width, double viewport) {
+    final layout = (index, width, viewport);
+    if (_stripLayout == layout) return;
+    _stripLayout = layout;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _stripLayout != layout ||
+          !_headerScrollController.hasClients) {
+        return;
+      }
+      final position = _headerScrollController.position;
+      if (width == 0) return;
+      final slots = (viewport / width).round();
+      final first = (index - slots ~/ 2).clamp(0, 7 - slots);
+      position.jumpTo(math.min(first * width, position.maxScrollExtent));
+    });
+  }
 
   List<EventOccurrence> _eventsForDay(CivilDate day) {
     final events = widget.occurrences.where((occurrence) {
@@ -396,21 +417,38 @@ class _WeekGridState extends State<WeekGrid> {
         .scale(48)
         .clamp(48.0, 104.0);
     final hourHeight = weekGridHourHeight(size.height);
-    final dayHeaderHeight = MediaQuery.textScalerOf(context)
-        .scale(72)
-        .clamp(70.0, double.infinity);
+    // Android scales small text more than display sizes. Size the strip
+    // from its actual label and numeral roles, not a scaled container alone.
+    final scaler = MediaQuery.textScalerOf(context);
+    final dayDiameter = math.max(28.0, scaler.scale(14) * 2.2);
+    final dayHeaderHeight = math.max(
+      scaler.scale(72),
+      scaler.scale(12) * (16 / 12) + dayDiameter + 20,
+    );
     final days = [for (var i = 0; i < 7; i++) widget.weekStart.addDays(i)];
     final byDay = {for (final day in days) day: _eventsForDay(day)};
     final today = CivilDate.fromDateTime(DateTime.now());
     return LayoutBuilder(
       builder: (context, constraints) {
         final selectedDayView = widget.onFocusDateChanged != null;
-        final baseWidth = selectedDayView
-            ? (constraints.maxWidth - labelWidth) / 7
-            : weekDayColumnWidth(constraints.maxWidth);
+        final minDayWidth = math.max(
+          kMinInteractiveDimension,
+          scaler.scale(12) * 3 + 6,
+        );
+        // Fit whole dates on screen. The swipeable strip exposes the rest.
+        final slots = (constraints.maxWidth ~/ minDayWidth).clamp(1, 7);
         final columnWidth = selectedDayView
-            ? baseWidth
+            ? constraints.maxWidth / slots
             : _weekColumnWidth(constraints.maxWidth, days);
+        if (selectedDayView) {
+          _positionDateStrip(
+            days.indexOf(widget.focusDate),
+            columnWidth,
+            constraints.maxWidth,
+          );
+        } else {
+          _stripLayout = null;
+        }
         final selectedDayWidth = constraints.maxWidth - labelWidth;
         final selectedDayTimelineWidth = math
             .max(
@@ -438,24 +476,15 @@ class _WeekGridState extends State<WeekGrid> {
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       dragStartBehavior: DragStartBehavior.down,
-                      physics: selectedDayView
-                          ? const NeverScrollableScrollPhysics()
-                          : null,
-                      controller: selectedDayView
-                          ? null
-                          : _headerScrollController,
+                      controller: _headerScrollController,
                       key: const Key('week-day-header-scroll'),
                       child: SizedBox(
-                        width: selectedDayView
-                            ? constraints.maxWidth
-                            : columnWidth * 7,
+                        width: columnWidth * 7,
                         child: Row(
                           children: [
                             for (final day in days)
                               SizedBox(
-                                width: selectedDayView
-                                    ? baseWidth
-                                    : columnWidth,
+                                width: columnWidth,
                                 child: Semantics(
                                   key: ValueKey(
                                     'week-day-${day.year}-${day.month}-${day.day}',
@@ -504,11 +533,8 @@ class _WeekGridState extends State<WeekGrid> {
                                                   ),
                                                   const SizedBox(height: 2),
                                                   Container(
-                                                    constraints:
-                                                        const BoxConstraints(
-                                                          minWidth: 28,
-                                                          minHeight: 28,
-                                                        ),
+                                                    width: dayDiameter,
+                                                    height: dayDiameter,
                                                     alignment: Alignment.center,
                                                     decoration: BoxDecoration(
                                                       color:

@@ -19,7 +19,9 @@ class ScheduleRepository {
   const ScheduleRepository(this.database);
   final ScheduleDatabase database;
 
-  Stream<List<ScheduleItem>> watchItems() {
+  Stream<List<ScheduleItem>> watchItems({
+    void Function(Set<String> updatedIds)? onShiftRefresh,
+  }) {
     // Repair older generated split labels once when this schedule opens.
     // Ordinary edits and later emissions must never trigger a rewrite loop.
     var initial = true;
@@ -33,8 +35,10 @@ class ScheduleRepository {
         await applyShiftRefresh(pairs);
       } on Exception {
         // A competing edit or storage failure rolls back the entire batch.
-        // Keep the planner usable and retry only on the next open.
+        onShiftRefresh?.call(const {});
+        return getItems();
       }
+      onShiftRefresh?.call(Set.unmodifiable(pairs.map((row) => row.before.id)));
       return getItems();
     });
   }

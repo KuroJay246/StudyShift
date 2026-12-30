@@ -10,7 +10,66 @@ import 'package:shift_study/presentation/schedule_format.dart';
 import 'package:shift_study/presentation/widgets/week_grid.dart';
 import 'package:shift_study/presentation/widgets/shift_icon.dart';
 
+// Android can enlarge small labels much more than large display type.
+class _NonlinearCalendarScale extends TextScaler {
+  const _NonlinearCalendarScale();
+
+  @override
+  double get textScaleFactor => 2;
+
+  @override
+  double scale(double fontSize) =>
+      fontSize <= 16 ? fontSize * 2 : fontSize + 16;
+}
+
 void main() {
+  testWidgets('selected day strip keeps the last date readable at 320dp', (
+    tester,
+  ) async {
+    const start = CivilDate(2031, 1, 20);
+    final last = start.addDays(6);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 640),
+            textScaler: _NonlinearCalendarScale(),
+          ),
+          child: Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: WeekGrid(
+                weekStart: start,
+                focusDate: last,
+                occurrences: const [],
+                conflictedIds: const {},
+                use24Hour: false,
+                onFocusDateChanged: (_) {},
+                onSelect: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final sunday = find.byKey(const ValueKey('week-day-2031-1-26'));
+    expect(tester.getSize(sunday).width, greaterThanOrEqualTo(48));
+    expect(tester.getTopRight(sunday).dx, lessThanOrEqualTo(320.01));
+    expect(tester.getTopLeft(sunday).dx, greaterThanOrEqualTo(0));
+    await tester.drag(
+      find.byKey(const Key('week-day-header-scroll')),
+      const Offset(500, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('week-day-2031-1-20'))).dx,
+      closeTo(0, .01),
+    );
+  });
+
   testWidgets('week headers expose full dates and the focused day', (
     tester,
   ) async {

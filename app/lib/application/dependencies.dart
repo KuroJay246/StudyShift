@@ -192,8 +192,29 @@ final deviceTimeZoneIdProvider = FutureProvider<String>(
   (ref) => ref.watch(deviceTimeZoneProvider).getLocalIanaId(),
 );
 
+// Session-only acknowledgement. Empty means the whole batch rolled back.
+// Never persist a second copy of shift details or surface them in a notification.
+final shiftRefreshNoticeProvider =
+    NotifierProvider<ShiftRefreshNotice, Set<String>?>(ShiftRefreshNotice.new);
+
+class ShiftRefreshNotice extends Notifier<Set<String>?> {
+  @override
+  Set<String>? build() => null;
+
+  void show(Set<String> ids) => state = ids;
+  void dismiss() => state = null;
+}
+
 final scheduleItemsProvider = StreamProvider<List<ScheduleItem>>(
-  (ref) => ref.watch(scheduleRepositoryProvider).watchItems(),
+  (ref) => ref
+      .watch(scheduleRepositoryProvider)
+      .watchItems(
+        onShiftRefresh: (ids) {
+          if (ref.mounted) {
+            ref.read(shiftRefreshNoticeProvider.notifier).show(ids);
+          }
+        },
+      ),
 );
 
 final widgetSnapshotStoreProvider = Provider<WidgetSnapshotStore>(

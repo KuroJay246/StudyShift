@@ -87,7 +87,9 @@ class _TodayHeroState extends State<TodayHero>
     value: .5,
     duration: const Duration(milliseconds: 2600),
   );
-  bool? _reduceMotion;
+  bool _reduceMotion = false;
+  bool get _showCelestial =>
+      !widget.compact && widget.isToday && widget.weatherSummary == null;
   double _weatherDragDistance = 0;
   bool _weatherDragHandled = false;
   int _weatherSwipeDirection = 1;
@@ -95,13 +97,21 @@ class _TodayHeroState extends State<TodayHero>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    if (_reduceMotion == reduceMotion) return;
-    _reduceMotion = reduceMotion;
-    if (reduceMotion) {
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _syncSkyAnimation();
+  }
+
+  @override
+  void didUpdateWidget(TodayHero oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncSkyAnimation();
+  }
+
+  void _syncSkyAnimation() {
+    if (!_showCelestial || _reduceMotion) {
       _glow.stop();
-      _glow.value = .5;
-    } else {
+      if (_glow.value != .5) _glow.value = .5;
+    } else if (!_glow.isAnimating) {
       _glow.repeat(reverse: true);
     }
   }
@@ -119,31 +129,24 @@ class _TodayHeroState extends State<TodayHero>
         builder: (context, constraints) {
           final sideBySide =
               constraints.maxWidth >= 640 && widget.featuredContent != null;
-          final greeting = Text(
-            widget.greeting,
-            maxLines: sideBySide ? 1 : null,
-            overflow: sideBySide ? TextOverflow.ellipsis : null,
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w700),
-          );
           final header = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              greeting,
+              _greeting(context),
               _dateControls(context, compact: true),
               if (widget.weatherCaption != null) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: 4),
                 widget.weatherCaption!,
               ],
               if (widget.weatherSummary != null) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 widget.weatherSummary!,
               ],
             ],
           );
           return Padding(
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
+            padding: const EdgeInsets.only(top: 4),
             child: sideBySide
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -193,7 +196,7 @@ class _TodayHeroState extends State<TodayHero>
             child: AnimatedBuilder(
               animation: _glow,
               builder: (context, _) => Semantics(
-                label: widget.weatherSummary == null
+                label: _showCelestial
                     ? night
                           ? 'Night sky with a softly glowing crescent moon'
                           : 'Sky with a softly glowing sun'
@@ -202,12 +205,11 @@ class _TodayHeroState extends State<TodayHero>
                   painter: _TodaySkyPainter(
                     isDark: dark,
                     hour: widget.hour,
-                    showCelestial:
-                        widget.isToday && widget.weatherSummary == null,
+                    showCelestial: _showCelestial,
                     showHorizon: widget.weatherSummary == null
                         ? TodayHero.showsHorizonForTheme(isDark: dark)
                         : TodayHero.showsHorizonWithWeather(isDark: dark),
-                    glow: _reduceMotion == true ? .5 : _glow.value,
+                    glow: _glow.value,
                     surface: scheme.surface,
                     featuredStart: palette?.featuredStart ?? scheme.primary,
                     featuredEnd: palette?.featuredEnd ?? scheme.primary,
@@ -219,9 +221,8 @@ class _TodayHeroState extends State<TodayHero>
           ),
         ),
         Padding(
-          // Keep the greeting, date and featured card in one painted region so
-          // the sky and horizon flow behind the whole Today composition.
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+          // The page already provides the horizontal agenda margin.
+          padding: const EdgeInsets.only(top: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -232,22 +233,7 @@ class _TodayHeroState extends State<TodayHero>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              widget.greeting,
-                              style: Theme.of(context).textTheme.headlineMedium
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          if (widget.weatherSummary != null) ...[
-                            const SizedBox(width: 8),
-                            widget.weatherSummary!,
-                          ],
-                        ],
-                      ),
+                      _greeting(context),
                       const SizedBox(
                         key: ValueKey('today-weather-swipe-gap'),
                         height: 4,
@@ -257,7 +243,7 @@ class _TodayHeroState extends State<TodayHero>
                         compact: widget.weatherSummary != null,
                       ),
                       if (widget.weatherCaption != null) ...[
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 4),
                         widget.weatherCaption!,
                       ],
                     ],
@@ -271,6 +257,36 @@ class _TodayHeroState extends State<TodayHero>
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _greeting(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final heading = Semantics(
+      header: true,
+      child: Text(
+        widget.greeting,
+        style: widget.compact ? text.titleLarge : text.headlineLarge,
+      ),
+    );
+    if (widget.compact) return heading;
+    if (widget.weatherSummary case final summary?) {
+      // Stack at the natural width of the translated and scaled content.
+      return OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        overflowAlignment: OverflowBarAlignment.start,
+        spacing: 8,
+        overflowSpacing: 4,
+        children: [heading, summary],
+      );
+    }
+    if (!_showCelestial) return heading;
+    // Reserve the same trailing region as the date below the sun or moon.
+    return Row(
+      children: [
+        Expanded(flex: 7, child: heading),
+        const Spacer(flex: 3),
       ],
     );
   }
@@ -332,15 +348,20 @@ class _TodayHeroState extends State<TodayHero>
 
   Widget _dateControls(BuildContext context, {bool compact = false}) {
     final dateButton = Align(
-      alignment: Alignment.centerLeft,
+      alignment: AlignmentDirectional.centerStart,
       child: TextButton(
         onPressed: widget.onChooseDay,
+        style: TextButton.styleFrom(
+          alignment: AlignmentDirectional.centerStart,
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(vertical: 4),
+        ),
         child: Text(
           widget.dateLabel,
-          textAlign: TextAlign.left,
+          textAlign: TextAlign.start,
           style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
       ),

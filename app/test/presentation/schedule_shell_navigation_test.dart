@@ -1184,7 +1184,12 @@ void main() {
     expect(find.byType(StudyShiftNavigationBar), findsNothing);
     expect(find.byType(FloatingActionButton), findsNothing);
     expect(find.byTooltip('Add event'), findsNothing);
-    await tester.tap(find.text('Calendar').last);
+    // The compact rail exposes an icon. Its semantic label has no paint box.
+    final calendar = find.descendant(
+      of: find.byType(NavigationRail),
+      matching: find.byIcon(Icons.calendar_month_outlined),
+    );
+    await tester.tap(calendar.hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add event'));
     await tester.pumpAndSettle();
