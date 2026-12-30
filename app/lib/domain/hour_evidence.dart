@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'schedule.dart';
+import 'tracked_roster.dart';
 
 String newEvidenceId() {
   final rng = Random.secure();
@@ -393,12 +394,14 @@ class HourDocument {
 }
 
 class HourFact {
+  final TrackedRoster? tracking;
   final String? zone;
   final List<(int, int)> spans;
   final bool doubleDay, hasPause;
   final int extraMinutes;
   final String? payScope;
   const HourFact({
+    this.tracking,
     this.zone,
     this.spans = const [],
     this.doubleDay = false,

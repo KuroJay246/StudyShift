@@ -250,10 +250,12 @@ class PayEstimatePanel extends ConsumerWidget {
     required this.facts,
     required this.visible,
     this.comparing = false,
+    this.offerSetup = false,
     this.onCompare,
   });
   final List<HourFact> facts, visible;
   final bool comparing;
+  final bool offerSetup;
   final ValueChanged<bool>? onCompare;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -279,7 +281,25 @@ class PayEstimatePanel extends ConsumerWidget {
         choices[f] = pin == null ? options : [pin.profile];
       }
     }
-    if (choices.isEmpty) return const SizedBox.shrink();
+    if (choices.isEmpty) {
+      final f = visible.singleOrNull;
+      if (!offerSetup ||
+          f == null ||
+          f.employer.isEmpty ||
+          (f.tracking?.outside ?? 0) == 0) {
+        return const SizedBox.shrink();
+      }
+      return TextButton.icon(
+        icon: const Icon(Icons.tune_rounded),
+        label: const Text('Set up an optional pay profile'),
+        onPressed: () => Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) =>
+                PayProfilesPage(clock: DateTime.now, employers: [f.employer]),
+          ),
+        ),
+      );
+    }
     final groups = <(String, int), List<PayEstimate>>{};
     for (final row in rows) {
       (groups[(row.profile.id, row.profile.revision)] ??= []).add(row);
@@ -384,12 +404,22 @@ class _Breakdown extends StatelessWidget {
         ),
         if (p.evidence.containsValue(RuleConfidence.reported))
           const Text('Includes owner-reported rules'),
+        if (row.fact.pending && row.assignment.trackOutside)
+          const Text('Live estimate · excluded from confirmed totals'),
         if (row.worked != null)
           Text(
             '${row.fact.estimated ? 'Estimated work' : 'Worked'} · ${HourQuantity.fromMinutes(row.worked!).display}',
           ),
         if (row.base != null)
           Text('Payable base · ${HourQuantity.fromMinutes(row.base!).display}'),
+        if (row.creditedOutside case final credit?)
+          Text(
+            'Outside roster · ${HourQuantity.fromMinutes(row.fact.tracking!.outside).display} worked · ${HourQuantity.fromMinutes(credit).display} credited',
+          ),
+        if (row.ordinaryTopUp case final ordinary?)
+          Text(
+            'Top-up · ${HourQuantity.fromMinutes(ordinary).display} · Overtime from extra · ${HourQuantity.fromMinutes(row.overtimeOutside!).display}',
+          ),
         if (row.equivalentHours != 'Unavailable')
           Text('Equivalent hours ≈ ${row.equivalentHours}'),
         if (p.cycle case final period?)
@@ -430,6 +460,7 @@ class _AssignmentState extends State<_AssignmentPage> {
   PayAssignment? get old => widget.old?.assignment;
   late PayProfile? profile = widget.options.singleOrNull;
   late AssignmentKind kind = old?.kind ?? AssignmentKind.unknown;
+  late bool trackOutside = old?.trackOutside ?? false;
   late BreakKind breaks = old?.breakKind ?? BreakKind.unknown;
   late bool special = old?.special ?? widget.fact.doubleDay,
       crossing = old?.crossesSpecialBoundary ?? false,
@@ -491,7 +522,10 @@ class _AssignmentState extends State<_AssignmentPage> {
             kind == AssignmentKind.assigned && assigned.trim().isNotEmpty
             ? number(assigned)
             : null,
-        extras: extras.trim().isEmpty
+        trackOutside: trackOutside && kind == AssignmentKind.ordinary,
+        extras:
+            (trackOutside && kind == AssignmentKind.ordinary) ||
+                extras.trim().isEmpty
             ? []
             : extras.split(',').map(number).toList(),
         special: special,
@@ -687,6 +721,20 @@ class _AssignmentState extends State<_AssignmentPage> {
                           unpaid,
                           (v) => unpaid = v,
                         ),
+                      if (kind == AssignmentKind.ordinary &&
+                          (widget.fact.tracking != null || trackOutside))
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Use tracked time outside the roster',
+                          ),
+                          subtitle: const Text(
+                            'Estimate extra time from this shift, including worked split gaps. Logged minutes are kept separately. Only use this for authorized work.',
+                          ),
+                          value: trackOutside,
+                          onChanged: (v) => update(() => trackOutside = v),
+                        ),
+                      if (!trackOutside || kind != AssignmentKind.ordinary) ...[
                       field(
                         'Authorized extra minutes',
                         extras,
@@ -696,6 +744,7 @@ class _AssignmentState extends State<_AssignmentPage> {
                       const Text(
                         'Only enter minutes already included in this shift. Separate blocks with commas.',
                       ),
+                      ],
                       if (widget.fact.doubleDay)
                         const Text('Double day on work record')
                       else

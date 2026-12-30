@@ -57,7 +57,32 @@ class PayEstimate {
   BigInt _value = BigInt.zero;
   bool _hasValue = false;
   int? base;
-  int? get worked => fact.pending
+  int? creditedOutside, ordinaryTopUp, overtimeOutside;
+  String? get additionalAmount {
+    final regular = ordinaryTopUp, overtime = overtimeOutside;
+    final p = profile;
+    if (regular == null ||
+        overtime == null ||
+        !p.known(PayRule.hourly) ||
+        p.hourly.isEmpty ||
+        overtime > 0 && (p.overtime.isEmpty || !p.known(PayRule.overtime))) {
+      return null;
+    }
+    final weighted =
+        BigInt.from(regular) * _scale +
+        (overtime == 0
+            ? BigInt.zero
+            : BigInt.from(overtime) * _exact(p.overtime));
+    return _display(
+      weighted * _exact(p.hourly) * BigInt.from(100),
+      _moneyScale,
+      p.precision,
+    );
+  }
+
+  int? get worked => assignment.trackOutside
+      ? fact.tracking?.worked
+      : fact.pending
       ? null
       : fact.values.entries
             .where((v) => v.key.$2 == HourUnit.worked)
@@ -134,6 +159,7 @@ String? combinedAmount(List<PayEstimate> rows) {
   if (rows.isEmpty ||
       rows.any(
         (r) =>
+            r.fact.pending ||
             r.amount == null ||
             r.profile.id != rows.first.profile.id ||
             r.profile.revision != rows.first.profile.revision,
@@ -184,7 +210,11 @@ List<PayEstimate> projectPay(
   final byProfile = <String, List<(int, int, CivilDate)>>{};
   for (final MapEntry(key: (id, date), value: members) in groups.entries) {
     final spans = byProfile[id] ??= [];
-    for (final (f, _, _) in members) {
+    for (final (f, _, assignment) in members) {
+      if (assignment.trackOutside && f.tracking?.runningSpan != null) {
+        final (start, end) = f.tracking!.runningSpan!;
+        spans.add((start, end, date));
+      }
       for (final (start, end) in f.spans) {
         spans.add((start, end, date));
       }
@@ -245,7 +275,16 @@ List<PayEstimate> projectPay(
             jsonEncode([
               overlap,
               for (final v in group)
-                [v.$1.fingerprint, v.$2.toJson(), v.$3.toJson()],
+                [
+                  v.$1.fingerprint,
+                  v.$2.toJson(),
+                  v.$3.toJson(),
+                  if (v.$3.trackOutside) ...[
+                    v.$1.tracking?.worked,
+                    v.$1.tracking?.outside,
+                    v.$1.tracking?.blocks,
+                  ],
+                ],
             ]),
           ),
         )
@@ -276,7 +315,13 @@ void _classify(PayEstimate row, int? prior) {
   }
 
   final worked = row.worked;
-  if (worked == null) return pending('Waiting for completed work.');
+  if (worked == null) {
+    return pending(
+      a.trackOutside
+          ? 'Check shift tracking and time zone.'
+          : 'Waiting for completed work.',
+    );
+  }
   if (f.zone != null && p.zone != f.zone) return pending('Time zones differ.');
   if (a.kind == AssignmentKind.unknown || a.ambiguousRecall) {
     return pending('Assignment type or recall unresolved.');
@@ -310,20 +355,39 @@ void _classify(PayEstimate row, int? prior) {
       a.kind == AssignmentKind.ordinary) {
     return pending('Choose a call-out assignment type for this record.');
   }
-  final raw = a.extras.fold<int>(0, (x, y) => x + y);
+  final tracking = a.trackOutside ? f.tracking : null;
+  if (tracking != null &&
+      (a.kind != AssignmentKind.ordinary ||
+          a.extras.isNotEmpty ||
+          unpaid > 0 ||
+          paidGap > 0)) {
+    return pending('Check breaks or use entered extra minutes.');
+  }
+  final raw = tracking?.outside ?? a.extras.fold<int>(0, (x, y) => x + y);
+  if (tracking != null && f.extraMinutes > 0) {
+    row.trace.add(
+      'Logged extra is shown separately. Only tracked time outside the roster is used.',
+    );
+  }
   if (raw + unpaid > worked) {
     return pending('Break and extra minutes exceed the recorded duration.');
   }
-  if (f.extraMinutes > 0 && raw == 0) {
+  if (tracking == null && f.extraMinutes > 0 && raw == 0) {
     return pending('Identify authorized extra minutes.');
   }
-  final credit = creditExtra(p, a.extras);
+  final blocks = tracking == null
+      ? a.extras
+      : p.creditScope == CreditScope.perBlock
+      ? tracking.blocks
+      : [if (raw > 0) raw];
+  final credit = creditExtra(p, blocks);
   if (credit == null) return pending('Extra credit rule not confirmed.');
   if (raw > 0) {
     row.trace.add(
       'Additional time · ${p.creditScope.label} · ${p.confidence(PayRule.rounding).label}',
     );
   }
+  if (tracking != null) row.creditedOutside = credit;
   final net = worked - unpaid - raw + credit + paidGap;
   row.trace.add(
     '$worked min recorded − $unpaid unpaid − $raw additional + $credit credited',
@@ -383,6 +447,13 @@ void _classify(PayEstimate row, int? prior) {
     part(HourCategory.doubleDay, base);
   } else if (!call) {
     regular(prior, base);
+    if (tracking != null && row.classified) {
+      // Allocate the ordinary part of the credit after already worked roster
+      // time. Never add a top-up to the elapsed or the credited total again.
+      final ordinary = row.minutes[HourCategory.regular] ?? 0;
+      row.ordinaryTopUp = (ordinary - tracking.inside).clamp(0, credit);
+      row.overtimeOutside = credit - row.ordinaryTopUp!;
+    }
   } else {
     final initial = single ? minimum ?? base : a.assignedMinutes;
     if (initial == null || initial > base) {
@@ -401,7 +472,7 @@ void _classify(PayEstimate row, int? prior) {
 
 void _valueOf(PayEstimate row) {
   final p = row.profile, a = row.assignment;
-  if (row.fact.pending) return;
+  if (row.fact.pending && !a.trackOutside) return;
   final hourly = p.hourly.isNotEmpty && p.known(PayRule.hourly)
       ? _exact(p.hourly)
       : null;

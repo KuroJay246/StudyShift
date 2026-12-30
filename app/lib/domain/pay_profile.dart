@@ -435,6 +435,7 @@ class PayAssignment {
     this.breakMinutes = 0,
     this.assignedMinutes,
     this.extras = const [],
+    this.trackOutside = false,
     this.special = false,
     this.crossesSpecialBoundary = false,
     this.ambiguousRecall = false,
@@ -453,6 +454,7 @@ class PayAssignment {
   final int breakMinutes;
   final int? assignedMinutes;
   final List<int> extras;
+  final bool trackOutside;
   final bool special;
   final bool crossesSpecialBoundary;
   final bool ambiguousRecall;
@@ -471,6 +473,7 @@ class PayAssignment {
     'breakMinutes': breakMinutes,
     'assignedMinutes': assignedMinutes,
     'extras': extras,
+    if (trackOutside) 'trackOutside': true,
     'special': special,
     'crossesSpecialBoundary': crossesSpecialBoundary,
     'ambiguousRecall': ambiguousRecall,
@@ -492,6 +495,7 @@ class PayAssignment {
         breakMinutes: json['breakMinutes'] as int,
         assignedMinutes: json['assignedMinutes'] as int?,
         extras: List<int>.from(json['extras']),
+        trackOutside: json['trackOutside'] as bool? ?? false,
         special: json['special'] as bool,
         crossesSpecialBoundary: json['crossesSpecialBoundary'] as bool,
         ambiguousRecall: json['ambiguousRecall'] as bool,
@@ -531,6 +535,10 @@ class PayAssignment {
       assignedMinutes == null ||
           kind == AssignmentKind.assigned && _minutes(assignedMinutes),
       'Check assigned minutes.',
+    );
+    _require(
+      !trackOutside || (kind == AssignmentKind.ordinary && extras.isEmpty && link.startsWith('occ:')),
+      'Choose tracked or entered extras for a regular shift.',
     );
     _require(
       extras.length <= 100 && extras.every(_minutes) && note.length <= 2000,

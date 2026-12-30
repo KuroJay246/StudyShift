@@ -15,6 +15,8 @@ import 'package:shift_study/domain/pay_profile.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/pay_profiles_page.dart';
+import 'package:shift_study/presentation/screens/work_hours_page.dart';
+import 'package:shift_study/presentation/widgets/schedule_details_sheet.dart';
 
 const _day = CivilDate(2035, 4, 3);
 DateTime _clock() => DateTime.utc(2035, 4, 3, 17);
@@ -100,6 +102,111 @@ void main() {
         history.map((p) => p.toJson()),
       );
       expect(await profiles.assignments(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'worked split gap agrees across detail, hours and Work after opt-in',
+    (tester) async {
+      final draft = PayProfile.fromJson({
+        ..._draft.toJson(),
+        'thresholdScope': ThresholdScope.assignment.name,
+        'thresholdMinutes': 480,
+        'creditScope': CreditScope.combined.name,
+        'remainderMinutes': 21,
+        'overtime': '1.5',
+        'id': 'split-job',
+      });
+      await profiles.save(draft);
+      final active = draft.transition(ProfileState.active, _clock());
+      await profiles.save(active);
+      final shift = ScheduleItem(
+        id: 'two-blocks',
+        title: 'Example split',
+        startDate: _day,
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        employerName: draft.employer,
+        timeZoneId: draft.zone,
+        intervals: [
+          EventInterval.sameDay(startMinute: 480, endMinute: 660),
+          EventInterval.sameDay(startMinute: 810, endMinute: 990),
+        ],
+      );
+      await ScheduleRepository(db).save(shift);
+      final work = WorkSessionRepository(db);
+      final start = DateTime.utc(2035, 4, 3, 8);
+      DateTime live() => start.add(const Duration(minutes: 304));
+      await work.startScheduled(shift, _day, startedAt: start);
+      await profiles.assign(
+        PayAssignment(
+          link: occurrenceLink(shift.id, _day),
+          date: _day,
+          employer: draft.employer,
+          profileId: draft.id,
+          profileRevision: active.revision,
+          revision: 1,
+          kind: AssignmentKind.ordinary,
+          breakKind: BreakKind.net,
+          trackOutside: true,
+        ),
+      );
+      await open(
+        tester,
+        Scaffold(
+          body: Consumer(
+            builder: (context, ref, _) => TextButton(
+              onPressed: () =>
+                  showScheduleDetails(context, ref, shift, clock: live),
+              child: const Text('Open detail'),
+            ),
+          ),
+        ),
+      );
+      await _press(tester, find.text('Open detail'));
+      final hours = find.byKey(const ValueKey('open-work-hours'));
+      await tester.scrollUntilVisible(
+        hours,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.textContaining('2h 4m worked outside roster'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('5h payable base'), findsOneWidget);
+      await _press(tester, hours);
+      expect(find.text('5h 4m'), findsOneWidget);
+      expect(find.text('2h 4m'), findsOneWidget);
+      expect(find.text('Live estimate'), findsOneWidget);
+      expect(find.text('5h'), findsWidgets);
+      expect(find.textContaining('21 min or more'), findsOneWidget);
+      final end = start.add(const Duration(minutes: 510));
+      await work.finishScheduledOccurrence(shift, _day, finishedAt: end);
+      await tester.pumpAndSettle();
+      expect(find.text('8h 30m'), findsOneWidget);
+      expect(find.text('9h'), findsOneWidget);
+      expect(find.text('1h'), findsWidgets);
+      expect(find.text('Live estimate'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await open(
+        tester,
+        Scaffold(
+          body: ListView(
+            children: [
+              TrackedPeriodHours(start: _day, end: _day, clock: () => end),
+            ],
+          ),
+        ),
+      );
+      expect(find.textContaining('9h payable base'), findsOneWidget);
+      expect((await work.getAll()).single.workedDurationAt(end).inMinutes, 510);
+      // Finish creates a completion marker even when no extra was logged.
+      final marker = (await WorkOvertimeRepository(db).getAll()).single;
+      expect(marker.isCompleted, isTrue);
+      expect(marker.completedAt, end);
+      expect(marker.minutes, 0);
     },
   );
 

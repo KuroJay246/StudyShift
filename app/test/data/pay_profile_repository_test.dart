@@ -222,6 +222,29 @@ void main() {
     },
   );
 
+  test('encrypted restore preserves outside tracking only where opted in', () async {
+    await activate();
+    final legacy = {
+      ..._pin().toJson(),
+      'kind': AssignmentKind.ordinary.name,
+      'breakKind': BreakKind.net.name,
+    };
+    expect(legacy, isNot(contains('trackOutside')));
+    final optedIn = {...legacy, 'revision': 2, 'trackOutside': true};
+    await repo.assign(PayAssignment.fromJson(legacy));
+    await repo.assign(PayAssignment.fromJson(optedIn));
+
+    final bytes = await _service.createBackup(db, passphrase: _passphrase);
+    expect(utf8.decode(bytes), isNot(contains('trackOutside')));
+    final backup = await _codec.decode(bytes, passphrase: _passphrase);
+    await db.resetLocalData();
+    await _service.restore(db, backup, replaceExisting: true);
+
+    final restored = await repo.assignments();
+    expect(restored.map((a) => a.trackOutside), [false, true]);
+    expect(restored.map((a) => a.toJson()), [legacy, optedIn]);
+  });
+
   test('encrypted v14, archive, merge twice, legacy restore and failed merge are safe', () async {
     await activate();
     await repo.assign(_pin());

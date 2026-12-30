@@ -125,21 +125,6 @@ Future<void> showScheduleDetails(
   ),
 );
 
-// A shift can cross a boundary while details stay open, with no database write.
-final _detailClock = Provider.autoDispose<DateTime>((ref) {
-  final now = DateTime.now();
-  final timer = Timer(
-    Duration(milliseconds: 60000 - now.second * 1000 - now.millisecond),
-    ref.invalidateSelf,
-  );
-  final listener = AppLifecycleListener(onResume: ref.invalidateSelf);
-  ref.onCancel(timer.cancel);
-  ref.onResume(ref.invalidateSelf);
-  ref.onDispose(timer.cancel);
-  ref.onDispose(listener.dispose);
-  return now;
-});
-
 class _ScheduleDetailsPage extends ConsumerWidget {
   const _ScheduleDetailsPage({
     required this.item,
@@ -947,7 +932,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         workSession?.isCompleted == true;
     final refreshWork =
         detailItem.kind == ScheduleKind.work && !occurrenceCompleted;
-    final tick = refreshWork ? ref.watch(_detailClock) : DateTime.now();
+    final tick = refreshWork ? ref.watch(workMinuteClock) : DateTime.now();
     final now = clock?.call() ?? tick;
     final sameDateWork = ref
         .read(scheduleQueriesProvider)
@@ -962,6 +947,10 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       threshold: overtimeThreshold,
       now: now,
     );
+    final trackedView =
+        workSession != null && detailItem.workCategory == WorkCategory.shift
+        ? watchShiftEstimate(ref, detailItem.id, detailDate, now)
+        : null;
     final dailyRosteredMinutes = preview.editBaseMinutes;
     final otherDailyOvertimeMinutes = preview.otherExtraMinutes;
     final dailyHoursSummary = overtimeThreshold == null ? null : preview.summary;
@@ -1708,13 +1697,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                               _DetailRow(
                                 icon: Icons.play_circle_outline_rounded,
                                 text:
-                                    'Actual start · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(workSession.startedAt.toLocal()), alwaysUse24HourFormat: use24Hour)}',
+                                    'Actual start · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(workSession.startedAt.toLocal()), alwaysUse24HourFormat: use24Hour)} · device time',
                               ),
                               if (workSession.completedAt != null)
                                 _DetailRow(
                                   icon: Icons.task_alt_rounded,
                                   text:
-                                      'Actual finish · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(workSession.completedAt!.toLocal()), alwaysUse24HourFormat: use24Hour)}',
+                                      'Actual finish · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(workSession.completedAt!.toLocal()), alwaysUse24HourFormat: use24Hour)} · device time',
                                   trailing:
                                       detailItem.kind == ScheduleKind.work &&
                                           (detailItem.workCategory ==
@@ -2049,6 +2038,10 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                             onTap: () => Navigator.of(context).push<void>(
                               MaterialPageRoute(
                                 builder: (_) => WorkHoursPage(
+                                  trackedItemId: workSession == null
+                                      ? null
+                                      : detailItem.id,
+                                  clock: clock,
                                   shiftTitle: displayTitle,
                                   date: detailDate,
                                   rosteredMinutes: callOutScheduledMinutes,
@@ -2148,6 +2141,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     );
                                   },
                                 ),
+                                if (trackedView != null)
+                                  TrackedHoursCaption(trackedView),
                               ],
                             ),
                           ),

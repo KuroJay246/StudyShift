@@ -38,6 +38,7 @@ import '../widgets/week_grid.dart';
 import 'academic_terms_page.dart';
 import 'event_editor_page.dart';
 import 'work_code_legend_page.dart';
+import 'work_hours_page.dart';
 import 'weather_settings_page.dart';
 
 String greetingForLocalHour(int hour) =>
@@ -4226,6 +4227,12 @@ Future<void> _showWorkSummarySheet(
               ),
               const Divider(height: 1),
             ],
+          if (reconciliation != null)
+            TrackedPeriodHours(
+              start: reconciliation.start,
+              end: reconciliation.end,
+              clock: reconciliation.clock,
+            ),
         ],
       ),
     ),

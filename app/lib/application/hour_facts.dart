@@ -7,6 +7,7 @@ import '../domain/clock_time.dart';
 import '../domain/hour_evidence.dart';
 import '../domain/schedule.dart';
 import '../domain/schedule_engine.dart';
+import '../domain/tracked_roster.dart';
 import '../domain/work_details_text.dart';
 import '../domain/work_overtime.dart';
 import '../domain/work_session.dart';
@@ -120,7 +121,13 @@ HourFact _fact({
       ? preferences.callOutMultiplierForEmployer(employer)
       : preferences.overtimeMultiplierForEmployer(employer);
   final values = <(HourCategory, HourUnit), int>{};
+  final tracking = occurrence == null || session == null
+      ? null
+      : TrackedRoster.resolve(occurrence, session, now);
   final explanation = <String>[
+    if (tracking != null &&
+        (tracking.outside > 0 || item!.intervals.length > 1))
+      '${_duration(tracking.inside)} within roster · ${_duration(tracking.outside)} worked outside roster',
     if (item == null)
       'Unscheduled work · no rostered hours'
     else ...[
@@ -288,6 +295,7 @@ HourFact _fact({
       )
       .toString();
   return HourFact(
+    tracking: tracking,
     zone: session?.timeZoneId ?? item?.timeZoneId,
     doubleDay: doubleDay,
     hasPause: (session?.intervals.length ?? 0) > 1,

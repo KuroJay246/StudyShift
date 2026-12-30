@@ -443,7 +443,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       focusDate: _selectedDay,
       onFocusDateChanged: _focusDay,
     ),
-    _Destination.work => const WorkPage(),
+    _Destination.work => WorkPage(clock: widget.clock),
     _Destination.school => const StudyPage(),
     _Destination.plans => const PlansPage(),
     _Destination.more => SettingsPage(
