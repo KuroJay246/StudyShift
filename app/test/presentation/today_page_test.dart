@@ -2042,6 +2042,71 @@ void main() {
     expect(find.text('Nothing scheduled yet'), findsNothing);
   });
 
+  testWidgets('Today distinguishes continuous work from a paused split gap', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    const day = CivilDate(2034, 3, 8);
+    final shift = ScheduleItem(
+      id: 'split-coverage',
+      kind: ScheduleKind.work,
+      title: 'Workshop coverage',
+      timeZoneId: 'UTC',
+      startDate: day,
+      workCategory: WorkCategory.shift,
+      intervals: [
+        EventInterval.sameDay(startMinute: 480, endMinute: 660),
+        EventInterval.sameDay(startMinute: 810, endMinute: 990),
+      ],
+    );
+    await ScheduleRepository(database).save(shift);
+    final sessions = WorkSessionRepository(database);
+    DateTime at(int hour, int minute) => DateTime.utc(2034, 3, 8, hour, minute);
+    final live = await sessions.startScheduled(shift, day, startedAt: at(8, 0));
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(container.dispose);
+    Future<void> render(DateTime now) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: TodayPage(
+              selectedDay: day,
+              clock: () => now,
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Workshop coverage'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    await render(at(13, 4));
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('5h 4m worked · Outside roster · 3h scheduled left'), findsOneWidget);
+    await sessions.pause(live.id, pausedAt: at(13, 4));
+    await render(at(13, 20));
+    expect(find.text('Paused'), findsOneWidget);
+    expect(find.text('5h 4m worked · 3h scheduled left'), findsOneWidget);
+    await sessions.resume(live.id, resumedAt: at(13, 30));
+    await render(at(14, 0));
+    expect(find.text('5h 34m worked · 2h 30m scheduled left'), findsOneWidget);
+    await render(at(16, 45));
+    expect(find.text('8h 19m worked · Outside roster'), findsOneWidget);
+    expect(find.textContaining('scheduled left'), findsNothing);
+  });
+
   testWidgets('an early-started shift shows Working after a fresh load', (
     tester,
   ) async {

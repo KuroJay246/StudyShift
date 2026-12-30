@@ -34,9 +34,17 @@ class OccurrenceTimeResolution {
 }
 
 class ScheduleConflict {
-  const ScheduleConflict({required this.first, required this.second});
+  const ScheduleConflict({
+    required this.first,
+    required this.second,
+    this.overlapDuration,
+  });
   final EventOccurrence first;
   final EventOccurrence second;
+
+  /// Elapsed intersection of the resolved blocks. A warning can still exist
+  /// when a missing zone or ambiguous block prevents a reliable duration.
+  final Duration? overlapDuration;
 }
 
 class ScheduleAnalysis {
@@ -105,10 +113,10 @@ class ScheduleEngine {
     final sorted = [...occurrences]..sort(_compareOccurrences);
     final found = <ScheduleConflict>[];
     final timeIssues = <ScheduleTimeIssue>[];
-    final resolved = <EventOccurrence, List<ResolvedInterval>>{};
+    final resolved = <EventOccurrence, OccurrenceTimeResolution>{};
     for (final occurrence in sorted) {
       final result = resolveOccurrence(occurrence);
-      resolved[occurrence] = result.intervals;
+      resolved[occurrence] = result;
       timeIssues.addAll(result.issues);
     }
 
@@ -117,8 +125,19 @@ class ScheduleEngine {
       for (var j = i + 1; j < sorted.length; j++) {
         final b = sorted[j];
         if (a.item.id == b.item.id) continue;
-        if (_overlaps(resolved[a]!, resolved[b]!)) {
-          found.add(ScheduleConflict(first: a, second: b));
+        final left = resolved[a]!;
+        final right = resolved[b]!;
+        final overlap = _intersection(left.intervals, right.intervals);
+        if (overlap > Duration.zero) {
+          found.add(
+            ScheduleConflict(
+              first: a,
+              second: b,
+              overlapDuration: left.issues.isEmpty && right.issues.isEmpty
+                  ? overlap
+                  : null,
+            ),
+          );
         }
       }
     }
@@ -220,15 +239,26 @@ class ScheduleEngine {
     return OccurrenceTimeResolution(intervals: sorted, issues: issues);
   }
 
-  bool _overlaps(List<ResolvedInterval> a, List<ResolvedInterval> b) {
-    for (final left in a) {
-      for (final right in b) {
-        if (left.start.isBefore(right.end) && right.start.isBefore(left.end)) {
-          return true;
-        }
+  // Resolved blocks are sorted. Only the common part of each pair counts,
+  // so touching edges and gaps between split blocks contribute nothing.
+  Duration _intersection(List<ResolvedInterval> a, List<ResolvedInterval> b) {
+    var total = Duration.zero;
+    var i = 0;
+    var j = 0;
+    while (i < a.length && j < b.length) {
+      final left = a[i];
+      final right = b[j];
+      final start = left.start.isAfter(right.start) ? left.start : right.start;
+      final leftEndsFirst = left.end.isBefore(right.end);
+      final end = leftEndsFirst ? left.end : right.end;
+      if (end.isAfter(start)) total += end.difference(start);
+      if (leftEndsFirst) {
+        i++;
+      } else {
+        j++;
       }
     }
-    return false;
+    return total;
   }
 
   int _compareOccurrences(EventOccurrence a, EventOccurrence b) {

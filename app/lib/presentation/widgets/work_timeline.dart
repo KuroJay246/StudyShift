@@ -1,0 +1,199 @@
+import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
+
+import '../../domain/civil_time_resolver.dart';
+import '../../domain/schedule.dart';
+import '../../domain/tracked_roster.dart';
+import '../schedule_format.dart';
+
+/// The two layers share an instant axis, even when local clocks change.
+/// Narrow slices keep their true width. Every slice has a text equivalent.
+class WorkTimeline extends StatelessWidget {
+  const WorkTimeline({
+    required this.tracking,
+    required this.date,
+    required this.zone,
+    required this.use24Hour,
+    super.key,
+  });
+
+  final TrackedRoster tracking;
+  final CivilDate date;
+  final String zone;
+  final bool use24Hour;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final planned = tracking.planned;
+    final actual = tracking.actual;
+    final start =
+        actual.isNotEmpty && actual.first.start.isBefore(planned.first.start)
+        ? actual.first.start
+        : planned.first.start;
+    final end = tracking.asOf.isAfter(planned.last.end)
+        ? tracking.asOf
+        : planned.last.end;
+    final location = CivilTimeResolver.locationFor(zone);
+    final offsetChanges =
+        location.timeZone(start.millisecondsSinceEpoch).offset !=
+        location.timeZone(end.millisecondsSinceEpoch).offset;
+    final origin = DateTime.utc(date.year, date.month, date.day);
+    String at(DateTime instant, {bool detailed = false}) {
+      final local = tz.TZDateTime.from(instant, location);
+      final days = DateTime.utc(
+        local.year,
+        local.month,
+        local.day,
+      ).difference(origin).inDays;
+      var clock = formatMinute(
+        local.hour * 60 + local.minute,
+        use24Hour: use24Hour,
+      );
+      if (detailed && local.second != 0) {
+        final seconds = local.second.toString().padLeft(2, '0');
+        final parts = clock.split(' ');
+        parts.first = '${parts.first}:$seconds';
+        clock = parts.join(' ');
+      }
+      if (offsetChanges) clock += ' ${local.timeZoneName}';
+      if (days != 0) clock += ' ${days > 0 ? "+" : ""}${days}d';
+      return clock;
+    }
+
+    Widget lane(String label, List<RosterSpan> spans) => Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(label, style: text.labelLarge),
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: CustomPaint(
+              size: const Size(double.infinity, 12),
+              painter: _TimeBars(spans, start, end, colors),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final outside = actual.any((s) => s.kind == RosterSpanKind.outside);
+    final upcoming = planned.any((s) => s.kind == RosterSpanKind.upcoming);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        lane('Planned', planned),
+        lane(
+          tracking.paused
+              ? 'Actual · Paused'
+              : 'Actual · ${tracking.live ? "As of" : "Finished"} ${at(tracking.asOf)}',
+          actual,
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 8,
+          children: [
+            Text(at(start), style: text.labelMedium),
+            Text(at(end), style: text.labelMedium),
+          ],
+        ),
+        if (outside || upcoming)
+          Text(
+            [
+              if (outside) 'Stripes show work outside the roster.',
+              if (upcoming) 'Outlines show upcoming time.',
+            ].join(' '),
+            style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          title: const Text('Time intervals'),
+          children: [
+            Text(zone, style: text.labelLarge),
+            for (final s in [...planned, ...actual])
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Text(
+                  '${_label(s.kind)} · ${at(s.start, detailed: true)} – ${at(s.end, detailed: true)}',
+                  style: text.bodyMedium,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  String _label(RosterSpanKind kind) => switch (kind) {
+    RosterSpanKind.planned => 'Planned',
+    RosterSpanKind.gap => 'Roster gap',
+    RosterSpanKind.upcoming => 'Upcoming',
+    RosterSpanKind.inside => 'Worked within roster',
+    RosterSpanKind.outside => 'Worked outside roster',
+    RosterSpanKind.pause => 'Paused',
+    RosterSpanKind.untracked => 'No time tracked',
+  };
+}
+
+class _TimeBars extends CustomPainter {
+  const _TimeBars(this.spans, this.start, this.end, this.colors);
+
+  final List<RosterSpan> spans;
+  final DateTime start, end;
+  final ColorScheme colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final duration = end.difference(start).inMicroseconds;
+    if (duration <= 0) return;
+    double x(DateTime t) =>
+        size.width * t.difference(start).inMicroseconds / duration;
+    final paint = Paint()..color = colors.surfaceContainerHighest;
+    canvas.drawRect(Offset.zero & size, paint);
+    for (final span in spans) {
+      final rect = Rect.fromLTRB(x(span.start), 0, x(span.end), size.height);
+      switch (span.kind) {
+        case RosterSpanKind.pause:
+        case RosterSpanKind.untracked:
+        case RosterSpanKind.gap:
+          continue;
+        case RosterSpanKind.upcoming:
+          canvas.drawRect(rect, paint..color = colors.outline);
+          if (rect.width > 3) {
+            canvas.drawRect(rect.deflate(1.5), paint..color = colors.surface);
+          }
+        case RosterSpanKind.planned:
+          canvas.drawRect(rect, paint..color = colors.onSurfaceVariant);
+        case RosterSpanKind.inside:
+          canvas.drawRect(rect, paint..color = colors.primary);
+        case RosterSpanKind.outside:
+          canvas.drawRect(rect, paint..color = colors.primary);
+          canvas.save();
+          canvas.clipRect(rect);
+          paint
+            ..color = colors.onPrimary
+            ..strokeWidth = 2;
+          for (var i = rect.left - size.height; i < rect.right; i += 6) {
+            canvas.drawLine(
+              Offset(i, size.height),
+              Offset(i + size.height, 0),
+              paint,
+            );
+          }
+          canvas.restore();
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TimeBars old) =>
+      old.spans != spans ||
+      old.start != start ||
+      old.end != end ||
+      old.colors != colors;
+}

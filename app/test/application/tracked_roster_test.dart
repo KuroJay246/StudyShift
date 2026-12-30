@@ -176,6 +176,19 @@ void main() {
   test('unpaid, partial and multiple outside blocks are independent of entered minutes', () {
     final gap = project(fact(510, closed: true, pause: 180, resume: 330));
     expect([gap.worked, gap.creditedOutside, gap.base], [360, 0, 360]);
+    final hourPaused = project(
+      fact(510, closed: true, pause: 180, resume: 240),
+    );
+    expect(
+      [
+        hourPaused.fact.tracking!.inside,
+        hourPaused.fact.tracking!.outside,
+        hourPaused.worked,
+        hourPaused.creditedOutside,
+        hourPaused.base,
+      ],
+      [360, 90, 450, 120, 480],
+    );
     final part = project(
       fact(510, closed: true, pause: 221, resume: 330, logged: 41),
     );

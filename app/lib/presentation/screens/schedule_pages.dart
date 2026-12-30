@@ -16,6 +16,7 @@ import '../../domain/pay_period.dart';
 import '../widgets/pay_period_picker.dart';
 import '../../domain/planner_personalization.dart';
 import '../../domain/schedule_engine.dart';
+import '../../domain/tracked_roster.dart';
 import '../../domain/work_details_text.dart';
 import '../../domain/work_overtime.dart';
 import '../../domain/work_session.dart';
@@ -30,6 +31,7 @@ import '../schedule_format.dart';
 import '../study_terminology.dart';
 import '../weather_condition_icon.dart';
 import '../motion.dart';
+import '../widgets/calendar_conflict_summary.dart';
 import '../widgets/schedule_event_tile.dart';
 import '../widgets/schedule_details_sheet.dart';
 import '../widgets/shift_icon.dart';
@@ -420,6 +422,37 @@ class _TodayPageState extends ConsumerState<TodayPage>
           return work ? 'Scheduled now' : 'Happening now';
         }
 
+        String? agendaProgress(EventOccurrence entry) {
+          final session = sessionFor(entry);
+          if (session != null && !session.isCompleted) {
+            if (session.intervals.last.startedAt.isAfter(now) ||
+                (session.intervals.last.endedAt?.isAfter(now) ?? false)) {
+              return 'Check recorded times';
+            }
+            final tracking = TrackedRoster.resolve(entry, session, now);
+            final worked = session.workedDurationAt(now).inMinutes;
+            final inside = tracking?.planned.any(
+              (span) =>
+                  span.kind != RosterSpanKind.gap &&
+                  !span.start.isAfter(now) &&
+                  span.end.isAfter(now),
+            );
+            return [
+              '${_hoursLabel(worked)} worked',
+              if (session.isActive && inside == false) 'Outside roster',
+              if (tracking != null && tracking.remaining > 0)
+                '${_hoursLabel(tracking.remaining)} scheduled left',
+            ].join(' · ');
+          }
+          if (occurrenceKey(entry) == nextOccurrenceKey && featuredNext != null) {
+            final boundary = active == null
+                ? featuredNext.interval.start
+                : featuredNext.interval.end;
+            return _countdown(boundary.difference(now), ending: active != null);
+          }
+          return deadlineCountdownLabel(entry.item, selectedDay);
+        }
+
         final weatherReadingValue = weatherReading.asData?.value;
         ref.listen<AsyncValue<WeatherReading?>>(weatherReadingProvider, (
           _,
@@ -630,7 +663,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     ),
                     if (analysis.conflicts.isNotEmpty) ...[
                       const SizedBox(height: 16),
-                      _ConflictSummaryPanel(
+                      ConflictSummaryPanel(
                         conflicts: analysis.conflicts,
                         onSelect: (occurrence) => showScheduleDetails(
                           context,
@@ -769,30 +802,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                               occurrenceKey(agendaOccurrences[index]) ==
                               nextOccurrenceKey,
                           statusLabel: agendaStatus(agendaOccurrences[index]),
-                          countdownLabel:
-                              occurrenceKey(agendaOccurrences[index]) ==
-                                      nextOccurrenceKey &&
-                                  featuredNext != null &&
-                                  sessionFor(agendaOccurrences[index])
-                                          ?.isActive !=
-                                      true &&
-                                  sessionFor(agendaOccurrences[index])
-                                          ?.isPaused !=
-                                      true
-                              ? _countdown(
-                                  active == null
-                                      ? featuredNext.interval.start.difference(
-                                          now,
-                                        )
-                                      : featuredNext.interval.end.difference(
-                                          now,
-                                        ),
-                                  ending: active != null,
-                                )
-                              : deadlineCountdownLabel(
-                                  agendaOccurrences[index].item,
-                                  selectedDay,
-                                ),
+                          countdownLabel: agendaProgress(agendaOccurrences[index]),
                           staggerIndex: index,
                           conflict: conflictedIds.contains(
                             agendaOccurrences[index].item.id,
@@ -1457,6 +1467,9 @@ class _WeekPageState extends ConsumerState<WeekPage> {
             : weekStart.addDays(6);
         final occurrences = queries.forRange(allItems, rangeStart, rangeEnd);
         final analysis = queries.analyzeRange(allItems, rangeStart, rangeEnd);
+        final summaryConflicts = _monthView
+            ? monthConflictSummary(analysis.conflicts, monthStart)
+            : analysis.conflicts;
         final conflicts = <(String, CivilDate)>{
           for (final conflict in analysis.conflicts) ...[
             (conflict.first.item.id, conflict.first.date),
@@ -1480,6 +1493,48 @@ class _WeekPageState extends ConsumerState<WeekPage> {
         final weekHeaderUsesIconToday =
             MediaQuery.sizeOf(context).width < 360 ||
             MediaQuery.textScalerOf(context).scale(16) > 20;
+        final compactToggle =
+            summaryConflicts.isNotEmpty && weekHeaderUsesIconToday;
+        final toggle = SegmentedButton<bool>(
+          showSelectedIcon: !compactToggle,
+          segments: [
+            ButtonSegment(
+              value: false,
+              label: const Text('Week'),
+              icon: compactToggle ? null : const ShiftIcon('calendar-range'),
+            ),
+            ButtonSegment(
+              value: true,
+              label: const Text('Month'),
+              icon: compactToggle ? null : const ShiftIcon('calendar-days'),
+            ),
+          ],
+          selected: {_monthView},
+          onSelectionChanged: (selection) =>
+              setState(() => _monthView = selection.first),
+          style: ButtonStyle(
+            backgroundColor: WidgetStateProperty.resolveWith((states) {
+              final scheme = Theme.of(context).colorScheme;
+              return states.contains(WidgetState.selected)
+                  ? scheme.primary
+                  : Colors.transparent;
+            }),
+            foregroundColor: WidgetStateProperty.resolveWith((states) {
+              final scheme = Theme.of(context).colorScheme;
+              return states.contains(WidgetState.selected)
+                  ? scheme.onPrimary
+                  : scheme.onSurface;
+            }),
+            side: WidgetStateProperty.resolveWith((states) {
+              final scheme = Theme.of(context).colorScheme;
+              return BorderSide(
+                color: states.contains(WidgetState.selected)
+                    ? scheme.primary
+                    : scheme.outlineVariant,
+              );
+            }),
+          ),
+        );
         return Column(
           children: [
             Padding(
@@ -1562,45 +1617,24 @@ class _WeekPageState extends ConsumerState<WeekPage> {
             ),
             Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, compactHeight ? 2 : 8),
-              child: SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(
-                    value: false,
-                    label: Text('Week'),
-                    icon: ShiftIcon('calendar-range'),
-                  ),
-                  ButtonSegment(
-                    value: true,
-                    label: Text('Month'),
-                    icon: ShiftIcon('calendar-days'),
-                  ),
-                ],
-                selected: {_monthView},
-                onSelectionChanged: (selection) =>
-                    setState(() => _monthView = selection.first),
-                style: ButtonStyle(
-                  backgroundColor: WidgetStateProperty.resolveWith((states) {
-                    final scheme = Theme.of(context).colorScheme;
-                    return states.contains(WidgetState.selected)
-                        ? scheme.primary
-                        : Colors.transparent;
-                  }),
-                  foregroundColor: WidgetStateProperty.resolveWith((states) {
-                    final scheme = Theme.of(context).colorScheme;
-                    return states.contains(WidgetState.selected)
-                        ? scheme.onPrimary
-                        : scheme.onSurface;
-                  }),
-                  side: WidgetStateProperty.resolveWith((states) {
-                    final scheme = Theme.of(context).colorScheme;
-                    return BorderSide(
-                      color: states.contains(WidgetState.selected)
-                          ? scheme.primary
-                          : scheme.outlineVariant,
-                    );
-                  }),
-                ),
-              ),
+              child: summaryConflicts.isEmpty
+                  ? toggle
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(child: toggle),
+                        const SizedBox(width: 8),
+                        CalendarConflictButton(
+                          conflicts: summaryConflicts,
+                          onSelect: (occurrence) => showScheduleDetails(
+                            context,
+                            ref,
+                            occurrence.item,
+                            occurrenceDate: occurrence.date,
+                          ),
+                        ),
+                      ],
+                    ),
             ),
             if (!_monthView && occurrences.isEmpty)
               Padding(
@@ -3840,7 +3874,6 @@ class _ScheduleCollectionPageState
                           ),
                           label: Text(filters[index]),
                           shape: const StadiumBorder(),
-                          side: BorderSide.none,
                           backgroundColor: Theme.of(context)
                               .colorScheme
                               .surfaceContainerLow,
@@ -4329,80 +4362,6 @@ class PlansPage extends StatelessWidget {
     emptyDetail:
         'Add appointments and the personal events you want to remember.',
   );
-}
-
-class _ConflictSummaryPanel extends StatelessWidget {
-  const _ConflictSummaryPanel({
-    required this.conflicts,
-    required this.onSelect,
-  });
-
-  final List<ScheduleConflict> conflicts;
-  final ValueChanged<EventOccurrence> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Card(
-      color: Color.alphaBlend(
-        colors.error.withValues(alpha: .06),
-        colors.surfaceContainerLow,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        key: const PageStorageKey<String>('today-conflict-summary'),
-        leading: Icon(
-          Icons.warning_amber_rounded,
-          color: colors.error,
-        ),
-        title: Text(
-          '${conflicts.length} schedule conflict${conflicts.length == 1 ? '' : 's'}',
-          style: theme.textTheme.titleSmall?.copyWith(
-            color: colors.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        subtitle: Text(
-          'View overlapping events',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colors.onSurfaceVariant,
-          ),
-        ),
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        children: [
-          for (final conflict in conflicts)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${conflict.first.item.title} overlaps with ${conflict.second.item.title}.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: colors.onSurface,
-                    ),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      TextButton(
-                        onPressed: () => onSelect(conflict.first),
-                        child: Text('Open ${conflict.first.item.title}'),
-                      ),
-                      TextButton(
-                        onPressed: () => onSelect(conflict.second),
-                        child: Text('Open ${conflict.second.item.title}'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
 }
 
 class _TimeReviewPanel extends StatelessWidget {

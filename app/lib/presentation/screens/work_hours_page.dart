@@ -11,6 +11,7 @@ import '../../domain/pay_profile.dart';
 import '../../domain/schedule.dart';
 import '../../domain/work_overtime.dart';
 import '../schedule_format.dart';
+import '../widgets/work_timeline.dart';
 import 'pay_profiles_page.dart';
 
 // A shift can cross a boundary while details stay open, with no database write.
@@ -188,6 +189,11 @@ class _TrackedCredit extends StatelessWidget {
               _HoursRow(label: 'Additional hours credited', minutes: credit),
             if (row.ordinaryTopUp case final topUp?) ...[
               _HoursRow(label: 'Standard-rate top-up', minutes: topUp),
+              if (topUp > 0)
+                Text(
+                  'Regular payable hours already include this top-up.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               _HoursRow(
                 label: 'Overtime from extra',
                 minutes: row.overtimeOutside!,
@@ -263,12 +269,20 @@ class WorkHoursPage extends StatelessWidget {
         return _body(
           context,
           watchShiftEstimate(ref, trackedItemId!, date, now),
+          use24Hour: preferenceUses24Hour(
+            ref.watch(appPreferencesProvider).asData?.value,
+            context,
+          ),
         );
       },
     );
   }
 
-  Widget _body(BuildContext context, ShiftEstimateView? view) {
+  Widget _body(
+    BuildContext context,
+    ShiftEstimateView? view, {
+    bool use24Hour = false,
+  }) {
     final tracking = view?.fact.tracking;
     final estimate = view?.estimate;
     final actual = tracking?.worked ?? totalMinutes;
@@ -305,7 +319,10 @@ class WorkHoursPage extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Column(
                 children: [
-                  _HoursRow(label: 'Rostered hours', minutes: rosteredMinutes),
+                  _HoursRow(
+                    label: 'Rostered hours',
+                    minutes: view?.fact.scheduledMinutes ?? rosteredMinutes,
+                  ),
                   _HoursRow(
                     label: actual == null && logged > 0
                         ? 'Pending extra'
@@ -390,6 +407,11 @@ class WorkHoursPage extends StatelessWidget {
                             emphasized: true,
                           ),
                           const SizedBox(height: 8),
+                          if (dailySummary!.standardRateTopUpMinutes > 0)
+                            Text(
+                              'Regular hours already include the standard-rate top-up.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                           Text(
                             pendingMinutes > 0
                                 ? 'Daily preview includes ${_formatHours(pendingMinutes)} awaiting confirmation. Standard preview uses logged extra only. A remainder of 20 minutes or more rounds up to the next hour.'
@@ -399,6 +421,30 @@ class WorkHoursPage extends StatelessWidget {
                           ),
                         ],
                       ),
+              ),
+            ),
+          ],
+          if (tracking != null && view != null && view.fact.zone != null) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (tracking.outside > 0 || logged > 0)
+                      Text(
+                        'Logged extra is entered manually. Tracked time already includes work outside the roster.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    WorkTimeline(
+                      tracking: tracking,
+                      date: date,
+                      zone: view.fact.zone!,
+                      use24Hour: use24Hour,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
