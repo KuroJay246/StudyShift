@@ -660,10 +660,16 @@ void main() {
   );
 
   test(
-    'split actual work survives repository recreation and finish correction',
+    'split actual work survives database restart while paused and finish correction',
     () async {
-      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(database.close);
+      final directory = await Directory.systemTemp.createTemp(
+        'shift-study-paused-session-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File(
+        '${directory.path}${Platform.pathSeparator}schedule.sqlite',
+      );
+      final database = ScheduleDatabase.forTesting(NativeDatabase(file));
       final schedule = ScheduleRepository(database);
       final sessions = WorkSessionRepository(database);
       const date = CivilDate(2026, 12, 12);
@@ -678,23 +684,26 @@ void main() {
           EventInterval.sameDay(startMinute: 840, endMinute: 1020),
         ],
       );
-      await schedule.save(shift);
-
+      late final WorkSession started;
       final start = DateTime.utc(2026, 12, 12, 11, 0);
       final pause = DateTime.utc(2026, 12, 12, 15, 0);
       final resume = DateTime.utc(2026, 12, 12, 16, 0);
       final finish = DateTime.utc(2026, 12, 12, 22, 0);
-      final started = await sessions.startScheduled(
-        shift,
-        date,
-        startedAt: start,
-      );
-      await sessions.pause(started.id, pausedAt: pause);
+      try {
+        await schedule.save(shift);
+        started = await sessions.startScheduled(shift, date, startedAt: start);
+        await sessions.pause(started.id, pausedAt: pause);
+      } finally {
+        await database.close();
+      }
 
-      // A new repository instance represents an application process restart.
-      final afterRestart = WorkSessionRepository(database);
+      final reopened = ScheduleDatabase.forTesting(NativeDatabase(file));
+      addTearDown(reopened.close);
+      final afterRestart = WorkSessionRepository(reopened);
       final pausedSession = await afterRestart.getById(started.id);
       expect(pausedSession?.isPaused, isTrue);
+      expect(pausedSession?.workedDurationAt(resume), const Duration(hours: 4));
+      expect((await afterRestart.getAll()).single.id, started.id);
       final resumed = await afterRestart.resume(started.id, resumedAt: resume);
       final completed = await afterRestart.finishScheduledOccurrence(
         shift,
@@ -720,7 +729,7 @@ void main() {
         finish.add(const Duration(minutes: 30)),
       );
       expect(
-        (await schedule.getItems()).single.intervals,
+        (await ScheduleRepository(reopened).getItems()).single.intervals,
         shift.intervals,
         reason: 'Correcting actual time must not rewrite the roster.',
       );
