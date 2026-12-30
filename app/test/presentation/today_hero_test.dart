@@ -15,7 +15,14 @@ void main() {
       height: 48,
     );
 
-    Widget screen({Widget? summary, double scale = 1}) => MaterialApp(
+    Widget screen({
+      Widget? summary,
+      double scale = 1,
+      TextDirection direction = TextDirection.ltr,
+      int hour = 14,
+    }) => MaterialApp(
+      builder: (_, child) =>
+          Directionality(textDirection: direction, child: child!),
       home: Scaffold(
         body: MediaQuery(
           data: MediaQueryData(textScaler: TextScaler.linear(scale)),
@@ -26,7 +33,7 @@ void main() {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: TodayHero(
                   greeting: greeting,
-                  hour: 14,
+                  hour: hour,
                   dateLabel: date,
                   isToday: true,
                   onChooseDay: () {},
@@ -39,6 +46,36 @@ void main() {
         ),
       ),
     );
+
+    testWidgets('sun and moon stay beside the greeting in both directions', (
+      tester,
+    ) async {
+      for (final direction in TextDirection.values) {
+        await tester.pumpWidget(
+          screen(
+            direction: direction,
+            hour: direction == TextDirection.ltr ? 14 : 21,
+          ),
+        );
+        final art = find.descendant(
+          of: find.byKey(const ValueKey('today-header-sky')),
+          matching: find.byType(CustomPaint),
+        );
+        final bounds = tester.getRect(art);
+        final x = bounds.width * (direction == TextDirection.rtl ? .18 : .82);
+        expect(art, paints..translate(x: x, y: TodayHero.celestialCenterY));
+        final center = bounds.topLeft + Offset(x, TodayHero.celestialCenterY);
+        final title = tester.getRect(find.text(greeting));
+        expect(center.dy, inInclusiveRange(title.top, title.bottom));
+        expect(
+          Rect.fromCircle(
+            center: center,
+            radius: TodayHero.sunHaloRadius,
+          ).overlaps(title),
+          isFalse,
+        );
+      }
+    });
 
     testWidgets('greeting and date share the agenda edge and clear the sun', (
       tester,

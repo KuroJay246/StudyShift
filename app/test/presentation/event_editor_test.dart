@@ -890,6 +890,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('shift date and time pickers use the form field surface', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final theme = AppTheme.dark();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        ],
+        child: MaterialApp(
+          theme: theme,
+          home: const EventEditorPage(kind: ScheduleKind.work),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final key in [
+      'event-start-date-button',
+      'event-end-date-button',
+      'event-start-time-0',
+      'event-end-time-0',
+    ]) {
+      final picker = find.byKey(ValueKey(key));
+      final style = tester.widget<OutlinedButton>(picker).style!;
+      expect(
+        style.backgroundColor?.resolve({}),
+        theme.inputDecorationTheme.fillColor,
+      );
+      expect(style.alignment, AlignmentDirectional.centerStart);
+      expect(tester.getSize(picker).height, greaterThanOrEqualTo(48));
+    }
+    // Dispose the scope while Drift can still finish closing its streams.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('work time zone label sits clear of the input border', (
     tester,
   ) async {

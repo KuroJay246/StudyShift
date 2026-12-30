@@ -2108,6 +2108,18 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     ),
   );
 
+  ButtonStyle _pickerStyle() {
+    final theme = Theme.of(context);
+    return OutlinedButton.styleFrom(
+      alignment: AlignmentDirectional.centerStart,
+      backgroundColor:
+          theme.inputDecorationTheme.fillColor ??
+          theme.colorScheme.surfaceContainerLow,
+      minimumSize: const Size.fromHeight(StudyShiftSpacing.inputHeight),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    );
+  }
+
   Widget _datePickerButton({
     required Key key,
     required Key valueKey,
@@ -2118,11 +2130,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   }) => OutlinedButton(
     key: key,
     onPressed: onPressed,
-    style: OutlinedButton.styleFrom(
-      alignment: Alignment.centerLeft,
-      minimumSize: const Size.fromHeight(56),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-    ),
+    style: _pickerStyle(),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2160,11 +2168,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   }) => OutlinedButton(
     key: key,
     onPressed: onPressed,
-    style: OutlinedButton.styleFrom(
-      alignment: Alignment.centerLeft,
-      minimumSize: const Size.fromHeight(52),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-    ),
+    style: _pickerStyle(),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

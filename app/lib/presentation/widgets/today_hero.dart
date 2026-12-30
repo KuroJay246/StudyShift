@@ -224,6 +224,8 @@ class _TodayHeroState extends State<TodayHero>
   Widget _header(BuildContext context, Widget content) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final night = TodayHero.isNightForHour(widget.hour);
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    const skyBleed = 22.0;
     final scheme = Theme.of(context).colorScheme;
     final palette = Theme.of(context).extension<SchedulePalette>();
     final illustration = AnimatedBuilder(
@@ -239,6 +241,7 @@ class _TodayHeroState extends State<TodayHero>
             isDark: dark,
             hour: widget.hour,
             showCelestial: _showCelestial,
+            rtl: rtl,
             showHorizon: widget.weatherSummary == null
                 ? TodayHero.showsHorizonForTheme(isDark: dark)
                 : TodayHero.showsHorizonWithWeather(isDark: dark),
@@ -263,7 +266,7 @@ class _TodayHeroState extends State<TodayHero>
       clipBehavior: Clip.none,
       children: [
         Positioned.fill(
-          top: -22,
+          top: -skyBleed,
           left: -16,
           right: -16,
           child: IgnorePointer(
@@ -285,7 +288,7 @@ class _TodayHeroState extends State<TodayHero>
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: const Alignment(.64, -.12),
+                    center: Alignment(_showCelestial && rtl ? -.64 : .64, -.12),
                     radius: .46,
                     colors: [
                       light.withValues(alpha: dark ? .15 : .10),
@@ -293,7 +296,11 @@ class _TodayHeroState extends State<TodayHero>
                     ],
                   ),
                 ),
-                child: illustration,
+                // Only the background extends above the greeting.
+                child: Padding(
+                  padding: const EdgeInsets.only(top: skyBleed),
+                  child: illustration,
+                ),
               ),
             ),
           ),
@@ -437,6 +444,7 @@ class _TodaySkyPainter extends CustomPainter {
     required this.isDark,
     required this.hour,
     required this.showCelestial,
+    required this.rtl,
     required this.showHorizon,
     required this.glow,
     required this.featuredStart,
@@ -447,6 +455,7 @@ class _TodaySkyPainter extends CustomPainter {
   final bool isDark;
   final int hour;
   final bool showCelestial;
+  final bool rtl;
   final bool showHorizon;
   final double glow;
   final Color featuredStart;
@@ -459,7 +468,7 @@ class _TodaySkyPainter extends CustomPainter {
     canvas.clipRect(Offset.zero & size);
     final isNight = TodayHero.isNightForHour(hour);
     final celestialCenter = Offset(
-      size.width * .82,
+      size.width * (rtl ? .18 : .82),
       TodayHero.celestialCenterY,
     );
     final sunColors = TodayHero.sunColorsForPalette(
@@ -694,6 +703,7 @@ class _TodaySkyPainter extends CustomPainter {
       oldDelegate.isDark != isDark ||
       oldDelegate.hour != hour ||
       oldDelegate.showCelestial != showCelestial ||
+      oldDelegate.rtl != rtl ||
       oldDelegate.showHorizon != showHorizon ||
       oldDelegate.glow != glow ||
       oldDelegate.featuredStart != featuredStart ||
