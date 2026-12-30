@@ -77,7 +77,9 @@ class CoworkerRosterMatcher {
           linked.occurrenceDate != assignment.date) {
         continue;
       }
-      names.addAll(linked.coworkers);
+      if (linked.matchesCurrentScope && linked.belongsTo(existing)) {
+        names.addAll(linked.coworkers);
+      }
     }
     for (final name in assignment.coworkers) {
       if (!names.any((stored) => stored.toLowerCase() == name.toLowerCase())) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart' show Value;
 
+import '../domain/roster_association.dart';
 import '../domain/schedule.dart';
 import '../domain/work_code_legend.dart';
 import 'schedule_database.dart';
@@ -18,6 +19,7 @@ class WorkCodeLegendRepository {
       _sorted(await database.select(database.workCodeLegendRows).get());
 
   Future<void> save(WorkCodeLegend entry) async {
+    entry.validateAssignmentRole();
     final employer = entry.employer.trim();
     final code = entry.code.trim();
     final assignmentDetails = entry.assignmentDetails.trim();
@@ -67,7 +69,9 @@ class WorkCodeLegendRepository {
             meaning: assignmentDetails,
             startMinute: Value(entry.startMinute),
             endMinute: Value(entry.endMinute),
-            flightIdsJson: Value(jsonEncode(flightIds)),
+            flightIdsJson: Value(
+              _encodeReferences(flightIds, entry.assignmentRole),
+            ),
             timeWindowsJson: Value(_encodeTimeWindows(windows)),
             effectiveStartDate: Value(entry.effectiveStartDate?.toString()),
             effectiveEndDate: Value(entry.effectiveEndDate?.toString()),
@@ -86,6 +90,7 @@ class WorkCodeLegendRepository {
     // Validate the complete set before writing any restored rows.
     final seenIds = <String>{};
     for (final entry in entries) {
+      entry.validateAssignmentRole();
       final code = entry.code.trim().toUpperCase();
       final windows = entry.timeWindows;
       if (entry.id.trim().isEmpty ||
@@ -139,7 +144,10 @@ class WorkCodeLegendRepository {
                 startMinute: Value(entry.startMinute),
                 endMinute: Value(entry.endMinute),
                 flightIdsJson: Value(
-                  jsonEncode(_normalizeFlightIds(entry.flightIds)),
+                  _encodeReferences(
+                    _normalizeFlightIds(entry.flightIds),
+                    entry.assignmentRole,
+                  ),
                 ),
                 timeWindowsJson: Value(_encodeTimeWindows(windows)),
                 effectiveStartDate: Value(entry.effectiveStartDate?.toString()),
@@ -165,27 +173,31 @@ class WorkCodeLegendRepository {
         return aStart.compareTo(bStart);
       });
 
-  WorkCodeLegend _fromRow(WorkCodeLegendRow row) => WorkCodeLegend(
-    id: row.id,
-    employer: row.employer,
-    code: row.code,
-    assignmentDetails: row.meaning,
-    startMinute: row.startMinute,
-    endMinute: row.endMinute,
-    flightIds: _decodeFlightIds(row.flightIdsJson),
-    timeWindows: _decodeTimeWindows(
-      row.timeWindowsJson,
-      canUseLegacyTimeRange:
-          row.startMinute != null &&
-          row.endMinute != null &&
-          row.startMinute! >= 0 &&
-          row.startMinute! < 1440 &&
-          row.endMinute! >= 0 &&
-          row.endMinute! < 1440,
-    ),
-    effectiveStartDate: _readDate(row.effectiveStartDate),
-    effectiveEndDate: _readDate(row.effectiveEndDate),
-  );
+  WorkCodeLegend _fromRow(WorkCodeLegendRow row) {
+    final (references, role) = _decodeReferences(row.flightIdsJson);
+    return WorkCodeLegend(
+      id: row.id,
+      employer: row.employer,
+      code: row.code,
+      assignmentDetails: row.meaning,
+      startMinute: row.startMinute,
+      endMinute: row.endMinute,
+      flightIds: references,
+      assignmentRole: role,
+      timeWindows: _decodeTimeWindows(
+        row.timeWindowsJson,
+        canUseLegacyTimeRange:
+            row.startMinute != null &&
+            row.endMinute != null &&
+            row.startMinute! >= 0 &&
+            row.startMinute! < 1440 &&
+            row.endMinute! >= 0 &&
+            row.endMinute! < 1440,
+      ),
+      effectiveStartDate: _readDate(row.effectiveStartDate),
+      effectiveEndDate: _readDate(row.effectiveEndDate),
+    )..validateAssignmentRole();
+  }
 
   static bool _validEffectivePeriod(WorkCodeLegend entry) {
     final start = entry.effectiveStartDate;
@@ -201,6 +213,7 @@ class WorkCodeLegendRepository {
   ) {
     if (left.employer.trim().toLowerCase() !=
             right.employer.trim().toLowerCase() ||
+        left.assignmentRole != right.assignmentRole ||
         left.code.trim().toUpperCase() != right.code.trim().toUpperCase() ||
         left.effectiveStartDate != right.effectiveStartDate ||
         left.effectiveEndDate != right.effectiveEndDate) {
@@ -269,8 +282,21 @@ class WorkCodeLegendRepository {
     return result;
   }
 
-  static List<String> _decodeFlightIds(String source) {
-    final Object? decoded;
+  // Keep the original JSON array for legacy definitions. The optional role
+  // and its references are committed atomically in the same legend row.
+  static String _encodeReferences(List<String> ids, AssignmentRole? role) =>
+      jsonEncode(
+        role == null
+            ? ids
+            : {
+                'version': 1,
+                'references': ids,
+                'assignmentRole': role.toJson(),
+              },
+      );
+
+  static (List<String>, AssignmentRole?) _decodeReferences(String source) {
+    Object? decoded;
     try {
       decoded = jsonDecode(source);
     } on FormatException {
@@ -278,12 +304,21 @@ class WorkCodeLegendRepository {
         'Saved shift-code references are unreadable. No backup was created.',
       );
     }
+    AssignmentRole? role;
+    if (decoded is Map<String, dynamic>) {
+      final payload = decoded['assignmentRole'];
+      if (decoded['version'] != 1 || payload is! Map<String, dynamic>) {
+        throw const FormatException('Unsupported assignment role format.');
+      }
+      role = AssignmentRole.fromJson(payload);
+      decoded = decoded['references'];
+    }
     if (decoded is! List || decoded.any((value) => value is! String)) {
       throw const FormatException(
         'Saved shift-code references have an unsupported format. No backup was created.',
       );
     }
-    return _normalizeFlightIds(decoded.cast<String>());
+    return (_normalizeFlightIds(decoded.cast<String>()), role);
   }
 
   static String _encodeTimeWindows(List<WorkCodeTimeWindow> windows) =>

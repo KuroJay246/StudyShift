@@ -5,6 +5,7 @@ import '../../application/dependencies.dart';
 import '../../domain/schedule.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../schedule_format.dart';
+import '../widgets/roster_team.dart';
 import '../widgets/schedule_details_sheet.dart';
 import '../widgets/schedule_event_tile.dart';
 
@@ -32,9 +33,10 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
   Widget build(BuildContext context) {
     final preferences = ref.watch(appPreferencesProvider).value;
     final items = ref.watch(scheduleItemsProvider);
-    final occurrenceCoworkers =
-        ref.watch(workOccurrenceCoworkersProvider).asData?.value ??
-        const <WorkOccurrenceCoworkers>[];
+    final occurrenceCoworkers = ref
+        .watch(workOccurrenceCoworkersProvider)
+        .asData
+        ?.value;
     final use24Hour = preferenceUses24Hour(preferences, context);
     return Scaffold(
       appBar: AppBar(title: const Text('Find an event')),
@@ -62,8 +64,13 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
                   .toList()
                 ..sort();
           final normalizedQuery = _query.text.trim().toLowerCase();
+          final linksByShift = <String, List<WorkOccurrenceCoworkers>>{};
           String? codeSuggestion;
           if (normalizedQuery.isNotEmpty) {
+            for (final link
+                in occurrenceCoworkers ?? const <WorkOccurrenceCoworkers>[]) {
+              linksByShift.putIfAbsent(link.shiftItemId, () => []).add(link);
+            }
             for (final code in shiftCodes) {
               if (code.toLowerCase() == normalizedQuery) {
                 codeSuggestion = code;
@@ -73,7 +80,14 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
           }
           final matches =
               allItems
-                  .where((item) => _matches(item, occurrenceCoworkers))
+                  .where(
+                    (item) => _matches(
+                      item,
+                      occurrenceCoworkers == null
+                          ? null
+                          : linksByShift[item.id] ?? const [],
+                    ),
+                  )
                   .toList()
                 ..sort((a, b) {
                   final dateOrder = a.startDate.compareTo(b.startDate);
@@ -231,7 +245,7 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
 
   bool _matches(
     ScheduleItem item,
-    List<WorkOccurrenceCoworkers> occurrenceCoworkers,
+    List<WorkOccurrenceCoworkers>? occurrenceCoworkers,
   ) {
     final inScope = switch (_scope) {
       _SearchScope.all => true,
@@ -249,9 +263,6 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
     }
     final query = _query.text.trim().toLowerCase();
     if (query.isEmpty) return true;
-    final linkedCoworkers = occurrenceCoworkers
-        .where((assignment) => assignment.shiftItemId == item.id)
-        .expand((assignment) => assignment.coworkers);
     final code = item.code?.trim().toLowerCase() ?? '';
     final codeMeaning = item.codeMeaning?.toLowerCase() ?? '';
     final codeMatches = query.length >= 2 && code.startsWith(query);
@@ -262,8 +273,8 @@ class _ScheduleSearchPageState extends ConsumerState<ScheduleSearchPage> {
       item.departmentName ?? '',
       item.jobRole ?? '',
       item.supervisorName ?? '',
-      ...item.coworkers,
-      ...linkedCoworkers,
+      if (occurrenceCoworkers != null)
+        ...RosterTeam.searchNames(item, occurrenceCoworkers),
       item.location ?? '',
       item.notes ?? '',
       item.reportingInstruction ?? '',

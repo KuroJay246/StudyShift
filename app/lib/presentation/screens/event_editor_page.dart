@@ -14,6 +14,7 @@ import '../../domain/work_details_text.dart';
 import '../../data/preferences_repository.dart';
 import '../../platform/local_reminders.dart';
 import '../schedule_format.dart';
+import '../widgets/roster_team.dart';
 import '../study_terminology.dart';
 import '../design/studyshift_spacing.dart';
 import '../app_theme.dart';
@@ -188,6 +189,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   Widget _callOutTeam(
     List<WorkOccurrenceCoworkers> links,
     List<SupervisorProfile> profiles,
+    bool use24Hour,
   ) {
     final saved = widget.existing!;
     if (_repeat ||
@@ -223,7 +225,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     if (matching == null || matching.coworkers.isEmpty) {
       return const SizedBox.shrink();
     }
-    final names = matching.coworkers;
+    final team = RosterTeam.forShift(saved, _date, matching);
+    if (team.isEmpty) return const SizedBox.shrink();
+    final names = team.names;
     // Ambiguous names stay unlabelled even if the profiles share a role.
     final roles = <String, SupervisorType?>{};
     for (final profile in profiles) {
@@ -251,8 +255,14 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         return ExpansionTile(
           key: const ValueKey('call-out-roster-team'),
           tilePadding: EdgeInsets.zero,
-          title: Text('On this roster (${names.length})'),
+          title: Text(
+            team.assignments.isEmpty
+                ? 'On this roster (${names.length})'
+                : team.summary,
+          ),
           children: [
+            for (final a in team.assignments)
+              RosterAssignmentRow(a, use24Hour: use24Hour),
             for (final name in names)
               ListTile(
                 dense: true,
@@ -1823,7 +1833,11 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                     ),
                     const SizedBox(height: 8),
                     if (rosterLinks != null && rosterLinks.isNotEmpty)
-                      _callOutTeam(rosterLinks, supervisors),
+                      _callOutTeam(
+                        rosterLinks,
+                        supervisors,
+                        preferenceUses24Hour(preferences, context),
+                      ),
                     if (supervisorsAsync?.isLoading == true)
                       _referenceStatus('Loading saved supervisors…')
                     else if (supervisorsAsync?.hasError == true)

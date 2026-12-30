@@ -1,0 +1,151 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/shift_refresh.dart';
+
+const _day = CivilDate(2032, 3, 5);
+
+ScheduleItem _shift({
+  bool morning = false,
+  String? id,
+  CivilDate day = _day,
+  String? zone = 'UTC',
+  WorkCategory category = WorkCategory.shift,
+  WeeklyRecurrence? recurrence,
+  List<EventInterval>? intervals,
+}) {
+  final period = morning ? 'Morning' : 'Afternoon';
+  return ScheduleItem(
+    id: id ?? '$period-$day',
+    kind: ScheduleKind.work,
+    workCategory: category,
+    employerName: 'Example Workshop',
+    jobRole: 'Technician',
+    departmentName: 'Repairs',
+    code: 'T1',
+    title: 'Example Workshop T1 - $period block',
+    codeMeaning: 'Split shift - $period block',
+    notes: 'Preserve this note',
+    reportingInstruction: 'Check in at the desk',
+    coworkers: const ['Example coworker'],
+    reminderMinutesBefore: 15,
+    startDate: day,
+    timeZoneId: zone,
+    recurrence: recurrence,
+    intervals:
+        intervals ??
+        [
+          if (morning)
+            EventInterval.sameDay(startMinute: 425, endMinute: 595)
+          else
+            EventInterval.sameDay(startMinute: 765, endMinute: 960),
+        ],
+  );
+}
+
+void main() {
+  final first = _shift(morning: true).copyWith(
+    isCompleted: true,
+    actualIntervals: [EventInterval.sameDay(startMinute: 425, endMinute: 630)],
+  );
+  final last = _shift();
+  test(
+    'one optional pair uses its own scheduled times and preserves actual work',
+    () {
+      final rows = shiftRefreshSuggestions([last, first]);
+      expect(rows.map((r) => r.before), [first, last]);
+      expect(rows.first.groupKey, rows.last.groupKey);
+      expect(rows.map((r) => r.after.title), [
+        'Example Workshop T1 - Morning shift',
+        'Example Workshop T1 - Afternoon shift',
+      ]);
+      for (final row in rows) {
+        final after = row.after, before = row.before;
+        expect(after.codeMeaning, 'Split shift: 07:05-09:55 and 12:45-16:00');
+        expect(after.id, before.id);
+        expect(after.intervals, before.intervals);
+        expect(after.actualIntervals, before.actualIntervals);
+        expect(after.isCompleted, before.isCompleted);
+        expect(after.notes, before.notes);
+        expect(after.coworkers, before.coworkers);
+        expect(after.reportingInstruction, before.reportingInstruction);
+        expect(after.reminderMinutesBefore, before.reminderMinutesBefore);
+        expect(row.reason, isNotEmpty);
+      }
+      expect(first.title, 'Example Workshop T1 - Morning block');
+      expect(
+        shiftRefreshSuggestions([for (final row in rows) row.after]),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'different dates keep separate ranges, even with empty legacy descriptions',
+    () {
+      final next = _day.addDays(1);
+      final rows = shiftRefreshSuggestions([
+        first.copyWith(codeMeaning: 'Split shift'),
+        _shift(morning: true, day: next).copyWith(codeMeaning: ''),
+        _shift(
+          day: next,
+          intervals: [EventInterval.sameDay(startMinute: 780, endMinute: 975)],
+        ),
+        last.copyWith(codeMeaning: null),
+      ]);
+      expect(rows, hasLength(4));
+      expect(rows.map((r) => r.groupKey).toSet(), hasLength(2));
+      for (final row in rows) {
+        expect(
+          row.after.codeMeaning,
+          row.before.startDate == _day
+              ? 'Split shift: 07:05-09:55 and 12:45-16:00'
+              : 'Split shift: 07:05-09:55 and 13:00-16:15',
+        );
+      }
+    },
+  );
+
+  test(
+    'custom text, mismatched scopes and ambiguous records stay untouched',
+    () {
+      for (final other in [
+        last.copyWith(title: 'Workshop appointment'),
+        last.copyWith(codeMeaning: 'Split shift with a custom task'),
+        last.copyWith(employerName: 'Other Workshop'),
+        last.copyWith(employerName: ''),
+        last.copyWith(code: 'T2'),
+        last.copyWith(jobRole: 'Lead'),
+        last.copyWith(departmentName: 'Support'),
+        _shift(day: _day.addDays(1)),
+        _shift(zone: 'Europe/Paris'),
+        _shift(zone: null),
+        _shift(id: first.id),
+        _shift(category: WorkCategory.callOut),
+        _shift(
+          recurrence: WeeklyRecurrence(weekdays: {_day.weekday}, until: null),
+        ),
+        _shift(
+          intervals: [EventInterval.sameDay(startMinute: 590, endMinute: 675)],
+        ),
+        _shift(
+          intervals: [EventInterval.sameDay(startMinute: 595, endMinute: 675)],
+        ),
+        _shift(
+          intervals: [EventInterval.overnight(startMinute: 805, endMinute: 5)],
+        ),
+        _shift(
+          intervals: [
+            EventInterval.sameDay(startMinute: 780, endMinute: 900),
+            EventInterval.sameDay(startMinute: 930, endMinute: 990),
+          ],
+        ),
+      ]) {
+        expect(shiftRefreshSuggestions([first, other]), isEmpty);
+      }
+      expect(
+        shiftRefreshSuggestions([first, last, _shift(id: 'third')]),
+        isEmpty,
+      );
+    },
+  );
+}

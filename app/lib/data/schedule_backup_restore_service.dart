@@ -36,17 +36,30 @@ class ScheduleBackupRestoreService {
       }
       final overtime = WorkOvertimeRepository(database);
       final pay = PayProfileRepository(database);
+      final items = await ScheduleRepository(database).getItems();
+      final byId = {for (final item in items) item.id: item};
+      final links = await WorkOccurrenceCoworkerRepository(database).getAll();
       return ScheduleBackup(
         createdAt: DateTime.now().toUtc(),
-        items: await ScheduleRepository(database).getItems(),
+        items: items,
         workCodeLegends: legends,
         academicTerms: await AcademicTermRepository(database).getItems(),
         supervisors: await SupervisorRepository(database).getItems(),
         overtimeAdjustments: await overtime.getAll(),
         finishTimeCorrections: await overtime.getFinishTimeCorrections(),
-        occurrenceCoworkers: await WorkOccurrenceCoworkerRepository(database).getAll(),
+        // Earlier editors left dated links behind when a shift changed.
+        // Preserve their original scope in the file without mutating the DB.
+        occurrenceCoworkers: [
+          for (final link in links)
+            if (byId[link.shiftItemId] case final item?
+                when !link.belongsTo(item))
+              link.asHistory()
+            else
+              link,
+        ],
         workSessions: await WorkSessionRepository(database).getAll(),
-        hourDocuments: await HourEvidenceRepository(database).getAll(includeHistory: true),
+        hourDocuments: await HourEvidenceRepository(database)
+            .getAll(includeHistory: true),
         payProfiles: await pay.profiles(),
         payAssignments: await pay.assignments(),
       );

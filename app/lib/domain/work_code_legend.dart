@@ -1,3 +1,4 @@
+import 'roster_association.dart';
 import 'schedule.dart';
 
 /// A table rule extracted as punctuation is not an assignment description.
@@ -62,6 +63,7 @@ class WorkCodeLegend {
     int? startMinute,
     int? endMinute,
     this.flightIds = const [],
+    this.assignmentRole,
     List<WorkCodeTimeWindow> timeWindows = const [],
     this.effectiveStartDate,
     this.effectiveEndDate,
@@ -81,9 +83,31 @@ class WorkCodeLegend {
   /// Flight, movement, crew or other roster assignment described by the code.
   final String assignmentDetails;
 
-  /// Explicit reference flights associated with this typical code definition.
-  /// These are informational roster references, not live flight assignments.
+  /// Typical work references unless the user explicitly confirms this period.
   final List<String> flightIds;
+  final AssignmentRole? assignmentRole;
+
+  void validateAssignmentRole() {
+    final role = assignmentRole;
+    if (role == null) return;
+    role.validate();
+    if (employer.trim().isEmpty) {
+      throw const FormatException('Enter an employer for this role.');
+    }
+    if (!role.explicitAssignments) return;
+    if (!flightIds.any((id) => id.trim().isNotEmpty)) {
+      throw const FormatException('Enter at least one assignment reference.');
+    }
+    final first = effectiveStartDate;
+    final last = effectiveEndDate;
+    if (first == null ||
+        last == null ||
+        !first.isValid ||
+        !last.isValid ||
+        last.compareTo(first) < 0) {
+      throw const FormatException('Choose the dates these assignments cover.');
+    }
+  }
 
   final int? _legacyStartMinute;
   final int? _legacyEndMinute;
@@ -171,6 +195,8 @@ class WorkCodeLegend {
     int? startMinute,
     int? endMinute,
     List<String>? flightIds,
+    AssignmentRole? assignmentRole,
+    bool clearAssignmentRole = false,
     List<WorkCodeTimeWindow>? timeWindows,
     CivilDate? effectiveStartDate,
     CivilDate? effectiveEndDate,
@@ -190,6 +216,9 @@ class WorkCodeLegend {
     startMinute: clearTimeRange ? null : startMinute ?? this.startMinute,
     endMinute: clearTimeRange ? null : endMinute ?? this.endMinute,
     flightIds: flightIds ?? this.flightIds,
+    assignmentRole: clearAssignmentRole
+        ? null
+        : assignmentRole ?? this.assignmentRole,
     timeWindows: clearTimeRange ? const [] : timeWindows ?? this.timeWindows,
   );
 }

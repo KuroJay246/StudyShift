@@ -3,14 +3,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/dependencies.dart';
 import '../../application/work_code_references.dart';
+import '../../domain/roster_association.dart';
 import '../../domain/schedule.dart';
+import '../../domain/shift_refresh.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
 import '../../domain/work_directory_preferences.dart';
 import '../../domain/work_details_text.dart';
 import '../../domain/work_occurrence_coworkers.dart';
 import '../design/studyshift_spacing.dart';
-import '../schedule_format.dart' show workListCode;
+import '../schedule_format.dart' show formatInterval, workListCode;
+import '../widgets/roster_team.dart';
 import '../widgets/schedule_details_sheet.dart';
 import 'work_directory_settings_page.dart';
 
@@ -137,12 +140,12 @@ class _CoworkerShiftData {
   const _CoworkerShiftData({
     required this.shift,
     required this.date,
-    required this.coworkers,
+    required this.team,
   });
 
   final ScheduleItem shift;
   final CivilDate date;
-  final List<String> coworkers;
+  final RosterTeam team;
 }
 
 class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
@@ -408,8 +411,14 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                             context,
                             current,
                             observedWorkCodeReferences(
-                              _currentCodeObservationItems(scheduleItems, current),
+                              _currentCodeObservationItems(
+                                scheduleItems,
+                                current,
+                              ),
                             ),
+                            query.isEmpty
+                                ? shiftRefreshSuggestions(scheduleItems)
+                                : const [],
                             query,
                             use24Hour,
                           );
@@ -557,32 +566,18 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       for (final item in items)
         if (item.kind == ScheduleKind.work) item.id: item,
     };
-    final coworkersByShiftDate = <String, List<String>>{};
-    final shiftDates = <String, (ScheduleItem, CivilDate)>{};
-    void addOccurrenceCoworkers(
-      ScheduleItem shift,
-      CivilDate date,
-      Iterable<String> names,
-    ) {
-      final key = '${shift.id}|$date';
-      shiftDates[key] = (shift, date);
-      final savedNames = coworkersByShiftDate.putIfAbsent(key, () => []);
-      for (final name in names) {
-        if (!savedNames.any(
-          (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
-        )) {
-          savedNames.add(name);
-        }
-      }
-    }
-
+    final shiftDates = <(String, CivilDate), _CoworkerShiftData>{};
     for (final assignment in occurrenceAssignments) {
       final shift = shiftsById[assignment.shiftItemId];
-      if (shift == null || assignment.coworkers.isEmpty) continue;
-      addOccurrenceCoworkers(
-        shift,
-        assignment.occurrenceDate,
-        assignment.coworkers,
+      if (shift == null ||
+          (assignment.coworkers.isEmpty && assignment.associations.isEmpty)) {
+        continue;
+      }
+      final date = assignment.occurrenceDate;
+      shiftDates[(shift.id, date)] = _CoworkerShiftData(
+        shift: shift,
+        date: date,
+        team: RosterTeam.forShift(shift, date, assignment),
       );
     }
     // Earlier corrected physical roster cells saved the source-backed names
@@ -599,46 +594,45 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           !provenance.uid.startsWith('roster-correction-') ||
           provenance.uid != shift.id ||
           !provenance.sourceText.startsWith('Roster cell ') ||
-          coworkersByShiftDate.containsKey('${shift.id}|${shift.startDate}')) {
+          shiftDates.containsKey((shift.id, shift.startDate))) {
         continue;
       }
-      addOccurrenceCoworkers(shift, shift.startDate, shift.coworkers);
+      shiftDates[(shift.id, shift.startDate)] = _CoworkerShiftData(
+        shift: shift,
+        date: shift.startDate,
+        team: RosterTeam.forShift(
+          shift,
+          shift.startDate,
+          null,
+          legacy: shift.coworkers,
+        ),
+      );
     }
 
     final shifts =
-        shiftDates.entries
-            .map((entry) {
-              final (shift, date) = entry.value;
-              final coworkers = coworkersByShiftDate[entry.key]!..sort();
-              return _CoworkerShiftData(
-                shift: shift,
-                date: date,
-                coworkers: coworkers,
-              );
-            })
-            .where((entry) {
-              if (query.isEmpty) return true;
-              return [
-                entry.shift.title,
-                entry.shift.code ?? '',
-                entry.shift.supervisorName ?? '',
-                entry.date.toString(),
-                ...entry.coworkers,
-              ].join(' ').toLowerCase().contains(query);
-            })
-            .toList()
-          ..sort((a, b) {
-            final byDate = b.date.compareTo(a.date);
-            if (byDate != 0) return byDate;
-            final aStart = a.shift.intervals.isEmpty
-                ? 0
-                : a.shift.intervals.first.startMinute;
-            final bStart = b.shift.intervals.isEmpty
-                ? 0
-                : b.shift.intervals.first.startMinute;
-            if (aStart != bStart) return aStart.compareTo(bStart);
-            return a.shift.title.compareTo(b.shift.title);
-          });
+        shiftDates.values.where((entry) {
+          if (entry.team.isEmpty) return false;
+          if (query.isEmpty) return true;
+          return [
+            entry.shift.title,
+            entry.shift.code ?? '',
+            entry.shift.supervisorName ?? '',
+            entry.date.toString(),
+            ...entry.team.names,
+            for (final a in entry.team.assignments) ...[a.name, a.description],
+          ].join(' ').toLowerCase().contains(query);
+        }).toList()..sort((a, b) {
+          final byDate = b.date.compareTo(a.date);
+          if (byDate != 0) return byDate;
+          final aStart = a.shift.intervals.isEmpty
+              ? 0
+              : a.shift.intervals.first.startMinute;
+          final bStart = b.shift.intervals.isEmpty
+              ? 0
+              : b.shift.intervals.first.startMinute;
+          if (aStart != bStart) return aStart.compareTo(bStart);
+          return a.shift.title.compareTo(b.shift.title);
+        });
     return Column(
       children: [
         Padding(
@@ -723,7 +717,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                     ];
                     final code = workListCode(shift, shift.title);
                     final coworkerCounts = <String, int>{};
-                    for (final coworker in entry.coworkers) {
+                    for (final coworker in entry.team.names) {
                       coworkerCounts.update(
                         coworker,
                         (count) => count + 1,
@@ -748,7 +742,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                               for (final time in times) _DirectoryTimeRange(time),
                               const SizedBox(height: 4),
                               Text(
-                                '${names.length} ${names.length == 1 ? 'coworker' : 'coworkers'}',
+                                entry.team.summary,
                                 style: Theme.of(context).textTheme.labelLarge,
                               ),
                             ],
@@ -774,32 +768,35 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                                 ),
                               ),
                             ),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              children: [
-                                for (final name in names) ...[
-                                  if (matchedSupervisorFor(name, shift)
-                                      case final supervisor?)
-                                    Tooltip(
-                                      message:
-                                          supervisor.type ==
-                                              SupervisorType.acting
-                                          ? 'Acting supervisor'
-                                          : 'Permanent supervisor',
-                                      child: Chip(
-                                        avatar: const Icon(
-                                          Icons.star_rounded,
-                                          size: 18,
+                          for (final a in entry.team.assignments)
+                            RosterAssignmentRow(a, use24Hour: use24Hour),
+                          if (names.isNotEmpty)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  for (final name in names) ...[
+                                    if (matchedSupervisorFor(name, shift)
+                                        case final supervisor?)
+                                      Tooltip(
+                                        message:
+                                            supervisor.type ==
+                                                SupervisorType.acting
+                                            ? 'Acting supervisor'
+                                            : 'Permanent supervisor',
+                                        child: Chip(
+                                          avatar: const Icon(
+                                            Icons.star_rounded,
+                                            size: 18,
+                                          ),
+                                          label: Text(
+                                            coworkerCounts[name]! > 1
+                                                ? '$name ×${coworkerCounts[name]}'
+                                                : name,
+                                          ),
                                         ),
-                                        label: Text(
-                                          coworkerCounts[name]! > 1
-                                              ? '$name ×${coworkerCounts[name]}'
-                                              : name,
-                                        ),
-                                      ),
                                     )
                                   else
                                     Chip(
@@ -1039,6 +1036,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     BuildContext context,
     List<WorkCodeLegend> definitions,
     List<ObservedWorkCodeReference> observed,
+    List<ShiftRefresh> refreshes,
     String query,
     bool use24Hour,
   ) {
@@ -1231,6 +1229,26 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
+              if (refreshes.isNotEmpty)
+                TextButton.icon(
+                  icon: const Icon(Icons.history_rounded),
+                  label: const Text('Review older split shifts'),
+                  onPressed: () async {
+                    final changed = await Navigator.of(context).push<bool>(
+                      MaterialPageRoute(
+                        builder: (_) => _ShiftRefreshReview(
+                          changes: refreshes,
+                          use24Hour: use24Hour,
+                        ),
+                      ),
+                    );
+                    if (changed == true && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Shift details updated.')),
+                      );
+                    }
+                  },
+                ),
               if (query.isNotEmpty)
                 Semantics(
                   liveRegion: true,
@@ -2090,6 +2108,180 @@ Widget _savedPatternSummary(
   );
 }
 
+class _ShiftRefreshReview extends ConsumerStatefulWidget {
+  const _ShiftRefreshReview({required this.changes, required this.use24Hour});
+
+  final List<ShiftRefresh> changes;
+  final bool use24Hour;
+
+  @override
+  ConsumerState<_ShiftRefreshReview> createState() =>
+      _ShiftRefreshReviewState();
+}
+
+class _ShiftRefreshReviewState extends ConsumerState<_ShiftRefreshReview> {
+  final _selected = <String>{};
+  late final List<List<ShiftRefresh>> _pairs;
+  bool _busy = false;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final grouped = <String, List<ShiftRefresh>>{};
+    for (final change in widget.changes) {
+      grouped.putIfAbsent(change.groupKey, () => []).add(change);
+    }
+    _pairs = grouped.values.toList();
+  }
+
+  Future<void> _apply() async {
+    if (_busy || _selected.isEmpty) return;
+    final changes = widget.changes
+        .where((change) => _selected.contains(change.groupKey))
+        .toList();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: const Text('Update saved details?'),
+        content: Text(
+          'Update the titles and details of ${changes.length} selected records. '
+          'Hours, dates and linked work stay unchanged.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Update details'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(scheduleRepositoryProvider).applyShiftRefresh(changes);
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _failed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope<bool>(
+    canPop: !_busy,
+    child: Scaffold(
+      appBar: AppBar(
+        leading: CloseButton(
+          onPressed: _busy ? () {} : () => Navigator.pop(context),
+        ),
+        title: const Text('Split shifts'),
+      ),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+                itemCount: _pairs.length + 1,
+                itemBuilder: (context, index) => index == 0
+                    ? const Text(
+                        'Choose which older shifts to update. Each pair stays as two records with the same hours.',
+                      )
+                    : _pair(_pairs[index - 1]),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+              child: _failed
+                  ? Semantics(
+                      liveRegion: true,
+                      child: const Text(
+                        'Could not update the shifts. Close this review and reopen it to check the latest details.',
+                      ),
+                    )
+                  : FilledButton(
+                      onPressed: _busy || _selected.isEmpty ? null : _apply,
+                      child: Text(
+                        _busy
+                            ? 'Updating…'
+                            : 'Update selected (${_selected.length})',
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _pair(List<ShiftRefresh> changes) {
+    final first = changes.first;
+    final day = MaterialLocalizations.of(context)
+        .formatFullDate(first.before.startDate.toDateTime());
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: StudyShiftSpacing.x3),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: StudyShiftSpacing.x2,
+            children: [
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(day),
+                subtitle: Text(first.reason),
+                value: _selected.contains(first.groupKey),
+                onChanged: _busy || _failed
+                    ? null
+                    : (checked) => setState(() {
+                        if (checked == true) {
+                          _selected.add(first.groupKey);
+                        } else {
+                          _selected.remove(first.groupKey);
+                        }
+                      }),
+              ),
+              for (final change in changes) ...[
+                const Divider(),
+                for (final interval in change.before.intervals)
+                  Text(
+                    formatInterval(interval, use24Hour: widget.use24Hour),
+                    style: text.titleMedium,
+                  ),
+                for (final (heading, item) in [
+                  ('Current', change.before),
+                  ('Proposed', change.after),
+                ]) ...[
+                  Text(heading, style: text.labelLarge),
+                  Text(item.title),
+                  Text(
+                    item.codeMeaning?.trim().isNotEmpty == true
+                        ? item.codeMeaning!
+                        : 'No saved details',
+                    style: text.bodySmall,
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _DirectoryTimeRange extends StatelessWidget {
   const _DirectoryTimeRange(this.range, {this.label, this.style});
 
@@ -2402,6 +2594,13 @@ class _WorkCodeLegendEditorDialogState
   late final _flightIds = TextEditingController(
     text: _initial?.flightIds.join(', ') ?? '',
   );
+  late OperationalRole? _role = _initial?.assignmentRole?.role;
+  late String _roleTitle = _initial?.assignmentRole?.title ?? '';
+  late String _reportsTo = _initial?.assignmentRole?.reportsTo ?? '';
+  late String _team = _initial?.assignmentRole?.team ?? '';
+  late String _referenceType = _initial?.assignmentRole?.referenceType ?? '';
+  late bool _confirmedReferences =
+      _initial?.assignmentRole?.explicitAssignments ?? false;
   CivilDate? _effectiveStartDate;
   CivilDate? _effectiveEndDate;
   late final List<TimeOfDay?> _starts = _initial?.timeWindows.isNotEmpty == true
@@ -2434,6 +2633,96 @@ class _WorkCodeLegendEditorDialogState
     _flightIds.dispose();
     super.dispose();
   }
+
+  Future<void> _chooseAssignmentDates() async {
+    final first = _effectiveStartDate;
+    final last = _effectiveEndDate;
+    final range = await showDateRangePicker(
+      context: context,
+      helpText: 'Dates for this shift code',
+      firstDate: DateTime(1),
+      lastDate: DateTime(9999, 12, 31),
+      initialDateRange: first == null || last == null
+          ? null
+          : DateTimeRange(start: first.toDateTime(), end: last.toDateTime()),
+    );
+    if (!mounted || range == null) return;
+    setState(() {
+      _effectiveStartDate = CivilDate.fromDateTime(range.start);
+      _effectiveEndDate = CivilDate.fromDateTime(range.end);
+      _error = null;
+    });
+  }
+
+  Widget _roleField(String label, String value, ValueChanged<String> update) =>
+      Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: TextFormField(
+          initialValue: value,
+          onChanged: update,
+          decoration: InputDecoration(labelText: label),
+        ),
+      );
+
+  Widget _roleOptions() => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    title: const Text('Role and assignments'),
+    subtitle: Text(_role?.label ?? 'Optional for each employer'),
+    children: [
+      DropdownButtonFormField<OperationalRole>(
+        initialValue: _role,
+        isExpanded: true,
+        itemHeight: null,
+        decoration: const InputDecoration(labelText: 'Role on this shift'),
+        items: [
+          for (final role in OperationalRole.values)
+            DropdownMenuItem(value: role, child: Text(role.label)),
+        ],
+        onChanged: (value) => setState(() => _role = value),
+      ),
+      if (_role != null) ...[
+        _roleField('Job title', _roleTitle, (v) => _roleTitle = v),
+        _roleField('Reports to (role)', _reportsTo, (v) => _reportsTo = v),
+        _roleField('Team or shared function', _team, (v) => _team = v),
+        _roleField('Reference type', _referenceType, (v) => _referenceType = v),
+        if (widget.persistOnSave ||
+            (_effectiveStartDate != null && _effectiveEndDate != null))
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Confirm assigned references'),
+            subtitle: const Text(
+              'Select only if the references above identify actual assignments for these dates.',
+            ),
+            value: _confirmedReferences,
+            onChanged: (value) =>
+                setState(() => _confirmedReferences = value == true),
+          )
+        else
+          const Text(
+            'Confirm roster dates before using references as assignments.',
+          ),
+        if (_confirmedReferences ||
+            _effectiveStartDate != null ||
+            _effectiveEndDate != null)
+          OutlinedButton(
+            onPressed: widget.persistOnSave ? _chooseAssignmentDates : null,
+            child: Text(
+              _effectiveStartDate == null || _effectiveEndDate == null
+                  ? 'Choose dates for this code'
+                  : 'Code dates · $_effectiveStartDate – $_effectiveEndDate',
+            ),
+          ),
+        TextButton(
+          onPressed: () => setState(() {
+            _role = null;
+            _roleTitle = _reportsTo = _team = _referenceType = '';
+            _confirmedReferences = false;
+          }),
+          child: const Text('Remove role'),
+        ),
+      ],
+    ],
+  );
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
@@ -2499,6 +2788,16 @@ class _WorkCodeLegendEditorDialogState
       employer: _employer.text,
       code: _code.text,
       assignmentDetails: _meaning.text,
+      assignmentRole: _role == null
+          ? null
+          : AssignmentRole(
+              role: _role!,
+              title: _roleTitle.trim(),
+              reportsTo: _reportsTo.trim(),
+              team: _team.trim(),
+              referenceType: _referenceType.trim(),
+              explicitAssignments: _confirmedReferences,
+            ),
       timeWindows: windows,
       effectiveStartDate: _effectiveStartDate,
       effectiveEndDate: _effectiveEndDate,
@@ -2510,6 +2809,15 @@ class _WorkCodeLegendEditorDialogState
           .toList(),
     );
     try {
+      definition.validateAssignmentRole();
+      if (_initial?.assignmentRole != null &&
+          _role != null &&
+          (_initial!.employer.trim() != _employer.text.trim() ||
+              _initial!.code.trim() != _code.text.trim())) {
+        throw const FormatException(
+          'Remove the role before changing its employer or code.',
+        );
+      }
       if (widget.persistOnSave) {
         await ref.read(workCodeLegendRepositoryProvider).save(definition);
       }
@@ -2554,7 +2862,7 @@ class _WorkCodeLegendEditorDialogState
               controller: _employer,
               decoration: const InputDecoration(
                 labelText: 'Employer (optional)',
-                helperText: 'Only needed when a code differs by employer.',
+                helperText: 'Required for roles and shared assignments.',
                 helperMaxLines: 2,
               ),
             ),
@@ -2673,12 +2981,26 @@ class _WorkCodeLegendEditorDialogState
             const SizedBox(height: 12),
             TextFormField(
               controller: _flightIds,
+              onChanged: (_) {
+                if (_confirmedReferences) {
+                  setState(() => _confirmedReferences = false);
+                }
+              },
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
                 labelText: 'References (optional)',
                 hintText: 'Team or route codes',
               ),
             ),
+            if (_initial?.assignmentRole?.explicitAssignments == true &&
+                !_confirmedReferences)
+              Semantics(
+                liveRegion: true,
+                child: const Text(
+                  'These references will be saved as examples only.',
+                ),
+              ),
+            if (widget.rosterDateLabel == null) _roleOptions(),
             if (_error != null) ...[
               const SizedBox(height: 12),
               Text(

@@ -24,6 +24,7 @@ import '../screens/event_editor_page.dart';
 import '../screens/work_hours_page.dart';
 import 'device_calendar_action.dart';
 import 'clock_alarm_action.dart';
+import 'roster_team.dart';
 import 'shift_icon.dart';
 
 String _deleteSubject(ScheduleItem item) => switch (item.kind) {
@@ -789,13 +790,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final occurrenceCoworkerRows =
         ref.watch(workOccurrenceCoworkersProvider).asData?.value ??
         const <WorkOccurrenceCoworkers>[];
-    final occurrenceCoworkers = occurrenceCoworkerRows
+    final rosterLink = occurrenceCoworkerRows
         .where(
           (entry) =>
               entry.shiftItemId == detailItem.id &&
               entry.occurrenceDate == detailDate,
         )
-        .expand((entry) => entry.coworkers);
+        .singleOrNull;
     // Legacy item-level links have no occurrence date. Treat them as belonging
     // to the original record date, matching Work Directory; later recurrence
     // dates must use only their explicit occurrence-level links.
@@ -803,14 +804,16 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         detailItem.recurrence == null || detailDate == detailItem.startDate
         ? detailItem.coworkers
         : const <String>[];
-    final displayedCoworkers = <String>[
-      ...legacyCoworkers,
-      for (final name in occurrenceCoworkers)
-        if (!legacyCoworkers.any(
-          (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
-        ))
-          name,
-    ];
+    final rosterTeam = RosterTeam.forShift(
+      detailItem,
+      detailDate,
+      rosterLink,
+      legacy: legacyCoworkers,
+    );
+    final displayedCoworkers = rosterTeam.names;
+    final rosterLabel = rosterTeam.assignments.isEmpty
+        ? 'Matching coworkers'
+        : 'Roster assignments';
     final savedSupervisorProfiles =
         ref.watch(supervisorProfilesProvider).asData?.value ??
         const <SupervisorProfile>[];
@@ -1077,7 +1080,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         (detailItem.supervisorPhone?.isNotEmpty ?? false) ||
         (detailItem.contactName?.isNotEmpty ?? false) ||
         (detailItem.contactPhone?.isNotEmpty ?? false) ||
-        displayedCoworkers.isNotEmpty;
+        !rosterTeam.isEmpty;
     final detailStatusLabel = occurrenceCompleted
         ? 'Completed'
         : workSession?.isActive == true
@@ -2254,16 +2257,16 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                         )
                                         .join(', '),
                                   ),
-                                if (displayedCoworkers.isNotEmpty)
+                                if (!rosterTeam.isEmpty)
                                   _DetailInfoRow(
                                     icon: Icons.groups_outlined,
-                                    title: 'Matching coworkers',
-                                    value:
-                                        '${displayedCoworkers.length} ${displayedCoworkers.length == 1 ? 'coworker' : 'coworkers'}',
+                                    title: rosterLabel,
+                                    value: rosterTeam.summary,
                                     onTap: () => showDialog<void>(
                                       context: context,
                                       builder: (context) => AlertDialog(
-                                        title: const Text('Matching coworkers'),
+                                        scrollable: true,
+                                        title: Text(rosterLabel),
                                         content: SizedBox(
                                           width: 420,
                                           child: Column(
@@ -2271,6 +2274,12 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                             crossAxisAlignment:
                                                 CrossAxisAlignment.start,
                                             children: [
+                                              for (final a
+                                                  in rosterTeam.assignments)
+                                                RosterAssignmentRow(
+                                                  a,
+                                                  use24Hour: use24Hour,
+                                                ),
                                               for (final coworker
                                                   in displayedCoworkers)
                                                 Padding(

@@ -26,6 +26,7 @@ import '../../domain/schedule.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/supervisor_roster_parser.dart';
 import '../../domain/work_occurrence_coworkers.dart';
+import '../../domain/roster_association.dart';
 import '../../domain/work_code_legend.dart';
 import '../../domain/work_details_text.dart';
 import '../../platform/schedule_import_file_bridge.dart';
@@ -419,6 +420,9 @@ class _ImportRow {
     this.requiresCoworkerReplacementConfirmation = false,
     this.rosterOccurrenceDate,
     this.reviewedCoworkers,
+    this.associations = const [],
+    this.reviewedAssociations = const [],
+    this.unresolvedAssociations = 0,
     this.sourceName,
   });
 
@@ -430,6 +434,10 @@ class _ImportRow {
   final bool requiresCoworkerReplacementConfirmation;
   final CivilDate? rosterOccurrenceDate;
   final List<String>? reviewedCoworkers;
+  final List<RosterAssociation> associations, reviewedAssociations;
+  final int unresolvedAssociations;
+  (String, CivilDate) get occurrenceKey =>
+      (proposal.item.id, rosterOccurrenceDate ?? proposal.item.startDate);
   final String? sourceName;
 
   String? get effectiveSourceName =>
@@ -441,6 +449,7 @@ class _ImportRow {
     bool? coworkerOnly,
     bool? requiresCoworkerReplacementConfirmation,
     CivilDate? rosterOccurrenceDate,
+    List<RosterAssociation>? associations,
     String? sourceName,
   }) => _ImportRow(
     proposal: proposal ?? this.proposal,
@@ -453,6 +462,9 @@ class _ImportRow {
         this.requiresCoworkerReplacementConfirmation,
     rosterOccurrenceDate: rosterOccurrenceDate ?? this.rosterOccurrenceDate,
     reviewedCoworkers: reviewedCoworkers,
+    associations: associations ?? this.associations,
+    reviewedAssociations: reviewedAssociations,
+    unresolvedAssociations: unresolvedAssociations,
     sourceName: sourceName ?? this.sourceName,
   );
 }
@@ -2334,6 +2346,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
       merged[priorIndex] = prior.copyWith(
+        associations: _mergeEvidence(prior.associations, row.associations),
         proposal: ScheduleImportProposal(
           item: prior.proposal.item.copyWith(coworkers: names),
           sourceText:
@@ -3248,6 +3261,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               code: imported.code,
               assignmentDetails: imported.assignmentDetails,
               flightIds: imported.flightIds,
+              assignmentRole: imported.assignmentRole,
               timeWindows: imported.timeWindows,
               effectiveStartDate: imported.effectiveStartDate,
               effectiveEndDate: imported.effectiveEndDate,
@@ -3419,19 +3433,46 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             )
             .toList(growable: false);
         final sourceText = 'Roster cell ${cell.rawCode}';
-        final coworkers = nonTimedCategory != null
-            ? const <String>[]
-            : const RosterGridImportParser().coworkersForCell(
+        final associationReview =
+            nonTimedCategory == null &&
+                _rosterCoworkerScope == RosterCoworkerScope.sharedAssignments
+            ? const RosterGridImportParser().sharedAssignmentsForCell(
                 table,
                 selectedRow: selectedRow,
                 columnIndex: columnIndex,
                 code: normalizedCell,
                 date: day,
-                legends: legendsForDrafts
-                    .where((entry) => entry.matchesWorkplace(_savedWorkplace))
-                    .toList(growable: false),
-                coworkerScope: _rosterCoworkerScope,
-              );
+                employer: legend.employer,
+                zone: rosterZone,
+                legends: legendsForDrafts,
+                conflicts: definitionConflicts,
+                mappedDates: {
+                  for (final other in sourceCells)
+                    if (other.candidateIndex == source.candidateIndex &&
+                        (columnIndex - other.columnIndex).abs() == 1)
+                      other.columnIndex: CivilDate.fromDateTime(
+                        other.cell.date,
+                      ),
+                },
+              )
+            : null;
+        final coworkers =
+            associationReview?.names ??
+            (nonTimedCategory != null
+                ? const <String>[]
+                : const RosterGridImportParser().coworkersForCell(
+                    table,
+                    selectedRow: selectedRow,
+                    columnIndex: columnIndex,
+                    code: normalizedCell,
+                    date: day,
+                    legends: legendsForDrafts
+                        .where(
+                          (entry) => entry.matchesWorkplace(_savedWorkplace),
+                        )
+                        .toList(growable: false),
+                    coworkerScope: _rosterCoworkerScope,
+                  ));
         final key = sha256
             .convert(
               utf8.encode(
@@ -3471,8 +3512,38 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (splitMatches != null) {
           for (final existing in splitMatches) {
             matchedIds.add(existing.id);
+            final prior =
+                occurrenceCoworkersByKey['${existing.id}|${existing.startDate}'];
+            // A historical split may consist of separate saved items. A
+            // reference on a different block cannot attach a worker here.
+            final blockLinks = associationReview?.links
+                .where(
+                  (e) =>
+                      prior?.matchesCurrentScope != false &&
+                      _rosterEmployerKey(existing.employerName) ==
+                          _rosterEmployerKey(item.employerName) &&
+                      e.intervals.any(
+                        (peer) => existing.intervals.any(
+                          (own) =>
+                              peer.startEpochMinute + e.dayOffset * 1440 <
+                                  own.endEpochMinute &&
+                              own.startEpochMinute <
+                                  peer.endEpochMinute + e.dayOffset * 1440,
+                        ),
+                      ),
+                )
+                .toList();
+            final evidence = blockLinks == null || blockLinks.isEmpty
+                ? const <RosterAssociation>[]
+                : _mergeEvidence(prior?.associations ?? const [], blockLinks);
             final mergedCoworkers = [...existing.coworkers];
-            for (final coworker in coworkers) {
+            for (final coworker
+                in blockLinks == null
+                    ? coworkers
+                    : [
+                        if (evidence.isNotEmpty) ...?prior?.coworkers,
+                        for (final link in evidence) link.name,
+                      ]) {
               if (!mergedCoworkers.any(
                 (saved) =>
                     saved.trim().toLowerCase() == coworker.trim().toLowerCase(),
@@ -3481,7 +3552,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               }
             }
             final coworkerOnly =
-                mergedCoworkers.length != existing.coworkers.length;
+                mergedCoworkers.length != existing.coworkers.length ||
+                evidence.length > (prior?.associations.length ?? 0);
             proposals.add(
               _ImportRow(
                 proposal: ScheduleImportProposal(
@@ -3489,6 +3561,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   sourceText: sourceText,
                 ),
                 existing: existing,
+                associations: evidence,
+                reviewedAssociations: prior?.associations ?? const [],
+                reviewedCoworkers: prior?.coworkers,
+                rosterOccurrenceDate: evidence.isEmpty
+                    ? null
+                    : existing.startDate,
                 included: coworkerOnly && !_visualVerificationIncomplete,
                 coworkerOnly: coworkerOnly,
                 sourceName: _sourceName,
@@ -3499,6 +3577,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
         final reviewRow = _ocrReviewRow(
           proposal,
+          associationReview: associationReview,
           byId: byId,
           unusedExistingOcrItems: existingOcrItems,
           matchedOcrIds: matchedIds,
@@ -3864,39 +3943,74 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             candidateIndex < detection.candidates.length
         ? detection.candidates[candidateIndex]
         : null;
-    final coworkers =
-        nonTimedCategory != null ||
-            table == null ||
-            selectedRow == null ||
-            review.columnIndex == null
-        ? const <String>[]
-        : const RosterGridImportParser().coworkersForCell(
-            table,
-            selectedRow: selectedRow,
-            columnIndex: review.columnIndex!,
-            code: code,
-            selectedCodeConfirmed: true,
-            date: CivilDate(date.year, date.month, date.day),
-            legends:
-                {
-                      for (final legend
-                          in await ref
-                              .read(workCodeLegendRepositoryProvider)
-                              .getItems())
-                        legend.id: legend,
-                      for (final legend in _rosterLegendProposals)
-                        legend.id: legend,
-                      for (final legend in [?definition]) legend.id: legend,
-                    }.values
-                    .where((entry) => entry.matchesWorkplace(_savedWorkplace))
-                    .toList(growable: false),
-            coworkerScope: _rosterCoworkerScope,
-          );
     if (!mounted) return;
     final deviceZone = await ref.read(deviceTimeZoneIdProvider.future);
     final rosterZone = _rosterTimeZoneId?.trim().isNotEmpty == true
         ? _rosterTimeZoneId!.trim()
         : deviceZone;
+    final available =
+        nonTimedCategory != null ||
+            table == null ||
+            selectedRow == null ||
+            review.columnIndex == null
+        ? const <WorkCodeLegend>[]
+        : {
+                for (final entry
+                    in await ref
+                        .read(workCodeLegendRepositoryProvider)
+                        .getItems())
+                  entry.id: entry,
+                for (final entry in _rosterLegendProposals) entry.id: entry,
+                for (final entry in [?definition]) entry.id: entry,
+              }.values
+              .where((entry) => entry.matchesWorkplace(_savedWorkplace))
+              .toList();
+    if (!mounted) return;
+    var coworkers = const <String>[];
+    RosterAssociationReview? associationReview;
+    if (nonTimedCategory == null &&
+        table != null &&
+        selectedRow != null &&
+        review.columnIndex != null) {
+      final day = CivilDate.fromDateTime(date);
+      const parser = RosterGridImportParser();
+      if (_rosterCoworkerScope == RosterCoworkerScope.sharedAssignments) {
+        associationReview = parser.sharedAssignmentsForCell(
+          table,
+          selectedRow: selectedRow,
+          columnIndex: review.columnIndex!,
+          code: code,
+          selectedCodeConfirmed: true,
+          date: day,
+          employer: definition!.employer,
+          zone: rosterZone,
+          legends: [
+            for (final entry in available)
+              if (entry.code.trim().toUpperCase() !=
+                      code.trim().toUpperCase() ||
+                  entry.id == definition.id)
+                entry,
+          ],
+          conflicts: _rosterLegendConflicts
+              .where(
+                (d) => d.code.trim().toUpperCase() != code.trim().toUpperCase(),
+              )
+              .toList(),
+        );
+        coworkers = associationReview.names;
+      } else {
+        coworkers = parser.coworkersForCell(
+          table,
+          selectedRow: selectedRow,
+          columnIndex: review.columnIndex!,
+          code: code,
+          selectedCodeConfirmed: true,
+          date: day,
+          legends: available,
+          coworkerScope: _rosterCoworkerScope,
+        );
+      }
+    }
     final lowerSourceName = sourceName.toLowerCase();
     final importFormat = lowerSourceName.endsWith('.pdf')
         ? 'pdf-ocr'
@@ -3945,6 +4059,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .getAll();
     final reviewRow = _ocrReviewRow(
       ScheduleImportProposal(item: item, sourceText: correctedSource),
+      associationReview: associationReview,
       byId: {for (final savedItem in existingItems) savedItem.id: savedItem},
       unusedExistingOcrItems: coworkerRows,
       matchedOcrIds: <String>{},
@@ -4245,12 +4360,26 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     };
   }
 
+  // A repeated import can add evidence, never silently replace an earlier
+  // reviewed row with a new label or role based on the same source geometry.
+  List<RosterAssociation> _mergeEvidence(
+    List<RosterAssociation> saved,
+    List<RosterAssociation> incoming,
+  ) {
+    final byWorker = {for (final a in saved) a.workerKey: a};
+    for (final a in incoming) {
+      byWorker.putIfAbsent(a.workerKey, () => a);
+    }
+    return List.unmodifiable(byWorker.values);
+  }
+
   _ImportRow _ocrReviewRow(
     ScheduleImportProposal proposal, {
     required Map<String, ScheduleItem> byId,
     required List<ScheduleItem> unusedExistingOcrItems,
     required Set<String> matchedOcrIds,
     bool rosterProposal = false,
+    RosterAssociationReview? associationReview,
     CivilDate? coworkerDate,
     Map<String, WorkOccurrenceCoworkers> occurrenceCoworkersByKey = const {},
     String? sourceName,
@@ -4274,19 +4403,43 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
     var coworkerOnly = false;
     CivilDate? rosterOccurrenceDate;
+    var evidence = associationReview?.links ?? const <RosterAssociation>[];
+    var reviewed = const <RosterAssociation>[];
     if (existing != null && rosterProposal && !match.ambiguous) {
       final isRecurring = existing.recurrence != null;
       final occurrenceDate = coworkerDate ?? proposal.item.startDate;
       final savedOccurrence =
           occurrenceCoworkersByKey['${existing.id}|$occurrenceDate'];
+      if (evidence.isNotEmpty) {
+        reviewed = savedOccurrence?.associations ?? const [];
+        if (existing.timeZoneId != proposal.item.timeZoneId ||
+            _rosterEmployerKey(existing.employerName) !=
+                _rosterEmployerKey(proposal.item.employerName) ||
+            existing.code?.trim().toUpperCase() !=
+                proposal.item.code?.trim().toUpperCase() ||
+            savedOccurrence?.matchesCurrentScope == false) {
+          // Existing occurrence belongs to a different scope. Never transfer
+          // proposed workers to it via a permissive legacy identity match.
+          return _ImportRow(
+            proposal: matchedProposal,
+            existing: existing,
+            included: false,
+            ambiguousMatch: true,
+            unresolvedAssociations: evidence.length,
+          );
+        }
+        evidence = _mergeEvidence(reviewed, evidence);
+      }
       final priorCoworkers = isRecurring
           ? savedOccurrence?.coworkers ?? const <String>[]
           : existing.coworkers;
       final mergedCoworkers = [...priorCoworkers];
-      final datedCallOut = coworkerDate != null &&
-          existing.workCategory == WorkCategory.callOut;
+      final datedCallOut =
+          coworkerDate != null && existing.workCategory == WorkCategory.callOut;
       for (final name in [
-        if (datedCallOut && !isRecurring && savedOccurrence != null)
+        if ((datedCallOut || evidence.isNotEmpty) &&
+            !isRecurring &&
+            savedOccurrence != null)
           ...savedOccurrence.coworkers,
         ...proposal.item.coworkers,
       ]) {
@@ -4314,6 +4467,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         coworkerOnly = true;
         rosterOccurrenceDate = occurrenceDate;
       }
+      if (evidence.isNotEmpty) {
+        rosterOccurrenceDate = occurrenceDate;
+        coworkerOnly = coworkerOnly || evidence.length != reviewed.length;
+      }
       if (coworkerOnly) {
         matchedProposal = ScheduleImportProposal(
           item: existing.copyWith(coworkers: mergedCoworkers),
@@ -4322,6 +4479,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
     }
     return _ImportRow(
+      associations: evidence,
+      reviewedAssociations: reviewed,
+      unresolvedAssociations: associationReview?.unresolved ?? 0,
       proposal: matchedProposal,
       existing: existing,
       included: (existing == null || coworkerOnly) && !match.ambiguous,
@@ -4515,11 +4675,31 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       ),
     );
     if (item != null && mounted) {
+      final original = row.proposal.item;
+      if (row.associations.isNotEmpty &&
+          (item.startDate != original.startDate ||
+              item.code != original.code ||
+              item.employerName != original.employerName ||
+              item.timeZoneId != original.timeZoneId ||
+              !listEquals(item.intervals, original.intervals))) {
+        setState(
+          () => _error = 'The assignment scope changed. Review the roster cell again before changing these times or codes.',
+        );
+        return;
+      }
       setState(() {
         _rows = [
           for (var i = 0; i < _rows.length; i++)
             if (i == index)
               _rows[i].copyWith(
+                associations: row.associations
+                    .where(
+                      (link) => item.coworkers.any(
+                        (n) =>
+                            n.trim().toLowerCase() == link.name.toLowerCase(),
+                      ),
+                    )
+                    .toList(),
                 proposal: ScheduleImportProposal(
                   item: item,
                   sourceText: row.proposal.sourceText,
@@ -4715,6 +4895,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 if (row.coworkerOnly && row.rosterOccurrenceDate != null)
                   (row.proposal.item.id, row.rosterOccurrenceDate!):
                       row.reviewedCoworkers,
+            },
+            rosterAssociations: {
+              for (final row in selected)
+                if (row.associations.isNotEmpty)
+                  row.occurrenceKey: row.associations,
+            },
+            reviewedAssociations: {
+              for (final row in selected)
+                if (row.associations.isNotEmpty)
+                  row.occurrenceKey: row.reviewedAssociations,
             },
             coworkerUpdates: coworkerUpdates,
             occurrenceCoworkerUpdates: occurrenceCoworkerUpdates,
@@ -5729,6 +5919,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   child: Text('Same roster code (recommended)'),
                 ),
                 DropdownMenuItem(
+                  value: RosterCoworkerScope.sharedAssignments,
+                  child: Text('Shared assignments'),
+                ),
+                DropdownMenuItem(
                   value: RosterCoworkerScope.overlappingShiftTimes,
                   child: Text('Overlapping shift times'),
                 ),
@@ -5742,6 +5936,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             Text(
               _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode
                   ? 'Shows people listed under your roster code on the same date.'
+                  : _rosterCoworkerScope ==
+                        RosterCoworkerScope.sharedAssignments
+                  ? 'Uses dated employer codes and shared references. Typical references need overlapping times. Review possible matches before saving.'
                   : 'Shows people whose listed work times overlap yours, even if their roster code is different.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -7358,6 +7555,14 @@ Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   'confirmCoworkerReplacement': row.requiresCoworkerReplacementConfirmation,
   'occurrenceDate': row.rosterOccurrenceDate?.toString(),
   'reviewedCoworkers': row.reviewedCoworkers,
+  if (row.associations.isNotEmpty)
+    'associations': [for (final e in row.associations) e.toJson()],
+  if (row.reviewedAssociations.isNotEmpty)
+    'reviewedAssociations': [
+      for (final e in row.reviewedAssociations) e.toJson(),
+    ],
+  if (row.unresolvedAssociations != 0)
+    'unresolvedAssociations': row.unresolvedAssociations,
   'sourceName': row.sourceName,
 };
 
@@ -7380,6 +7585,15 @@ _ImportRow _decodeImportRow(Object? value) {
     requiresCoworkerReplacementConfirmation:
         row['confirmCoworkerReplacement'] == true,
     rosterOccurrenceDate: _draftCivilDate(row['occurrenceDate']),
+    associations: [
+      for (final e in _draftList(row['associations']))
+        RosterAssociation.fromJson(_draftMap(e)),
+    ],
+    reviewedAssociations: [
+      for (final e in _draftList(row['reviewedAssociations']))
+        RosterAssociation.fromJson(_draftMap(e)),
+    ],
+    unresolvedAssociations: _draftInt(row['unresolvedAssociations']) ?? 0,
     reviewedCoworkers: row['reviewedCoworkers'] == null
         ? null
         : _draftList(row['reviewedCoworkers']).cast<String>(),
@@ -7655,6 +7869,8 @@ Map<String, Object?> _encodeLegend(WorkCodeLegend legend) => {
   'code': legend.code,
   'assignmentDetails': legend.assignmentDetails,
   'flightIds': legend.flightIds,
+  if (legend.assignmentRole != null)
+    'assignmentRole': legend.assignmentRole!.toJson(),
   'windows': [
     for (final window in legend.timeWindows)
       {
@@ -7673,6 +7889,9 @@ WorkCodeLegend _decodeLegend(Map<String, Object?> map) => WorkCodeLegend(
   code: _draftString(map['code']) ?? '',
   assignmentDetails: _draftString(map['assignmentDetails']) ?? '',
   flightIds: _draftList(map['flightIds']).whereType<String>().toList(),
+  assignmentRole: map['assignmentRole'] == null
+      ? null
+      : AssignmentRole.fromJson(_draftMap(map['assignmentRole'])),
   timeWindows: [
     for (final value in _draftList(map['windows']))
       _decodeLegendWindow(_draftMap(value)),
@@ -7959,7 +8178,24 @@ class _ProposalCard extends StatelessWidget {
               padding: const EdgeInsets.only(left: 44, bottom: 4),
               child: Text('Code assignment: ${item.codeMeaning}'),
             ),
-          if (!row.coworkerOnly && item.coworkers.isNotEmpty)
+          if (row.unresolvedAssociations > 0)
+            const Padding(
+              padding: EdgeInsets.only(left: 44, bottom: 4),
+              child: Text(
+                'Some assignments need a clearer roster or matching employer definitions. Uncertain rows were skipped.',
+              ),
+            ),
+          if (row.associations.isNotEmpty)
+            ExpansionTile(
+              title: const Text('Shared assignments'),
+              children: [
+                for (final e in row.associations)
+                  ListTile(title: Text(e.name), subtitle: Text(e.description)),
+              ],
+            ),
+          if (!row.coworkerOnly &&
+              item.coworkers.isNotEmpty &&
+              row.associations.isEmpty)
             Padding(
               padding: const EdgeInsets.only(left: 44, bottom: 4),
               child: Text('Coworkers: ${item.coworkers.join(', ')}'),

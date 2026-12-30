@@ -222,6 +222,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         backup.overtimeAdjustments.where((entry) => entry.minutes > 0).length,
         backup.finishTimeCorrections.length,
         backup.occurrenceCoworkers.length,
+        backup.occurrenceCoworkers.where((entry) => entry.historical).length,
         backup.workSessions.length,
         backup.hourDocuments.map((doc) => doc.id).toSet().length,
         backup.payProfiles.map((profile) => profile.id).toSet().length,
@@ -389,6 +390,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
     int overtimeCount,
     int correctionCount,
     int coworkerCount,
+    int historicalCount,
     int workSessionCount,
     int hourRecordCount,
     int profileCount,
@@ -410,6 +412,12 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
               'Created $date · $count ${count == 1 ? 'event' : 'events'} · $termCount ${termCount == 1 ? 'academic term' : 'academic terms'} · $legendCount ${legendCount == 1 ? 'roster code' : 'roster codes'} · $supervisorCount ${supervisorCount == 1 ? 'supervisor' : 'supervisors'} · $overtimeCount ${overtimeCount == 1 ? 'overtime entry' : 'overtime entries'} · $correctionCount ${correctionCount == 1 ? 'finish-time correction' : 'finish-time corrections'} · $coworkerCount ${coworkerCount == 1 ? 'shift coworker list' : 'shift coworker lists'} · $workSessionCount ${workSessionCount == 1 ? 'tracked shift time' : 'tracked shift times'}.',
             ),
             const SizedBox(height: StudyShiftSpacing.x3),
+            if (historicalCount > 0) ...[
+              Text(
+                'Previous roster lists kept as history: $historicalCount. These names won’t be assigned to changed shifts.',
+              ),
+              const SizedBox(height: StudyShiftSpacing.x3),
+            ],
             if (profileCount > 0) ...[
               Text(
                 '$profileCount ${profileCount == 1 ? 'pay profile' : 'pay profiles'} '

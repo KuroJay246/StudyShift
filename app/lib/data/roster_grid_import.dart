@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
+import '../domain/civil_time_resolver.dart';
+import '../domain/roster_association.dart';
 import '../domain/work_code_legend.dart';
 import '../domain/schedule.dart';
 
@@ -682,7 +684,20 @@ String rosterNameEvidenceRevision(Iterable<OcrTextToken> observations) {
   return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
 }
 
-enum RosterCoworkerScope { sameRosterCode, overlappingShiftTimes }
+enum RosterCoworkerScope {
+  sameRosterCode,
+  overlappingShiftTimes,
+  sharedAssignments,
+}
+
+class RosterAssociationReview {
+  const RosterAssociationReview(this.links, this.unresolved);
+  final List<RosterAssociation> links;
+  final int unresolved;
+  List<String> get names => List.unmodifiable(
+    {for (final link in links) link.name.toLowerCase(): link.name}.values,
+  );
+}
 
 class RosterGridCandidate {
   const RosterGridCandidate({
@@ -1327,13 +1342,16 @@ class RosterGridImportParser {
 
     // A date in the first column is also normal for row-based event and
     // coworker files. Their field names must never become staff identities.
-    final fields = matrix.first.skip(1).map(
-      (value) => value.trim().toLowerCase().replaceAll(' ', '_'),
-    ).toSet();
+    final fields = matrix.first
+        .skip(1)
+        .map((value) => value.trim().toLowerCase().replaceAll(' ', '_'))
+        .toSet();
     if ((fields.contains('title') && fields.contains('category')) ||
         (fields.contains('start') && fields.contains('end')) ||
         (fields.any(const {'code', 'shift_code', 'roster_code'}.contains) &&
-            fields.any(const {'coworker', 'coworkers', 'colleagues'}.contains))) {
+            fields.any(
+              const {'coworker', 'coworkers', 'colleagues'}.contains,
+            ))) {
       return null;
     }
 
@@ -1417,6 +1435,229 @@ class RosterGridImportParser {
     return List.unmodifiable(tokens);
   }
 
+  /// Compare each physical row directly with the selected row. Never traverse
+  /// other workers, role hierarchies, or a reference graph transitively.
+  RosterAssociationReview sharedAssignmentsForCell(
+    RosterGridCandidate table, {
+    required int selectedRow,
+    required int columnIndex,
+    required String code,
+    required String employer,
+    required CivilDate date,
+    required String zone,
+    required List<WorkCodeLegend> legends,
+    bool selectedCodeConfirmed = false,
+    Map<int, CivilDate> mappedDates = const {},
+    List<WorkCodeLegend> conflicts = const [],
+  }) {
+    const unavailable = RosterAssociationReview([], 1);
+    final employerKey = employer.trim().toLowerCase();
+    if (employerKey.isEmpty ||
+        zone.isEmpty ||
+        selectedRow < 0 ||
+        selectedRow >= table.rows.length ||
+        columnIndex < 0 ||
+        columnIndex >= table.columns.length ||
+        columnIndex >= table.rows[selectedRow].cells.length) {
+      return unavailable;
+    }
+    String key(String text) => text.trim().toUpperCase();
+    final target = key(code);
+    final selected = table.rows[selectedRow].cells[columnIndex];
+    if (target.isEmpty ||
+        !selectedCodeConfirmed &&
+            (selected.isAmbiguous ||
+                selected.requiresVisualReview ||
+                key(selected.text) != target)) {
+      return unavailable;
+    }
+    bool inScope(WorkCodeLegend d) =>
+        d.employer.trim().toLowerCase() == employerKey;
+    final byCode = <String, List<WorkCodeLegend>>{};
+    for (final d in legends.where(inScope)) {
+      (byCode[key(d.code)] ??= []).add(d);
+    }
+    final resolver = CivilTimeResolver();
+    final resolved = <(String, CivilDate), WorkCodeLegend?>{};
+    WorkCodeLegend? resolve(String code, CivilDate day) {
+      if (conflicts.any(
+        (d) =>
+            d.matchesWorkplace(employer) &&
+            key(d.code) == code &&
+            d.appliesOn(day),
+      )) {
+        return null;
+      }
+      final definition = selectEffectiveWorkCodeDefinition(
+        byCode[code] ?? const [],
+        day,
+      );
+      if (definition == null ||
+          definition.timeWindows.isEmpty ||
+          definition.id.trim().isEmpty) {
+        return null;
+      }
+      for (final w in definition.timeWindows) {
+        if (!w.isValid ||
+            resolver.resolve(day, w.startMinute, zone).status !=
+                CivilTimeStatus.unique ||
+            resolver
+                    .resolve(day.addDays(w.endDayOffset), w.endMinute, zone)
+                    .status !=
+                CivilTimeStatus.unique) {
+          return null;
+        }
+      }
+      return definition;
+    }
+
+    WorkCodeLegend? lookup(String code, CivilDate day) =>
+        resolved.putIfAbsent((code, day), () => resolve(code, day));
+    final root = lookup(target, date);
+    if (root == null) return unavailable;
+    final sourceRole = root.assignmentRole;
+    final refs = {
+      for (final ref in root.flightIds)
+        if (key(ref).isNotEmpty) key(ref): ref.trim(),
+    };
+    final columns = <int, int>{columnIndex: 0};
+    for (final e in mappedDates.entries) {
+      if (e.key < 0 || e.key >= table.columns.length || e.key == columnIndex) {
+        continue;
+      }
+      if (e.value == date.addDays(1)) columns[e.key] = 1;
+      if (e.value == date.addDays(-1)) columns[e.key] = -1;
+    }
+    bool explicit(WorkCodeLegend d) =>
+        d.assignmentRole?.explicitAssignments == true &&
+        d.effectiveStartDate != null &&
+        d.effectiveEndDate != null;
+    final results = <String, RosterAssociation>{};
+    var unresolved = 0;
+    for (final (i, row) in table.rows.indexed) {
+      if (i == selectedRow ||
+          row.labelNeedsReview ||
+          row.rowId.isNotEmpty && row.rowId == table.rows[selectedRow].rowId) {
+        continue;
+      }
+      final name = row.label.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (name.isEmpty) continue;
+      for (final slot in columns.entries) {
+        final offset = slot.value;
+        if (slot.key >= row.cells.length) continue;
+        final cell = row.cells[slot.key];
+        final otherCode = key(cell.text);
+        if (otherCode.isEmpty || isRosterSeparator(otherCode)) continue;
+        if (cell.isAmbiguous ||
+            cell.requiresVisualReview ||
+            cell.hasUncertainColumn ||
+            cell.hasMultipleCodeText) {
+          if (offset == 0) unresolved++;
+          continue;
+        }
+        final other = lookup(otherCode, date.addDays(offset));
+        if (other == null) {
+          if (offset == 0 &&
+              !(byCode[otherCode] ?? const <WorkCodeLegend>[]).any(
+                (d) => d.appliesOn(date) && nonTimedRosterCategory(d) != null,
+              )) {
+            unresolved++;
+          }
+          continue;
+        }
+        final role =
+            other.assignmentRole ??
+            const AssignmentRole(role: OperationalRole.unknown);
+        final leftType = key(sourceRole?.referenceType ?? '');
+        final rightType = key(role.referenceType);
+        final leftTeam = key(sourceRole?.team ?? '');
+        final rightTeam = key(role.team);
+        if (leftType != rightType ||
+            leftTeam.isNotEmpty &&
+                rightTeam.isNotEmpty &&
+                leftTeam != rightTeam) {
+          continue;
+        }
+        final otherRefs = other.flightIds
+            .map(key)
+            .where((v) => v.isNotEmpty)
+            .toSet();
+        final shared = [
+          for (final entry in refs.entries)
+            if (otherRefs.contains(entry.key)) entry.value,
+        ];
+        final sameCode = offset == 0 && target == otherCode;
+        if (shared.isEmpty && !sameCode) continue;
+        final overlap = _definitionsOverlap(root, other, dayOffset: offset);
+        final confirmed =
+            shared.isNotEmpty &&
+            offset == 0 &&
+            explicit(root) &&
+            explicit(other);
+        if (!confirmed && !overlap) {
+          if (offset == 0) unresolved++;
+          continue;
+        }
+        final confidence = confirmed
+            ? AssociationConfidence.confirmed
+            : shared.isEmpty
+            ? AssociationConfidence.unresolved
+            : AssociationConfidence.probable;
+        final reason = confirmed
+            ? 'Dated roster assignments'
+            : shared.isEmpty
+            ? 'Same code only · operation unknown'
+            : 'Shared legend reference and overlapping times';
+        // Row IDs describe source geometry, not global employee IDs. Names
+        // are never used to connect two different rosters or operations.
+        final worker = sha256
+            .convert(
+              utf8.encode(
+                jsonEncode([
+                  employerKey,
+                  table.page,
+                  row.rowId.isEmpty ? 'index-$i' : row.rowId,
+                  otherCode,
+                  date.toString(),
+                  offset,
+                ]),
+              ),
+            )
+            .toString();
+        results.putIfAbsent(
+          worker,
+          () => RosterAssociation(
+            workerKey: worker,
+            name: name,
+            code: cell.text.trim(),
+            definitionId: other.id,
+            sourceDefinitionId: root.id,
+            shared: List.unmodifiable(shared),
+            confidence: confidence,
+            reason: reason,
+            role: role,
+            zone: zone,
+            dayOffset: offset,
+            multiple: otherRefs.length > 1,
+            intervals: List.unmodifiable([
+              for (final w in other.timeWindows)
+                EventInterval(
+                  startDayOffset: 0,
+                  startMinute: w.startMinute,
+                  endMinute: w.endMinute,
+                  endDayOffset: w.endDayOffset,
+                ),
+            ]),
+          )..validate(),
+        );
+      }
+    }
+    return RosterAssociationReview(
+      List.unmodifiable(results.values),
+      unresolved,
+    );
+  }
+
   List<String> coworkersForCell(
     RosterGridCandidate table, {
     required int selectedRow,
@@ -1426,7 +1667,25 @@ class RosterGridImportParser {
     CivilDate? date,
     List<WorkCodeLegend>? legends,
     RosterCoworkerScope coworkerScope = RosterCoworkerScope.sameRosterCode,
+    String? employer,
+    String? zone,
   }) {
+    if (coworkerScope == RosterCoworkerScope.sharedAssignments) {
+      if (employer == null || zone == null || date == null || legends == null) {
+        return const [];
+      }
+      return sharedAssignmentsForCell(
+        table,
+        selectedRow: selectedRow,
+        columnIndex: columnIndex,
+        code: code,
+        date: date,
+        employer: employer,
+        zone: zone,
+        legends: legends,
+        selectedCodeConfirmed: selectedCodeConfirmed,
+      ).names;
+    }
     if (selectedRow < 0 ||
         selectedRow >= table.rows.length ||
         columnIndex < 0 ||
@@ -1512,12 +1771,18 @@ class RosterGridImportParser {
     return selected?.timeWindows.isNotEmpty == true ? selected : null;
   }
 
-  bool _definitionsOverlap(WorkCodeLegend left, WorkCodeLegend right) {
+  bool _definitionsOverlap(
+    WorkCodeLegend left,
+    WorkCodeLegend right, {
+    int dayOffset = 0,
+  }) {
     for (final first in left.timeWindows) {
       final firstEnd = first.endMinute + first.endDayOffset * 1440;
       for (final second in right.timeWindows) {
-        final secondEnd = second.endMinute + second.endDayOffset * 1440;
-        if (first.startMinute < secondEnd && second.startMinute < firstEnd) {
+        final secondEnd =
+            second.endMinute + (second.endDayOffset + dayOffset) * 1440;
+        if (first.startMinute < secondEnd &&
+            second.startMinute + dayOffset * 1440 < firstEnd) {
           return true;
         }
       }

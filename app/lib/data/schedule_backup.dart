@@ -7,6 +7,7 @@ import 'package:cryptography/cryptography.dart';
 import '../domain/academic_term.dart';
 import '../domain/hour_evidence.dart';
 import '../domain/pay_profile.dart';
+import '../domain/roster_association.dart';
 import '../domain/schedule.dart';
 import '../domain/supervisor_profile.dart';
 import '../domain/work_code_legend.dart';
@@ -84,6 +85,7 @@ class ScheduleBackupCodec {
   static const _payFlagsVersion = 12;
   static const _hourEvidenceVersion = 13;
   static const _payProfileVersion = 14;
+  static const _associationVersion = 15;
   static const _supportedVersions = {
     1,
     2,
@@ -99,6 +101,7 @@ class ScheduleBackupCodec {
     _payFlagsVersion,
     _hourEvidenceVersion,
     _payProfileVersion,
+    _associationVersion,
   };
 
   static String _aadFor(int version) => 'ShiftStudy.ScheduleBackup.v$version';
@@ -159,6 +162,7 @@ class ScheduleBackupCodec {
       }
     }
     for (final entry in workCodeLegends) {
+      entry.validateAssignmentRole();
       final windows = entry.timeWindows;
       if (entry.id.trim().isEmpty ||
           entry.id.length > 256 ||
@@ -186,10 +190,20 @@ class ScheduleBackupCodec {
     // Older readers would silently drop a double day or reject a receipt
     // without extra minutes. Keep ordinary backups readable by those apps.
     final needsPayFlags = overtimeAdjustments.any(
-      (entry) => entry.doubleDay ||
-          (entry.mealAllowanceReceived && !entry.isCompleted && entry.minutes == 0),
+      (entry) =>
+          entry.doubleDay ||
+          (entry.mealAllowanceReceived &&
+              !entry.isCompleted &&
+              entry.minutes == 0),
     );
-    final version = payProfiles.isNotEmpty
+    final hasAssociations =
+        workCodeLegends.any((e) => e.assignmentRole != null) ||
+        occurrenceCoworkers.any(
+          (e) => e.historical || e.associations.isNotEmpty,
+        );
+    final version = hasAssociations
+        ? _associationVersion
+        : payProfiles.isNotEmpty
         ? _payProfileVersion
         : hourDocuments.isNotEmpty
         ? _hourEvidenceVersion
@@ -246,6 +260,14 @@ class ScheduleBackupCodec {
               'rosterCode': entry.rosterCode,
               'employerName': entry.employerName,
               'coworkers': entry.coworkers,
+              if (entry.historical) 'historical': true,
+              if (entry.associations.isNotEmpty) ...{
+                'originalRosterCode': entry.originalRosterCode,
+                'originalEmployerName': entry.originalEmployerName,
+                'associations': [
+                  for (final row in entry.associations) row.toJson(),
+                ],
+              },
             },
         ],
         'workSessions': [
@@ -273,6 +295,8 @@ class ScheduleBackupCodec {
                   },
               ],
               'flightIds': entry.flightIds,
+              if (entry.assignmentRole != null)
+                'assignmentRole': entry.assignmentRole!.toJson(),
             },
         ],
         'supervisors': [
@@ -442,7 +466,10 @@ class ScheduleBackupCodec {
     }
     final payProfiles = <PayProfile>[];
     final payAssignments = <PayAssignment>[];
-    if (version >= _payProfileVersion) {
+    if (version == _payProfileVersion ||
+        (version >= _associationVersion &&
+            (payload.containsKey('payProfiles') ||
+                payload.containsKey('payAssignments')))) {
       final profiles = payload['payProfiles'];
       final assignments = payload['payAssignments'];
       if (profiles is! List || profiles.isEmpty || profiles.length > maxItems ||
@@ -619,6 +646,19 @@ class ScheduleBackupCodec {
       for (final raw in rawOccurrenceCoworkers) {
         final value = _readObject(raw, 'Backup shift coworkers are invalid.');
         final names = value['coworkers'];
+        if (value.containsKey('historical') &&
+            (version < _associationVersion || value['historical'] != true)) {
+          throw const FormatException('Invalid historical coworker list.');
+        }
+        if (version < _associationVersion &&
+            value.containsKey('associations')) {
+          throw const FormatException('Unexpected backup worker assignments.');
+        }
+        if (value.containsKey('associations') &&
+            (value['originalRosterCode'] is! String ||
+                value['originalEmployerName'] is! String)) {
+          throw const FormatException('Backup assignment scope is missing.');
+        }
         if (names is! List || names.any((name) => name is! String)) {
           throw const FormatException('Backup shift coworkers are invalid.');
         }
@@ -629,6 +669,14 @@ class ScheduleBackupCodec {
             rosterCode: _requiredString(value, 'rosterCode', 128),
             employerName: value['employerName'] as String?,
             coworkers: names.cast<String>(),
+            historical: value['historical'] == true,
+            originalRosterCode: value['originalRosterCode'] as String?,
+            originalEmployerName: value['originalEmployerName'] as String?,
+            associations: value.containsKey('associations')
+                ? WorkOccurrenceCoworkers.readAssociations(
+                    value['associations'],
+                  )
+                : const [],
           ),
         );
       }
@@ -669,6 +717,10 @@ class ScheduleBackupCodec {
     final legendIds = <String>{};
     for (final raw in rawLegends) {
       final value = _readObject(raw, 'Backup roster code is invalid.');
+      if (version < _associationVersion &&
+          value.containsKey('assignmentRole')) {
+        throw const FormatException('Unexpected roster role.');
+      }
       final entry = WorkCodeLegend(
         id: _requiredString(value, 'id', 256),
         employer: (value['employer'] as String? ?? '').trim(),
@@ -682,9 +734,15 @@ class ScheduleBackupCodec {
         endMinute: value['endMinute'] as int?,
         timeWindows: _readTimeWindows(value['timeWindows']),
         flightIds: _readFlightIds(value['flightIds']),
+        assignmentRole: value.containsKey('assignmentRole')
+            ? AssignmentRole.fromJson(
+                _readObject(value['assignmentRole'], 'Invalid roster role.'),
+              )
+            : null,
         effectiveStartDate: _optionalDate(value['effectiveStartDate']),
         effectiveEndDate: _optionalDate(value['effectiveEndDate']),
       );
+      entry.validateAssignmentRole();
       final windows = entry.timeWindows;
       if (entry.employer.length > 512 ||
           entry.code.isEmpty ||
@@ -702,6 +760,15 @@ class ScheduleBackupCodec {
         );
       }
       legends.add(entry);
+    }
+    if (version == _associationVersion &&
+        !legends.any((e) => e.assignmentRole != null) &&
+        !occurrenceCoworkers.any(
+          (e) => e.historical || e.associations.isNotEmpty,
+        )) {
+      throw const FormatException(
+        'Backup roster assignment details are missing.',
+      );
     }
     final supervisors = <SupervisorProfile>[];
     final rawSupervisors = payload['supervisors'] as List? ?? const [];
@@ -1027,28 +1094,9 @@ class ScheduleBackupCodec {
     final seen = <String>{};
     for (final assignment in assignments) {
       final shift = byId[assignment.shiftItemId];
-      final recurrence = shift?.recurrence;
-      final date = assignment.occurrenceDate;
-      final validOccurrence =
-          shift != null &&
-          (recurrence == null
-              ? date == shift.startDate
-              : date.compareTo(shift.startDate) >= 0 &&
-                    (recurrence.until == null ||
-                        date.compareTo(recurrence.until!) <= 0) &&
-                    recurrence.weekdays.contains(date.weekday) &&
-                    !recurrence.exceptionDates.contains(date));
-      final key = '${assignment.shiftItemId}|$date';
-      if (!validOccurrence ||
-          shift.kind != ScheduleKind.work ||
-          (shift.workCategory != WorkCategory.shift &&
-              shift.workCategory != WorkCategory.callOut) ||
-          shift.hasNoTime ||
-          shift.intervals.isEmpty ||
-          shift.code?.trim().toUpperCase() !=
-              assignment.rosterCode.trim().toUpperCase() ||
-          shift.employerName?.trim().toLowerCase() !=
-              assignment.employerName?.trim().toLowerCase() ||
+      final key = '${assignment.shiftItemId}|${assignment.occurrenceDate}';
+      if (shift == null ||
+          (!assignment.historical && !assignment.belongsTo(shift)) ||
           !seen.add(key)) {
         throw const FormatException('Backup shift coworkers are invalid.');
       }

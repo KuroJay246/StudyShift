@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 
 import '../domain/academic_term.dart';
+import '../domain/roster_association.dart';
 import '../domain/schedule.dart';
+import '../domain/shift_refresh.dart';
 import '../domain/work_occurrence_coworkers.dart';
 import '../domain/work_code_legend.dart';
 import '../domain/supervisor_profile.dart';
@@ -163,7 +165,12 @@ class ScheduleRepository {
           ),
         )
         .toList();
-    await database.saveItem(row, intervals);
+    // A manual code/employer edit must leave the dated record restorable.
+    // Keep the original assignment scope in the evidence envelope.
+    await database.transaction(() async {
+      await _reconcileOccurrenceCoworkers(item, evidenceOnly: true);
+      await database.saveItem(row, intervals);
+    });
   }
 
   Future<void> _validateAcademicTerm(ScheduleItem item) async {
@@ -196,6 +203,45 @@ class ScheduleRepository {
         'Weekly classes linked to a term must end by the term end date.',
       );
     }
+  }
+
+  /// A suggestion is a review snapshot, never authority to write arbitrary
+  /// shift data. Recheck both halves and write only their two display fields.
+  Future<void> applyShiftRefresh(List<ShiftRefresh> selected) async {
+    if (selected.isEmpty) return;
+    final changes = List<ShiftRefresh>.of(selected);
+    const stale = FormatException(
+      'These shifts changed. Review both parts again. Nothing was updated.',
+    );
+    await database.transaction(() async {
+      final grouped = changes.map((e) => e.groupKey).toSet();
+      final current = {
+        for (final row in shiftRefreshSuggestions(await getItems()))
+          if (grouped.contains(row.groupKey)) row.before.id: row,
+      };
+      if (current.length != changes.length) throw stale;
+      for (final review in changes) {
+        final row = current.remove(review.before.id);
+        if (row == null ||
+            row.groupKey != review.groupKey ||
+            jsonEncode(encodeReviewedItem(row.before)) !=
+                jsonEncode(encodeReviewedItem(review.before)) ||
+            row.after.title != review.after.title ||
+            row.after.codeMeaning != review.after.codeMeaning) {
+          throw stale;
+        }
+        final count =
+            await (database.update(
+              database.scheduleRows,
+            )..where((e) => e.id.equals(row.before.id))).write(
+              ScheduleRowsCompanion(
+                title: Value(row.after.title),
+                codeMeaning: Value(row.after.codeMeaning),
+              ),
+            );
+        if (count != 1) throw stale;
+      }
+    });
   }
 
   Future<void> delete(String id) => database.deleteItem(id);
@@ -259,19 +305,79 @@ class ScheduleRepository {
             'A matched shift occurrence changed after review. Reopen the roster preview and try again.',
           );
         }
-        await database
-            .into(database.workOccurrenceCoworkerRows)
-            .insertOnConflictUpdate(
-              WorkOccurrenceCoworkerRowsCompanion.insert(
-                shiftItemId: update.shiftItemId,
-                occurrenceDate: update.occurrenceDate.toString(),
-                rosterCode: update.rosterCode,
-                employerName: Value(update.employerName),
-                coworkersJson: jsonEncode(update.coworkers),
-              ),
-            );
+        await _writeOccurrence(update);
       }
     });
+  }
+
+  Future<void> _writeOccurrence(
+    WorkOccurrenceCoworkers update, {
+    List<RosterAssociation>? proposed,
+    List<RosterAssociation>? reviewed,
+  }) async {
+    final table = database.workOccurrenceCoworkerRows;
+    final date = update.occurrenceDate.toString();
+    final prior =
+        await (database.select(table)..where(
+              (row) =>
+                  row.shiftItemId.equals(update.shiftItemId) &
+                  row.occurrenceDate.equals(date),
+            ))
+            .getSingleOrNull();
+    final payload = prior == null
+        ? null
+        : WorkOccurrenceCoworkers.readPayload(jsonDecode(prior.coworkersJson));
+    if (payload?.historical == true ||
+        (prior != null &&
+            (prior.rosterCode.trim().toUpperCase() !=
+                    update.rosterCode.trim().toUpperCase() ||
+                prior.employerName?.trim().toLowerCase() !=
+                    update.employerName?.trim().toLowerCase()))) {
+      throw const FormatException(
+        'This date has a previous roster list. Keep the original shift and review the new entry separately.',
+      );
+    }
+    final existing = payload?.associations ?? const <RosterAssociation>[];
+    final next =
+        proposed ?? (update.associations.isEmpty ? null : update.associations);
+    if (next != null && !_sameAssociations(existing, reviewed ?? const [])) {
+      throw const FormatException(
+        'Shift assignments changed after review. Preview the roster again before saving.',
+      );
+    }
+    final record = next == null
+        ? update.retaining(
+            existing,
+            originalRosterCode: payload?.originalRosterCode,
+            originalEmployerName: payload?.originalEmployerName,
+          )
+        : WorkOccurrenceCoworkers(
+            shiftItemId: update.shiftItemId,
+            occurrenceDate: update.occurrenceDate,
+            rosterCode: update.rosterCode,
+            employerName: update.employerName,
+            coworkers: update.coworkers,
+            associations: next,
+          );
+    await database
+        .into(table)
+        .insertOnConflictUpdate(
+          WorkOccurrenceCoworkerRowsCompanion.insert(
+            shiftItemId: update.shiftItemId,
+            occurrenceDate: date,
+            rosterCode: update.rosterCode,
+            employerName: Value(update.employerName),
+            coworkersJson: jsonEncode(record.payload),
+          ),
+        );
+  }
+
+  bool _sameAssociations(List<RosterAssociation> a, List<RosterAssociation> b) {
+    if (a.length != b.length) return false;
+    for (var index = 0; index < a.length; index++) {
+      if (a[index] != b[index]) return false;
+    }
+    return true;
   }
 
   bool _isOccurrence(ScheduleItem item, CivilDate date) {
@@ -289,7 +395,10 @@ class ScheduleRepository {
   /// The event ID is the persisted source identity. Retain links for dates that
   /// still occur, updating their copied code/employer labels to the replacement
   /// event, and remove only links whose dated occurrence no longer exists.
-  Future<void> _reconcileOccurrenceCoworkers(ScheduleItem replacement) async {
+  Future<void> _reconcileOccurrenceCoworkers(
+    ScheduleItem replacement, {
+    bool evidenceOnly = false,
+  }) async {
     final table = database.workOccurrenceCoworkerRows;
     final rows = await (database.select(
       table,
@@ -301,10 +410,22 @@ class ScheduleRepository {
         !replacement.hasNoTime &&
         (replacement.code?.trim().isNotEmpty ?? false);
     for (final row in rows) {
+      final hasEvidence = row.coworkersJson.startsWith('{');
+      if (evidenceOnly && !hasEvidence) continue;
+      if (hasEvidence &&
+          WorkOccurrenceCoworkers.readPayload(jsonDecode(row.coworkersJson))
+              .historical) {
+        continue;
+      }
       final occurrenceDate = _parseOccurrenceDate(row.occurrenceDate);
       if (!replacementIsTimedShift ||
           occurrenceDate == null ||
           !_isOccurrence(replacement, occurrenceDate)) {
+        if (hasEvidence) {
+          throw const FormatException(
+            'This change would remove dated roster assignments. Keep the original shift and add a separate entry for the new date or type.',
+          );
+        }
         await (database.delete(table)..where(
               (candidate) =>
                   candidate.shiftItemId.equals(row.shiftItemId) &
@@ -434,6 +555,10 @@ class ScheduleRepository {
     required List<ScheduleItem> eventItems,
     Map<String, ScheduleItem?>? reviewedItems,
     Map<(String, CivilDate), List<String>?>? reviewedOccurrenceNames,
+    Map<(String, CivilDate), List<RosterAssociation>> rosterAssociations =
+        const {},
+    Map<(String, CivilDate), List<RosterAssociation>> reviewedAssociations =
+        const {},
     required List<ScheduleItem> coworkerUpdates,
     List<WorkOccurrenceCoworkers> occurrenceCoworkerUpdates = const [],
     List<WorkCodeLegend> codeDefinitions = const [],
@@ -456,13 +581,39 @@ class ScheduleRepository {
         'The roster import contains a duplicate or conflicting shift update.',
       );
     }
-    final occurrenceKeys = occurrenceCoworkerUpdates
+    // A one-off coworker correction may be represented only at item level.
+    // Rich links still belong to one exact occurrence, never an entire series.
+    final dated = [...occurrenceCoworkerUpdates];
+    final targets = <(String, CivilDate)>{
+      for (final item in eventItems) (item.id, item.startDate),
+      for (final row in dated) (row.shiftItemId, row.occurrenceDate),
+    };
+    for (final item in coworkerUpdates) {
+      final key = (item.id, item.startDate);
+      if (item.recurrence == null &&
+          rosterAssociations.containsKey(key) &&
+          targets.add(key)) {
+        dated.add(
+          WorkOccurrenceCoworkers(
+            shiftItemId: item.id,
+            occurrenceDate: item.startDate,
+            rosterCode: item.code ?? '',
+            employerName: item.employerName,
+            coworkers: item.coworkers,
+          ),
+        );
+      }
+    }
+    if (!targets.containsAll(rosterAssociations.keys)) {
+      throw const FormatException(
+        'Select the exact shift for each assignment.',
+      );
+    }
+    final occurrenceKeys = dated
         .map((item) => '${item.shiftItemId}|${item.occurrenceDate}')
         .toSet();
-    if (occurrenceKeys.length != occurrenceCoworkerUpdates.length ||
-        occurrenceCoworkerUpdates.any(
-          (item) => eventIds.contains(item.shiftItemId),
-        )) {
+    if (occurrenceKeys.length != dated.length ||
+        dated.any((item) => eventIds.contains(item.shiftItemId))) {
       throw const FormatException(
         'The roster import contains a duplicate or conflicting shift occurrence update.',
       );
@@ -505,7 +656,7 @@ class ScheduleRepository {
         for (final id in {
           ...eventIds,
           ...coworkerIds,
-          for (final update in occurrenceCoworkerUpdates) update.shiftItemId,
+          for (final update in dated) update.shiftItemId,
         }) {
           final seen = reviewedItems[id];
           final current = byId[id];
@@ -521,15 +672,24 @@ class ScheduleRepository {
           }
         }
         final links = database.workOccurrenceCoworkerRows;
-        for (final update in occurrenceCoworkerUpdates) {
+        for (final update in dated) {
           final key = (update.shiftItemId, update.occurrenceDate);
-          final current = await (database.select(links)..where(
-            (row) => row.shiftItemId.equals(key.$1) &
-                row.occurrenceDate.equals(key.$2.toString()),
-          )).getSingleOrNull();
+          final current =
+              await (database.select(links)..where(
+                    (row) =>
+                        row.shiftItemId.equals(key.$1) &
+                        row.occurrenceDate.equals(key.$2.toString()),
+                  ))
+                  .getSingleOrNull();
           if (reviewedOccurrenceNames == null ||
               !reviewedOccurrenceNames.containsKey(key) ||
-              jsonEncode(current == null ? null : jsonDecode(current.coworkersJson)) !=
+              jsonEncode(
+                    current == null
+                        ? null
+                        : WorkOccurrenceCoworkers.readPayload(
+                            jsonDecode(current.coworkersJson),
+                          ).names,
+                  ) !=
                   jsonEncode(reviewedOccurrenceNames[key])) {
             throw const FormatException(
               'Coworkers changed after review. Preview the roster again before saving.',
@@ -548,6 +708,7 @@ class ScheduleRepository {
       final definitionsToSave = <WorkCodeLegend>[];
       for (var index = 0; index < codeDefinitions.length; index++) {
         final definition = codeDefinitions[index];
+        definition.validateAssignmentRole();
         final windows = definition.timeWindows;
         final code = definition.code.trim();
         if (code.isEmpty) {
@@ -584,8 +745,37 @@ class ScheduleRepository {
         // roster's shifts and coworker links are still imported below.
         // Compare with the saved directory only. Distinct seasonal windows
         // reviewed together must remain available for their respective dates.
-        if (savedDefinitions.any(
-          (saved) => _isNewerRosterDefinition(saved, definition),
+        final related = savedDefinitions.where(
+          (saved) => _sameExactRosterCodeIdentity(saved, definition),
+        );
+        final roleScoped =
+            related.any((saved) => saved.assignmentRole != null) ||
+            codeDefinitions.any(
+              (peer) =>
+                  peer.assignmentRole != null &&
+                  _sameExactRosterCodeIdentity(peer, definition),
+            );
+        if (roleScoped) {
+          for (final saved in [...related, ...definitionsToSave]) {
+            if (!_sameExactRosterCodeIdentity(saved, definition)) continue;
+            if (_sameRosterCodePeriod(saved, definition) &&
+                _sameRosterCodeContent(saved, definition)) {
+              continue;
+            }
+            if (saved.id == definition.id ||
+                saved.overlapsEffectivePeriod(definition)) {
+              throw FormatException(
+                'Code $code conflicts with an existing assignment role. '
+                'Review its dates and role in Work directory or exclude this definition.',
+              );
+            }
+          }
+        }
+        if (related.any(
+          (saved) => roleScoped
+              ? _sameRosterCodePeriod(saved, definition) &&
+                    _sameRosterCodeContent(saved, definition)
+              : _isNewerRosterDefinition(saved, definition),
         )) {
           codeDefinitionsSkipped++;
           continue;
@@ -629,6 +819,15 @@ class ScheduleRepository {
         final previous = savedDefinitions
             .where((saved) => _sameExactRosterCodeIdentity(saved, definition))
             .toList();
+        if (definitionsToSave.any(
+              (peer) =>
+                  peer.assignmentRole != null &&
+                  _sameExactRosterCodeIdentity(peer, definition),
+            ) ||
+            previous.any((saved) => saved.assignmentRole != null)) {
+          // New dated roles never replace previously recorded windows.
+          continue;
+        }
         for (final item in savedItems) {
           if (item.kind != ScheduleKind.work ||
               item.codeMeaning?.trim().isNotEmpty == true ||
@@ -736,23 +935,29 @@ class ScheduleRepository {
             code != null &&
             code.isNotEmpty &&
             item.coworkers.isNotEmpty) {
-          await database
-              .into(database.workOccurrenceCoworkerRows)
-              .insertOnConflictUpdate(
-                WorkOccurrenceCoworkerRowsCompanion.insert(
-                  shiftItemId: item.id,
-                  occurrenceDate: item.startDate.toString(),
-                  rosterCode: code,
-                  employerName: Value(item.employerName),
-                  coworkersJson: jsonEncode(item.coworkers),
-                ),
-              );
+          final key = (item.id, item.startDate);
+          await _writeOccurrence(
+            WorkOccurrenceCoworkers(
+              shiftItemId: item.id,
+              occurrenceDate: item.startDate,
+              rosterCode: code,
+              employerName: item.employerName,
+              coworkers: item.coworkers,
+            ),
+            proposed: rosterAssociations[key],
+            reviewed: reviewedAssociations[key],
+          );
+        } else if (rosterAssociations[(item.id, item.startDate)]?.isNotEmpty ==
+            true) {
+          throw const FormatException(
+            'Assignments require a dated roster shift.',
+          );
         }
       }
       for (final updated in coworkerTargets) {
         await save(updated);
       }
-      for (final update in occurrenceCoworkerUpdates) {
+      for (final update in dated) {
         final current = byId[update.shiftItemId];
         final currentEmployer = current?.employerName?.trim().toLowerCase();
         final reviewedEmployer = update.employerName?.trim().toLowerCase();
@@ -769,17 +974,12 @@ class ScheduleRepository {
             'A matched shift occurrence changed after review. Reopen the roster preview and try again.',
           );
         }
-        await database
-            .into(database.workOccurrenceCoworkerRows)
-            .insertOnConflictUpdate(
-              WorkOccurrenceCoworkerRowsCompanion.insert(
-                shiftItemId: update.shiftItemId,
-                occurrenceDate: update.occurrenceDate.toString(),
-                rosterCode: update.rosterCode,
-                employerName: Value(update.employerName),
-                coworkersJson: jsonEncode(update.coworkers),
-              ),
-            );
+        final key = (update.shiftItemId, update.occurrenceDate);
+        await _writeOccurrence(
+          update,
+          proposed: rosterAssociations[key],
+          reviewed: reviewedAssociations[key],
+        );
       }
       if (historyDraft != null) {
         await ScheduleImportHistoryRepository(database).recordWithinTransaction(
@@ -788,7 +988,7 @@ class ScheduleRepository {
               inserted +
               replaced +
               coworkerTargets.length +
-              occurrenceCoworkerUpdates
+              dated
                   .where((update) => !coworkerIds.contains(update.shiftItemId))
                   .length +
               definitionsToSave.length +
@@ -901,7 +1101,8 @@ class ScheduleRepository {
       left.effectiveEndDate == right.effectiveEndDate;
 
   bool _sameRosterCodeContent(WorkCodeLegend left, WorkCodeLegend right) {
-    if (!_sameRosterCodeTimes(left, right) ||
+    if (left.assignmentRole != right.assignmentRole ||
+        !_sameRosterCodeTimes(left, right) ||
         left.assignmentDetails.trim() != right.assignmentDetails.trim()) {
       return false;
     }

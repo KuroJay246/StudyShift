@@ -99,7 +99,7 @@ class WorkOccurrenceCoworkerRepository {
             occurrenceDate: assignment.occurrenceDate.toString(),
             rosterCode: assignment.rosterCode,
             employerName: Value(assignment.employerName),
-            coworkersJson: jsonEncode(assignment.coworkers),
+            coworkersJson: jsonEncode(assignment.payload),
           ),
           mode: InsertMode.insertOrIgnore,
         );
@@ -129,16 +129,46 @@ class WorkOccurrenceCoworkerRepository {
         // different local event. Never attach that roster data to another row.
         if (shift == null && !replaceExisting) continue;
         if (shift == null ||
-            !_isOccurrence(shift, assignment.occurrenceDate) ||
-            shift.kind != ScheduleKind.work ||
-            (shift.workCategory != WorkCategory.shift &&
-                shift.workCategory != WorkCategory.callOut) ||
-            shift.hasNoTime ||
-            shift.code?.trim().toUpperCase() !=
-                assignment.rosterCode.trim().toUpperCase() ||
-            shift.employerName?.trim().toLowerCase() !=
-                assignment.employerName?.trim().toLowerCase()) {
+            (!assignment.historical && !assignment.belongsTo(shift))) {
           throw const FormatException('Backup shift coworkers are invalid.');
+        }
+        if (!replaceExisting) {
+          final current = await getForOccurrence(
+            assignment.shiftItemId,
+            assignment.occurrenceDate,
+          );
+          if (current != null) {
+            if (assignment.historical || current.historical) {
+              final previous = current.asHistory();
+              if (current.rosterCode != assignment.rosterCode ||
+                  current.employerName != assignment.employerName ||
+                  jsonEncode(previous.payload) !=
+                      jsonEncode(assignment.asHistory().payload) ||
+                  (current.historical != assignment.historical &&
+                      current.belongsTo(shift))) {
+                throw const FormatException(
+                  'Saved coworker history conflicts with this backup. No changes were made.',
+                );
+              }
+              continue;
+            }
+            // Older backups have no authority to remove assignment evidence.
+            if (current.associations.isNotEmpty &&
+                assignment.associations.isEmpty) {
+              continue;
+            }
+            if (assignment.associations.isNotEmpty &&
+                (jsonEncode(current.coworkers) !=
+                        jsonEncode(assignment.coworkers) ||
+                    (current.associations.isNotEmpty &&
+                        jsonEncode(current.payload) !=
+                            jsonEncode(assignment.payload)))) {
+              throw const FormatException(
+                'A roster assignment conflicts with saved coworkers. '
+                'Review the shift before restoring this backup.',
+              );
+            }
+          }
         }
         await database
             .into(database.workOccurrenceCoworkerRows)
@@ -148,33 +178,27 @@ class WorkOccurrenceCoworkerRepository {
                 occurrenceDate: assignment.occurrenceDate.toString(),
                 rosterCode: assignment.rosterCode,
                 employerName: Value(assignment.employerName),
-                coworkersJson: jsonEncode(assignment.coworkers),
+                coworkersJson: jsonEncode(assignment.payload),
               ),
             );
       }
     });
   }
 
-  bool _isOccurrence(ScheduleItem item, CivilDate date) {
-    final recurrence = item.recurrence;
-    if (recurrence == null) return date == item.startDate;
-    return date.compareTo(item.startDate) >= 0 &&
-        (recurrence.until == null || date.compareTo(recurrence.until!) <= 0) &&
-        recurrence.weekdays.contains(date.weekday) &&
-        !recurrence.exceptionDates.contains(date);
-  }
-
   WorkOccurrenceCoworkers _fromRow(WorkOccurrenceCoworkerRow row) {
-    final decoded = jsonDecode(row.coworkersJson);
-    if (decoded is! List || decoded.any((name) => name is! String)) {
-      throw const FormatException('Stored occurrence coworkers are invalid.');
-    }
+    final decoded = WorkOccurrenceCoworkers.readPayload(
+      jsonDecode(row.coworkersJson),
+    );
     return WorkOccurrenceCoworkers(
       shiftItemId: row.shiftItemId,
       occurrenceDate: _parseDate(row.occurrenceDate),
       rosterCode: row.rosterCode,
       employerName: row.employerName,
-      coworkers: decoded.cast<String>(),
+      coworkers: decoded.names,
+      historical: decoded.historical,
+      associations: decoded.associations,
+      originalRosterCode: decoded.originalRosterCode,
+      originalEmployerName: decoded.originalEmployerName,
     );
   }
 
