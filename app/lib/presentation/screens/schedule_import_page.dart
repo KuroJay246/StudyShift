@@ -6212,6 +6212,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               !row.coworkerOnly && row.proposal.item.kind == ScheduleKind.work,
         )
         .toList(growable: false);
+    // Corrected cells are appended to the draft. Sort only the display copy
+    // and keep the original order for assignments on the same date.
+    if (_unresolvedRosterCells.any((cell) => cell.correctedCode != null)) {
+      mergeSort(
+        scheduleRows,
+        compare: (a, b) =>
+            a.proposal.item.startDate.compareTo(b.proposal.item.startDate),
+      );
+    }
     final scheduleItemNoun = scheduleRows.length == 1 ? 'item' : 'items';
     final relationshipOnlyCount = _rows.where((row) => row.coworkerOnly).length;
     final coworkerRows = _rows

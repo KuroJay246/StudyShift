@@ -4,6 +4,52 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  test(
+    'clipped OCR legend prefixes do not repeat selectable assignment words',
+    () {
+      String details(String fragment, double left, RecognitionSource source) {
+        OcrTextToken word(
+          String text,
+          double x,
+          double width, {
+          RecognitionSource origin = RecognitionSource.pdfText,
+        }) => OcrTextToken(
+          text: text,
+          left: x,
+          right: x + width,
+          top: .20,
+          bottom: .21,
+          source: origin,
+        );
+        final tokens = [
+          const OcrTextToken(
+            text: 'SHIFT LEGEND',
+            left: .6,
+            top: .10,
+            right: .9,
+            bottom: .11,
+          ),
+          word('EY', .60, .03),
+          word('0800-1500', .67, .08),
+          word('Stock', .77, .06),
+          word(fragment, left, .02, origin: source),
+        ];
+        return const RosterLegendImportParser()
+            .detect(tokens)
+            .definitions
+            .single
+            .assignmentDetails;
+      }
+
+      expect(details('St', .768, RecognitionSource.regionOcr), 'Stock');
+      expect(details('S', .772, RecognitionSource.regionOcr), 'Stock');
+      expect(details('S:', .772, RecognitionSource.regionOcr), 'Stock');
+      expect(details('St', .85, RecognitionSource.regionOcr), 'Stock St');
+      expect(details('St', .768, RecognitionSource.pdfText), 'St Stock');
+      expect(details('QC', .768, RecognitionSource.regionOcr), 'QC Stock');
+    },
+  );
+
   test('split PDF heading keeps both DA choices and ignores colour keys', () {
     OcrTextToken word(String text, double x, double y) => OcrTextToken(
       text: text, left: x, right: x + .03, top: y, bottom: y + .01,

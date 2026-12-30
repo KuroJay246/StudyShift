@@ -959,6 +959,13 @@ Synthetic Coworker,PL,PL,OFF
     expect(find.textContaining('Shift times for'), findsNothing);
     expect(find.text('Reviewed dates'), findsOneWidget);
     expect(find.text('Items that need attention'), findsNothing);
+    final reviewDates = tester
+        .widgetList<IconButton>(find.byType(IconButton))
+        .map((button) => button.tooltip)
+        .whereType<String>()
+        .where((label) => label.startsWith('Review or correct '))
+        .map((label) => label.split(' · ').last);
+    expect(reviewDates, ['Wed, Nov 25', 'Thu, Nov 26', 'Fri, Nov 27']);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();

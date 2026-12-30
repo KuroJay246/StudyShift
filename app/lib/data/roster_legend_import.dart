@@ -248,6 +248,7 @@ class RosterLegendImportParser {
         : _joinAdjacentCodeFragments(codeCluster, codeToken);
     final tokensAfterCode = sorted
         .where((token) => token.centerX > codeToken.centerX)
+        .where((token) => !_clippedAssignmentPrefix(token, sorted))
         .toList();
     final rangeText = tokensAfterCode.map((token) => token.text).join(' ');
     final contentAfterCode =
@@ -621,6 +622,34 @@ class RosterLegendImportParser {
       textOffset += text.length + 1;
     }
     return null;
+  }
+
+  // A narrow roster OCR strip can end partway through a word in the
+  // neighboring legend. Only suppress a prefix printed over the same word
+  // in the assignment. Keep the original evidence and all grid readings.
+  bool _clippedAssignmentPrefix(OcrTextToken token, List<OcrTextToken> row) {
+    if (token.source != RecognitionSource.regionOcr) return false;
+    final prefix = token.text.trim().replaceFirst(RegExp(r':$'), '');
+    if (!RegExp(r'^[a-zA-Z]{1,3}$').hasMatch(prefix)) return false;
+    final width = token.right - token.left;
+    final height = token.bottom - token.top;
+    if (width <= 0 || height <= 0) return false;
+    return row.any((word) {
+      if (word.source != RecognitionSource.pdfText || word.page != token.page) {
+        return false;
+      }
+      final text = word.text.trim();
+      if (text.length <= prefix.length ||
+          !text.startsWith(prefix) ||
+          !RegExp(r'^[a-zA-Z]{4,}$').hasMatch(text)) {
+        return false;
+      }
+      final overlapY =
+          math.min(word.bottom, token.bottom) - math.max(word.top, token.top);
+      return (word.left - token.left).abs() <= width * .4 &&
+          token.right < word.right &&
+          overlapY >= height * .5;
+    });
   }
 
   List<OcrTextToken> _deduplicateOverlappingReadings(
