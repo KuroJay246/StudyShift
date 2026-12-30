@@ -451,6 +451,13 @@ WidgetWorkSummary _workSummaryForWeek({
     for (final adjustment in overtimeAdjustments)
       '${adjustment.shiftItemId}|${adjustment.occurrenceDate}': adjustment,
   };
+  final openTrackedShifts = {
+    for (final session in workSessions)
+      if (!session.isCompleted &&
+          session.category == WorkCategory.shift &&
+          session.scheduleItemId != null)
+        (session.scheduleItemId, session.occurrenceDate),
+  };
   final totalsByDayAndEmployer = <String, List<int>>{};
   final thresholdsByDayAndEmployer = <String, int?>{};
   void addWorkMinutes({
@@ -493,7 +500,13 @@ WidgetWorkSummary _workSummaryForWeek({
     final completed =
         adjustment?.isCompleted == true ||
         (item.recurrence == null && item.isCompleted);
-    final active = !completed &&
+    // Open sessions already contribute to actualTrackedMinutes. A later
+    // roster block must not add estimated work during a pause or resume.
+    if (!completed && openTrackedShifts.contains((item.id, occurrence.date))) {
+      continue;
+    }
+    final active =
+        !completed &&
         resolution.intervals.any(
           (interval) =>
               !now.isBefore(interval.start) && now.isBefore(interval.end),

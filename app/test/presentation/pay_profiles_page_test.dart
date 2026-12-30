@@ -136,7 +136,8 @@ void main() {
       await ScheduleRepository(db).save(shift);
       final work = WorkSessionRepository(db);
       final start = DateTime.utc(2035, 4, 3, 8);
-      DateTime live() => start.add(const Duration(minutes: 304));
+      var minute = 304;
+      DateTime live() => start.add(Duration(minutes: minute));
       await work.startScheduled(shift, _day, startedAt: start);
       await profiles.assign(
         PayAssignment(
@@ -175,6 +176,20 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('5h payable base'), findsOneWidget);
+      expect(find.text('3h left on roster'), findsOneWidget);
+      minute = 504;
+      container.invalidate(workMinuteClock);
+      await tester.pumpAndSettle();
+      expect(find.text('6m left on roster'), findsOneWidget);
+      expect(find.text('100%+'), findsNothing);
+      expect(
+        find.textContaining('2h 30m worked outside roster'),
+        findsOneWidget,
+      );
+      expect(find.text('8h 24m worked · 6h rostered'), findsOneWidget);
+      minute = 304;
+      container.invalidate(workMinuteClock);
+      await tester.pumpAndSettle();
       await _press(tester, hours);
       expect(find.text('5h 4m'), findsOneWidget);
       expect(find.text('2h 4m'), findsOneWidget);

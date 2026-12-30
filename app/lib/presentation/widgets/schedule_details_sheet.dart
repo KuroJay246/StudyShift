@@ -1067,15 +1067,20 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final actualElapsedDuration = trackedProgressSession?.workedDurationAt(
       now.toUtc(),
     );
-    final progressDuration = actualElapsedDuration ?? elapsedScheduledDuration;
-    final shiftProgress = totalScheduledDuration.inMilliseconds == 0
-        ? 0.0
-        : (progressDuration.inMilliseconds /
-                  totalScheduledDuration.inMilliseconds)
-              .clamp(0.0, 1.0);
-    final overRosteredDuration =
-        actualElapsedDuration != null &&
-        actualElapsedDuration > totalScheduledDuration;
+    // Progress follows the roster clock, including only scheduled blocks.
+    // Working through a gap adds actual time without advancing the next block.
+    final remaining = totalScheduledDuration - elapsedScheduledDuration;
+    final showRosterProgress =
+        timeIssues.isEmpty && totalScheduledDuration > Duration.zero;
+    final shiftProgress = showRosterProgress
+        ? elapsedScheduledDuration.inMicroseconds /
+              totalScheduledDuration.inMicroseconds
+        : 0.0;
+    final remainingLabel = remaining == Duration.zero
+        ? 'Roster ended'
+        : remaining.inMinutes == 0
+        ? 'Less than 1m left on roster'
+        : '${_hoursText(remaining.inMinutes)} left on roster';
     ResolvedInterval? nextClockAlarm;
     if (!detailItem.hasNoTime) {
       for (final interval in timeResolution.intervals) {
@@ -1904,54 +1909,53 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                         key: const ValueKey('schedule-details-progress'),
                         child: Padding(
                           padding: const EdgeInsets.all(14),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              SizedBox.square(
-                                dimension: 52,
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  children: [
-                                    CircularProgressIndicator(
-                                      value: shiftProgress,
-                                      strokeWidth: 4,
-                                      backgroundColor: Theme.of(context)
-                                          .colorScheme
-                                          .surfaceContainerHighest,
-                                    ),
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 12,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    trackedProgressSession?.isPaused == true
+                                        ? 'Shift paused'
+                                        : trackedProgressSession != null
+                                        ? 'Working'
+                                        : 'Scheduled now',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall,
+                                  ),
+                                  if (showRosterProgress)
                                     Text(
-                                      overRosteredDuration
-                                          ? '100%+'
-                                          : '${(shiftProgress * 100).round()}%',
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      trackedProgressSession?.isPaused == true
-                                          ? 'Shift paused'
-                                          : trackedProgressSession != null
-                                          ? 'Working'
-                                          : 'Scheduled now',
+                                      remainingLabel,
                                       style: Theme.of(context)
                                           .textTheme
-                                          .titleSmall
+                                          .labelLarge
                                           ?.copyWith(
-                                            fontWeight: FontWeight.w700,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
                                           ),
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      actualElapsedDuration == null
-                                          ? '${_hoursText(elapsedScheduledDuration.inMinutes)} of ${_hoursText(totalScheduledDuration.inMinutes)} rostered time elapsed'
-                                          : '${_hoursText(actualElapsedDuration.inMinutes)} worked · ${_hoursText(totalScheduledDuration.inMinutes)} rostered',
-                                    ),
-                                  ],
+                                ],
+                              ),
+                              if (showRosterProgress) ...[
+                                const SizedBox(height: 10),
+                                LinearProgressIndicator(
+                                  value: shiftProgress,
+                                  minHeight: 6,
+                                  borderRadius: BorderRadius.circular(6),
+                                  semanticsLabel: 'Rostered time elapsed',
                                 ),
+                              ],
+                              const SizedBox(height: 8),
+                              Text(
+                                actualElapsedDuration == null
+                                    ? '${_hoursText(elapsedScheduledDuration.inMinutes)} of ${_hoursText(totalScheduledDuration.inMinutes)} rostered time elapsed'
+                                    : '${_hoursText(actualElapsedDuration.inMinutes)} worked · ${_hoursText(totalScheduledDuration.inMinutes)} rostered',
                               ),
                             ],
                           ),

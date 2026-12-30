@@ -132,6 +132,89 @@ void main() {
     expect(overnight['today'], hasLength(1));
   });
 
+  test(
+    'split roster refresh keeps open tracking separate from worked totals',
+    () {
+      const day = CivilDate(2026, 11, 2);
+      final split = ScheduleItem(
+        id: 'synthetic-split',
+        kind: ScheduleKind.work,
+        title: 'Split shift',
+        startDate: day,
+        timeZoneId: 'UTC',
+        intervals: [
+          EventInterval.sameDay(startMinute: 8 * 60, endMinute: 11 * 60),
+          EventInterval.sameDay(startMinute: 13 * 60, endMinute: 16 * 60),
+        ],
+      );
+      final completed = ScheduleItem(
+        id: 'synthetic-done',
+        kind: ScheduleKind.work,
+        title: 'Earlier shift',
+        startDate: day,
+        timeZoneId: 'UTC',
+        intervals: [
+          EventInterval.sameDay(startMinute: 6 * 60, endMinute: 7 * 60),
+        ],
+        isCompleted: true,
+      );
+      final start = DateTime.utc(2026, 11, 2, 8);
+      final paused = WorkSession(
+        id: 'synthetic-open',
+        scheduleItemId: split.id,
+        occurrenceDate: day,
+        title: split.title,
+        category: WorkCategory.shift,
+        intervals: [
+          WorkSessionInterval(
+            startedAt: start,
+            endedAt: DateTime.utc(2026, 11, 2, 10),
+          ),
+        ],
+      );
+      WidgetWorkSummary refresh(
+        DateTime now, {
+        WorkSession? session,
+        bool includeCompleted = false,
+      }) => WidgetSnapshot.forSchedule(
+        items: [split, if (includeCompleted) completed],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: now,
+        workSessions: [?session],
+      ).workSummary;
+
+      final secondBlock = DateTime.utc(2026, 11, 2, 14);
+      // Without a tracker, keep the existing in-progress roster estimate.
+      expect(refresh(secondBlock).recordedMinutes, 240);
+      for (final now in [
+        DateTime.utc(2026, 11, 2, 12, 59),
+        secondBlock,
+        DateTime.utc(2026, 11, 2, 16),
+      ]) {
+        final summary = refresh(now, session: paused);
+        expect(summary.actualTrackedMinutes, 120);
+        expect(summary.recordedMinutes, 0, reason: 'Still paused at $now');
+        expect(summary.workedShiftCount, 0);
+      }
+
+      final resumed = paused.copyWith(
+        intervals: [
+          ...paused.intervals,
+          WorkSessionInterval(startedAt: DateTime.utc(2026, 11, 2, 13, 30)),
+        ],
+      );
+      final mixed = refresh(
+        secondBlock,
+        session: resumed,
+        includeCompleted: true,
+      );
+      expect(mixed.actualTrackedMinutes, 150);
+      expect(mixed.workedShiftCount, 1);
+      expect(mixed.recordedMinutes, 60);
+      expect(mixed.actualAdditionalMinutes, 0);
+    },
+  );
+
   test('week agenda retains unscheduled history without creating shifts', () {
     WorkSession session(String id, int day, int hour) {
       final end = DateTime.utc(2027, 1, day, hour + 1);
