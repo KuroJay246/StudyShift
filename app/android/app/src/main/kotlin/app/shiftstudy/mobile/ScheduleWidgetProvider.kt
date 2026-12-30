@@ -523,8 +523,10 @@ internal object ScheduleWidgetViews {
             dayStartMillis = dayStart,
             dayEndMillis = dayEnd,
             contentFilter = contentFilter,
-            limit = if (isTodayScheduleWidgetType(widgetType)) {
-                // Limit rows only after counting the actual remaining agenda.
+            limit = if (isTodayScheduleWidgetType(widgetType) ||
+                widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT
+            ) {
+                // Count the full agenda and keep a day-off fallback alongside all-day deadlines.
                 Int.MAX_VALUE
             } else {
                 1
@@ -599,12 +601,18 @@ internal object ScheduleWidgetViews {
                 ?.optJSONObject(nextProjectionKey(contentFilter))
             val interval = fallback?.optJSONArray("intervals")?.optJSONObject(0)
             if (fallback != null && !fallback.optBoolean("isCompleted") && interval != null) {
-                next = fallback
-                nextStart = interval.optLong("startEpochMillis", Long.MAX_VALUE)
-                nextEnd = interval.optLong("endEpochMillis", Long.MAX_VALUE)
+                val slot = nextWidgetFallbackInterval(
+                    interval.optLong("startEpochMillis"), interval.optLong("endEpochMillis"), nowMillis,
+                )
+                if (slot != null) {
+                    next = fallback
+                    nextStart = slot.startMillis
+                    nextEnd = slot.endMillis
+                    ongoing = nextStart <= nowMillis
+                }
             }
         }
-        if (next == null && contentFilter == ScheduleWidgetConfigureActivity.CONTENT_DEADLINES &&
+        if (contentFilter == ScheduleWidgetConfigureActivity.CONTENT_DEADLINES &&
             upcoming != null && !stale
         ) {
             val events = (0 until upcoming.length()).mapNotNull { index ->
@@ -613,7 +621,12 @@ internal object ScheduleWidgetViews {
             val extendedDeadline = content.optJSONObject("nextAllDayByFilter")
                 ?.optJSONObject(nextProjectionKey(contentFilter))
             val extendedEvent = extendedDeadline?.let(::parseWidgetEvent)
-            val selected = nextAllDayDeadline(events, today, extendedEvent)
+            // Preserve a timed event on the same date. A later timed event
+            // must not displace an earlier date-only deadline.
+            val timedDate = next?.let {
+                Instant.ofEpochMilli(nextStart).atZone(ZoneId.systemDefault()).toLocalDate()
+            }
+            val selected = nextAllDayDeadline(events, today, extendedEvent, beforeDate = timedDate)
             if (selected != null) {
                 val candidates = (0 until upcoming.length()).mapNotNull(upcoming::optJSONObject) +
                     listOfNotNull(extendedDeadline)
@@ -871,7 +884,12 @@ internal object ScheduleWidgetViews {
         val singleNext = widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT &&
             (next != null || nextEventDayOffFallback(todayEvents) != null)
         if (!unavailable && upcoming != null && !stale && (singleToday || singleNext)) {
-            val dayOff = (singleToday || next == null) && todayEvents.firstOrNull()?.let {
+            val singleLine = when {
+                singleToday -> todayEvents.single()
+                next == null -> nextEventDayOffFallback(todayEvents)
+                else -> null
+            }
+            val dayOff = singleLine?.let {
                 it.event.isDayOff && it.event.actualWork == null && it.startMillis == null
             } == true
             views.setInt(R.id.widget_card, "setGravity", Gravity.CENTER_VERTICAL)
@@ -1304,7 +1322,8 @@ internal object ScheduleWidgetViews {
         val localDate = event.optString("localDate").let {
             runCatching { LocalDate.parse(it) }.getOrNull()
         } ?: return null
-        val intervals = event.optJSONArray("intervals") ?: JSONArray()
+        val rawIntervals = event.optJSONArray("intervals")
+        val intervals = rawIntervals ?: JSONArray()
         return ScheduleWidgetEvent(
             id = event.optString("id"),
             kind = event.optString("kind"),
@@ -1313,6 +1332,7 @@ internal object ScheduleWidgetViews {
             isDayOff = event.optBoolean("isDayOff"),
             isCompleted = event.optBoolean("isCompleted"),
             actualWork = parseActualWork(event.optJSONObject("actualWork")),
+            hasTimeIssues = rawIntervals == null || (event.optJSONArray("timeIssues")?.length() ?: 0) > 0,
             intervals = (0 until intervals.length()).mapNotNull { index ->
                 intervals.optJSONObject(index)?.let { interval ->
                     ScheduleWidgetInterval(
@@ -1376,6 +1396,8 @@ internal object ScheduleWidgetViews {
         views.setViewVisibility(headingId, View.VISIBLE)
         val scheduleDetail = if (line.event.actualWork != null && line.startMillis == null) {
             null
+        } else if (line.event.isDateOnlyDeadline) {
+            context.getString(R.string.schedule_widget_due_on, line.event.localDate.format(dateFormatter))
         } else if (line.startMillis == null || line.endMillis == null) {
             context.getString(R.string.schedule_widget_all_day)
         } else if (line.ongoing) {

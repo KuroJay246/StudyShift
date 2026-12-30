@@ -203,7 +203,11 @@ internal data class ScheduleWidgetEvent(
     val intervals: List<ScheduleWidgetInterval>,
     val isCompleted: Boolean = false,
     val actualWork: WidgetActualWork? = null,
-)
+    val hasTimeIssues: Boolean = false,
+) {
+    val isDateOnlyDeadline: Boolean
+        get() = kind == "deadline" && intervals.isEmpty() && !hasTimeIssues
+}
 
 internal data class ScheduleWidgetEventLine(
     val event: ScheduleWidgetEvent,
@@ -349,7 +353,7 @@ internal fun weekWidgetSelection(
     var date = today
     while (!date.isAfter(weekEnd)) {
         val lines = eventsByDate[date].orEmpty().mapNotNull { event ->
-            if (event.isDayOff || (event.kind == "deadline" && event.intervals.isEmpty())) {
+            if (event.isDayOff || event.isDateOnlyDeadline) {
                 ScheduleWidgetEventLine(event, null, null, false)
             } else {
                 val interval = event.intervals
@@ -374,18 +378,29 @@ internal fun weekWidgetSelection(
     return WeekWidgetSelection(today, emptyList())
 }
 
+// nextByFilter is saved when Flutter publishes the snapshot. A redraw can
+// happen after the saved interval has ended, even within the coverage window.
+internal fun nextWidgetFallbackInterval(
+    startMillis: Long,
+    endMillis: Long,
+    nowMillis: Long,
+): ScheduleWidgetInterval? = if (startMillis > 0L && endMillis > startMillis && endMillis > nowMillis) {
+    ScheduleWidgetInterval(startMillis, endMillis)
+} else null
+
 /** Finds the nearest date-only deadline without inventing a time of day. */
 internal fun nextAllDayDeadline(
     events: Iterable<ScheduleWidgetEvent>,
     today: LocalDate,
     nextBeyondVisibleProjection: ScheduleWidgetEvent? = null,
+    beforeDate: LocalDate? = null,
 ): ScheduleWidgetEvent? = sequence {
     yieldAll(events)
     nextBeyondVisibleProjection?.let { yield(it) }
 }
     .filter {
-        it.kind == "deadline" && it.intervals.isEmpty() && !it.isCompleted &&
-            !it.localDate.isBefore(today)
+        it.isDateOnlyDeadline && !it.isCompleted && !it.localDate.isBefore(today) &&
+            (beforeDate == null || it.localDate.isBefore(beforeDate))
     }
     .minByOrNull { it.localDate }
 
@@ -412,7 +427,7 @@ internal fun todayWidgetEvents(
             }
             if (event.actualWork?.unscheduled == true) {
                 ScheduleWidgetEventLine(event, null, null, false)
-            } else if (event.isDayOff) {
+            } else if (event.isDayOff || event.isDateOnlyDeadline) {
                 if (event.localDate == today) ScheduleWidgetEventLine(event, null, null, false)
                 else null
             } else {

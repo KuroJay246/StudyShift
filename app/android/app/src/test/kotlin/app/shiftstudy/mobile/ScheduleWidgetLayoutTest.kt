@@ -261,6 +261,48 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun todayKeepsDateOnlyDeadlinesUntilMidnightWithoutInventingMissingTimes() {
+        val today = LocalDate.parse("2027-03-08")
+        val due = ScheduleWidgetEvent(
+            id = "due", kind = "deadline", title = "Assignment", localDate = today,
+            isDayOff = false, intervals = emptyList(),
+        )
+        val invalid = due.copy(id = "invalid", hasTimeIssues = true)
+        val events = listOf(
+            due, due, invalid, due.copy(id = "done", isCompleted = true),
+            due.copy(id = "next", localDate = today.plusDays(1)),
+        )
+        val filter = ScheduleWidgetConfigureActivity.CONTENT_DEADLINES
+        fun visible(date: LocalDate, content: Int) = todayWidgetEvents(
+            events, date, 99, 0, 100, content,
+        )
+        val row = visible(today, filter).single()
+        assertEquals(due, row.event)
+        assertEquals(null, row.startMillis)
+        assertEquals(null, row.endMillis)
+        assertTrue(visible(today, ScheduleWidgetConfigureActivity.CONTENT_WORK).isEmpty())
+        assertEquals("next", visible(today.plusDays(1), filter).single().event.id)
+        assertEquals(null, nextAllDayDeadline(listOf(invalid), today))
+        // A timed deadline wins same-day ties, but cannot hide a nearer due date.
+        assertEquals(null, nextAllDayDeadline(events, today, beforeDate = today))
+        assertEquals(due, nextAllDayDeadline(events, today, beforeDate = today.plusDays(1)))
+    }
+
+    @Test
+    fun nextWidgetDoesNotResurrectAnExpiredCachedIntervalOnRedraw() {
+        val interval = ScheduleWidgetInterval(10, 20)
+        fun fallback(now: Long, slot: ScheduleWidgetInterval = interval) =
+            nextWidgetFallbackInterval(slot.startMillis, slot.endMillis, now)
+        assertEquals(interval, fallback(9))
+        assertEquals(interval, fallback(10))
+        assertEquals(interval, fallback(19))
+        assertEquals(null, fallback(20))
+        assertEquals(null, fallback(21))
+        assertEquals(null, fallback(9, ScheduleWidgetInterval(12, 11)))
+        assertEquals(null, fallback(9, ScheduleWidgetInterval(0, 12)))
+    }
+
+    @Test
     fun deadlineWidgetIncludesTheNearestDateOnlyDeadline() {
         val today = LocalDate.parse("2026-11-15")
         val selected = nextAllDayDeadline(
