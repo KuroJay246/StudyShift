@@ -47,6 +47,7 @@ class MainActivity : FlutterActivity() {
     private var backupResult: MethodChannel.Result? = null
     private var backupBytes: ByteArray? = null
     private val pendingBackupSaveStore by lazy { PendingBackupSaveStore(noBackupFilesDir) }
+    private var offeredTableSource: Uri? = null
     private var pendingImportOcrUri: Uri? = null
     private var pendingImportOcrName: String? = null
     private var applyLauncherIconAfterLeaving = false
@@ -747,6 +748,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "openImport" -> {
+                        offeredTableSource = null
                         pendingImportOcrUri = null
                         pendingImportOcrName = null
                         openDocumentPicker(
@@ -870,24 +872,37 @@ class MainActivity : FlutterActivity() {
                         if (encoded.isNullOrEmpty() || encoded.toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024) {
                             result.success(false)
                         } else {
-                            val previousUri = draftSourceUri(
-                                draftPreferences.getString("draft_v1", null),
-                            )
+                            val previous = draftPreferences.getString("draft_v1", null)
+                            val previousUri = draftSourceUri(previous)
                             val newUri = draftSourceUri(encoded)
-                            val pendingUri = draftPreferences.getString("pending_source_uri", null)
-                                ?.let(Uri::parse)
-                            val saved = draftPreferences.edit()
-                                .putString("draft_v1", encoded)
-                                .remove("pending_source_uri")
-                                .commit()
-                            if (saved) {
-                                if (previousUri != newUri) {
-                                    previousUri?.let(::releasePersistedImportUri)
-                                }
-                                if (pendingUri != null && pendingUri != newUri && pendingUri != previousUri) {
-                                    releasePersistedImportUri(pendingUri)
-                                }
-                            }
+                            val saved = commitImportDraft(
+                                previous = previousUri,
+                                next = newUri,
+                                offered = offeredTableSource,
+                                retain = { uri ->
+                                    // Record the in-flight grant before acquiring it so a
+                                    // process interruption can be recovered on draft load.
+                                    draftPreferences.edit().putString("pending_source_uri", uri.toString()).commit() &&
+                                        runCatching {
+                                            contentResolver.takePersistableUriPermission(
+                                                uri,
+                                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                            )
+                                        }.isSuccess
+                                },
+                                commit = {
+                                    val written = draftPreferences.edit()
+                                        .putString("draft_v1", encoded)
+                                        .remove("pending_source_uri")
+                                        .commit()
+                                    if (!written) {
+                                        // A failed disk write can still change the in-memory view.
+                                        draftPreferences.edit().putString("draft_v1", previous).commit()
+                                    }
+                                    written
+                                },
+                                release = ::releasePersistedImportUri,
+                            )
                             result.success(saved)
                         }
                     }
@@ -1476,7 +1491,7 @@ class MainActivity : FlutterActivity() {
                         mapOf(
                             "name" to name,
                             "bytes" to readDocument(uri, MAX_CALENDAR_BYTES),
-                            "sourceUri" to retainPersistableReadPermission(data, uri),
+                            "sourceUri" to offerTableSource(data, uri),
                         ),
                     )
                     "pdf" -> {
@@ -1696,26 +1711,17 @@ class MainActivity : FlutterActivity() {
         return "calendar.ics"
     }
 
-    private fun retainPersistableReadPermission(data: Intent?, uri: Uri): String? {
+    private fun offerTableSource(data: Intent?, uri: Uri): String? {
         val flags = data?.flags ?: return null
         val hasRead = flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0
         val canPersist = flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0
-        if (!hasRead || !canPersist) return null
-        val retained = runCatching {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }.isSuccess
-        if (!retained) return null
-        val tracked = getSharedPreferences("studyshift_import_draft", MODE_PRIVATE)
-            .edit()
-            .putString("pending_source_uri", uri.toString())
-            .commit()
-        if (!tracked) {
+        if (uri.scheme != "content" || !hasRead || !canPersist) return null
+        // Older builds could leave a read grant after a rejected spreadsheet.
+        // Retire only the reselected file and never touch a saved draft.
+        if (!getSharedPreferences("studyshift_import_draft", MODE_PRIVATE).contains("draft_v1")) {
             releasePersistedImportUri(uri)
-            return null
         }
+        offeredTableSource = uri
         return uri.toString()
     }
 
@@ -1734,9 +1740,10 @@ class MainActivity : FlutterActivity() {
 
     private fun draftSourceUri(encodedDraft: String?): Uri? = runCatching {
         val state = encodedDraft?.let(::JSONObject)?.optJSONObject("state")
-        state?.optString("pendingTableSourceUri")
+        (state?.opt("pendingTableSourceUri") as? String)
             ?.takeIf(String::isNotBlank)
             ?.let(Uri::parse)
+            ?.takeIf { it.scheme == "content" }
     }.getOrNull()
 
     private fun readDocument(uri: Uri, maxBytes: Int): ByteArray {

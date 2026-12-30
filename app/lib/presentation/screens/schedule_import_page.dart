@@ -1422,7 +1422,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
       } else if (fileName.endsWith('.csv')) {
         sourceType = ScheduleImportSourceType.csv;
-        final text = utf8.decode(selected.bytes!, allowMalformed: false);
+        final text = _decodeCsv(selected.bytes!);
         final inspection = await inspectCsvRoster(text);
         if (!mounted || _processingCancelRequested) return;
         final matrix = inspection.matrix;
@@ -2436,7 +2436,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             : identityHeaders.first;
         final employees = sourceType == ScheduleImportSourceType.csv
             ? _csvParser.inspectEmployees(
-                utf8.decode(bytes, allowMalformed: false),
+                _decodeCsv(bytes),
                 employeeColumn: employeeHeader.first,
                 identityColumn: identityHeader,
               )
@@ -2475,7 +2475,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     try {
       final preview = sourceType == ScheduleImportSourceType.csv
           ? await _csvParser.parse(
-              utf8.decode(bytes, allowMalformed: false),
+              _decodeCsv(bytes),
               sourceName: sourceName,
               headerMapping: mapping,
               selectedEmployeeName: _selectedEmployee?.name,
@@ -5263,10 +5263,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           const SizedBox(height: 12),
           _buildColumnMapper(),
           const SizedBox(height: 12),
-          const _NoticeCard(
-            icon: Icons.lock_outline,
-            message: 'For privacy, the selected spreadsheet is not copied for recovery. Finish this step before leaving, or choose the same file again later.',
-          ),
+          if (!kIsWeb)
+            _NoticeCard(
+              icon: Icons.lock_outline,
+              message: _pendingTableSourceUri == null || !_draftStoreAvailable
+                  ? 'Finish matching now or choose the file again later. StudyShift does not copy your spreadsheet.'
+                  : 'Keep the original file in place to resume matching. StudyShift saves a link to it on this device.',
+            ),
         ],
       ),
     ),
@@ -8898,6 +8901,16 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
       ),
     ],
   );
+}
+
+String _decodeCsv(List<int> bytes) {
+  try {
+    return utf8.decode(bytes, allowMalformed: false);
+  } on FormatException {
+    throw const FormatException(
+      'Couldn’t read the text in this CSV. Save the spreadsheet as CSV UTF-8 or Excel (.xlsx), then choose it again.',
+    );
+  }
 }
 
 String _friendlyError(Object error) => error is FormatException

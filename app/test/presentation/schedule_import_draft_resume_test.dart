@@ -81,6 +81,27 @@ void main() {
       child: const MaterialApp(home: ScheduleImportPage()),
     );
 
+  testWidgets('unreadable CSV explains recovery without writing a draft', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..['name'] = 'sample.csv'
+      ..['bytes'] = Uint8List.fromList([255, 243, 13, 10])
+      ..['sourceUri'] = 'content://example.test/document/50';
+
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('CSV UTF-8'), findsOneWidget);
+    expect(find.textContaining('Invalid UTF-8 byte'), findsNothing);
+    expect(find.text('Choose a file'), findsOneWidget);
+    expect(platformDraft.single, isNull);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
   testWidgets('a quiet import stays quiet after resuming a draft', (
     tester,
   ) async {
@@ -786,6 +807,19 @@ void main() {
       find.textContaining('Spreadsheet matching can’t be resumed'),
       findsNothing,
     );
+    final mapping = find.byKey(
+      const ValueKey('smart-import-column-mapping-list'),
+    );
+    final notice = find.textContaining('Keep the original file in place');
+    await tester.scrollUntilVisible(
+      notice,
+      250,
+      scrollable: find.descendant(
+        of: mapping,
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(notice, findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
