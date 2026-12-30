@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.25",
-  "releaseDate": "2026-12-28",
+  "version": "0.4.26",
+  "releaseDate": "2026-12-30",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62275,
+  "versionCode": 62276,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1ReK5y02XXouD4QJnmKCJggljU1vFtSXm&export=download&confirm=t",
-  "apkSha256": "a09cd151dff375f3f2e38e7a03c976c6f849c97516034cf1c68573efd90d4b29",
-  "apkSizeBytes": 57848060,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1KPnKWfthhO_6dp0eFTa37_cRz-eVeb-K&export=download&confirm=t",
+  "apkSha256": "50f1b709fa62244ee4f67846174bd34fea4e9866d65ba780aa5240b60160e212",
+  "apkSizeBytes": 58640552,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Choose Call-out when adding a shift to see the rate from the first hour. A shift code is optional.",
-    "One-off call-out times no longer appear as shift codes in Work Directory. Your saved history stays intact.",
-    "See scheduled time, extra time and the call-out total. Tracked hours include extensions only once.",
-    "Check call-out hours by rate in your pay-period summary. Unconfirmed time stays separate.",
-    "If Android returns to your home screen after installation, tap StudyShift to reopen it."
+    "Start shifts and call-outs even when optional details are blank.",
+    "Missed the start of a split shift? Choose Worked through if you worked continuously from the first start. Finish when you actually stop.",
+    "Matching older morning and afternoon entries refresh automatically. Your recorded hours stay the same.",
+    "Encrypted backups can now keep older coworker lists when the original shift has changed.",
+    "Explore shared assignments in Smart Import and optional estimates in Work. Reopen StudyShift after installing."
   ]
 }
