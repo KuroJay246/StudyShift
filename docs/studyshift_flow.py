@@ -18,7 +18,7 @@ from reportlab.lib.colors import HexColor
 DOCS = Path(__file__).resolve().parent
 ROOT = DOCS.parent
 OUT = DOCS / "StudyShift-Integrated-Flow.pdf"
-DEFAULT = "f1656cae3c57"
+DEFAULT = "11d1af3d0d4e"
 # key | library (app/lib) | verified source anchor | related test (app/test)
 INDEX = """
 mode|presentation/app|class ModeSetupPage|presentation/mode_setup_page
@@ -80,6 +80,20 @@ weather|data/weather_repository|class WeatherRepository|data/weather_repository
 direct|android:app/src/main/AndroidManifest.xml|REQUEST_INSTALL_PACKAGES|data/android_update_service
 privacy|presentation/screens/security_privacy_page|class SecurityPrivacyPage|presentation/security_privacy_page
 """
+# Additional storage and Android paths behind a visible step.
+NATIVE = "app/android/app/src/"
+EXTRA = {
+    "04.C4": (
+        NATIVE + "main/kotlin/app/shiftstudy/mobile/ScheduledNotificationRecoveryReceiver.kt",
+        NATIVE + "test/kotlin/app/shiftstudy/mobile/ScheduledNotificationRecoveryTest.kt",
+    ),
+    "05.B4": ("app/lib/data/schedule_repository.dart", "app/test/data/installed_roster_upgrade_test.dart"),
+    "08.A3": (
+        NATIVE + "main/kotlin/app/shiftstudy/mobile/PendingBackupSaveStore.kt",
+        NATIVE + "test/kotlin/app/shiftstudy/mobile/PendingBackupSaveStoreTest.kt",
+    ),
+}
+
 # Page tuple = title, introduction, guardrail, diagram, edges.
 # Nodes: grid position, visual type, source key, optional drill-down page, title and body.
 # Edges: two grid areas, '-' for action, '~' for read/proposed and optional branch label.
@@ -144,7 +158,7 @@ B3 n snapshot 0 Widget snapshot v8|Publish a complete derived snapshot with its 
 C3 q alarms 0 Eligible and permitted?|Check timing, completion and permissions. Skip blocked or obsolete reminders.
 A4 w publish 0 Defer widget refresh|When an input is missing, retain the prior snapshot. Rebuild when data returns.
 B4 n widget 0 Request launcher redraw|If one update fails, try the other widgets and the next refresh. Taps can open the relevant app view.
-C4 n refill 0 Queue and refill|Plan up to 60 entries across 32 days. Android controls background execution.
+C4 n refill 0 Queue and refill|Up to 60 in 32 days. If alarm restore fails, request one replan when permitted.
 ""","B1-A1:No B1-C1:Yes C1~C2 C1~B2 C1~A2 A2~A3 B2-B3:Yes B3-B4 C2~C3 C3-C4:Yes B2~A4:No C3-C2:No"),
 ("Explain a shared assignment", "Each link needs direct evidence within an employer and date. Different shift codes can share one reference without sharing every duty.",
  "Worker B can cover both operations. That does not connect A to C, count support as crew or change worked hours.",
@@ -159,7 +173,7 @@ A3 r assignment 0 Worker A · code X|Only operation R1. A different start or end
 B3 r assignment 0 Worker B · code Y|Covers R1 and R2. Keep one personal shift even with several operations.
 C3 r assignment 0 Worker C · code Z|Only operation R2. No common assignment with Worker A.
 A4 r roles 0 Shared support|A technician can cover multiple operations. Availability is unknown.
-B4 r team 2 Directory and Shift detail|Use the same dated evidence. Hide stale links and retain their history.
+B4 r team 2 Directory and Shift detail|On open, recover missing links for corrected cells. Keep cleared lists and history.
 C4 r roles 0 Supervisory role|A reporting label describes a role. It cannot identify an individual supervisor.
 ""","A1~B1 B1-C1:No B1~A2:Explicit B1~C2:Typical A2-B2 C2-B2:Review B2~B3 B3~A3:R1 B3~C3:R2 B3~B4 A4~B4 C4~B4"),
 ("Keep estimates separate from time", "A worker can use ordinary time tracking without a pay profile. Only an explicitly selected revision can supply optional estimates.",
@@ -203,7 +217,7 @@ C1 w reset 0 Reset local data|This destructive path is independent of backup and
 A2 s encode 0 Encode saved records|Include linked work, evidence, profiles and supported roster history.
 B2 q decode 0 Valid and supported?|Check the passphrase, version and links. An invalid backup leaves local data intact.
 C2 q reset 0 Confirm reset explicitly?|Use the dedicated confirmation dialog. Cancel to keep schedules and settings.
-A3 q backup 0 Did the file save?|Wait for the picker and write result. Cancellation is not success.
+A3 q backup 0 Did the file save?|Check pending data before writing. Reject damage or cancellation. Wait for success.
 B3 q links 0 Confirm the scope?|Choose merge, replace or eligible employer links only. Review the shifts or cancel to keep local records.
 C3 s reset 0 Reset the local database|After confirmation, clear schedules and app settings on this device.
 A4 r backup 0 File saved|Report success only after a completed write. On failure, choose a destination again.
@@ -498,7 +512,13 @@ def run(args):
             source,ln,test=index[anchor]
             status={'f':'Proposed only','n':'Platform · runtime open'}.get(kind,'Source · '+TYPES[kind][0])
             related=f'[{Path(test).stem}](../{test})' if kind!='f' else 'No feature test'
-            trace.append(f'| {page:02}.{id} | {name} | {body} | [{Path(source).name} L{ln}](../{source}#L{ln}) | {related} | {status} |')
+            sources=f'[{Path(source).name} L{ln}](../{source}#L{ln})'
+            if extra := EXTRA.get(f'{page:02}.{id}'):
+                src,check=extra
+                assert (ROOT/src).is_file() and (ROOT/check).is_file()
+                sources+=f' · [{Path(src).name}](../{src})'
+                related+=f' · [{Path(check).stem}](../{check})'
+            trace.append(f'| {page:02}.{id} | {name} | {body} | {sources} | {related} | {status} |')
         if page==3:
             table()
             trace.extend(['','Synthetic minutes. Worked = inside + outside. Payable base = inside + credited outside. All four fixtures are in [tracked_roster_test.dart](../app/test/application/tracked_roster_test.dart). The generator also checks all four totals independently.', '', '| Scenario | Worked | Inside | Outside | Credited outside | Payable |','|---|---|---|---|---|---|'])
