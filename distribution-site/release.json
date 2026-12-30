@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.4.26",
+  "version": "0.5.0",
   "releaseDate": "2026-12-30",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62276,
+  "versionCode": 62277,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,15 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1KPnKWfthhO_6dp0eFTa37_cRz-eVeb-K&export=download&confirm=t",
-  "apkSha256": "50f1b709fa62244ee4f67846174bd34fea4e9866d65ba780aa5240b60160e212",
-  "apkSizeBytes": 58640552,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1vD-b9IL-Y4XJ9PCbRZlyryEpzpiLdQmG&export=download&confirm=t",
+  "apkSha256": "b7e16e246a782ab97c0492b6925d40533a04765c489a9ff1ba53d0adf21ab845",
+  "apkSizeBytes": 59376914,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Start shifts and call-outs even when optional details are blank.",
-    "Missed the start of a split shift? Choose Worked through if you worked continuously from the first start. Finish when you actually stop.",
-    "Matching older morning and afternoon entries refresh automatically. Your recorded hours stay the same.",
-    "Encrypted backups can now keep older coworker lists when the original shift has changed.",
-    "Explore shared assignments in Smart Import and optional estimates in Work. Reopen StudyShift after installing."
+    "Older split-shift labels and eligible coworker links refresh when you open StudyShift. Your recorded hours stay the same.",
+    "Work separates tracked hours from estimates. Open an active shift to see time worked inside and outside the roster.",
+    "Review missing employer links from a compatible encrypted backup without replacing newer schedules.",
+    "Event cards adapt to larger text. Study controls scroll on short screens, and schedule conflicts are easier to read.",
+    "Improved reminder recovery, widget refresh and backup safeguards. Open StudyShift once after updating."
   ]
 }
