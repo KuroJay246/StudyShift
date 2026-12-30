@@ -538,8 +538,7 @@ class MainActivity : FlutterActivity() {
                             // StudyShift style/filter configuration and render
                             // the empty state immediately.
                             ScheduleWidgetRefreshScheduler.cancel(this)
-                            ScheduleWidgetProvider.updateAll(this)
-                            ScheduleWidgetRefreshScheduler.reschedule(this)
+                            ScheduleWidgetRefreshScheduler.refreshAndReschedule(this)
                         }
                         when (resetResult) {
                             AppOwnedPreferenceResetResult.CLEARED -> result.success(true)
@@ -587,9 +586,15 @@ class MainActivity : FlutterActivity() {
                                 .putString("schedule_snapshot_v1", snapshot)
                                 .commit()
                             if (saved) {
-                                ScheduleWidgetProvider.updateAll(this)
-                                ScheduleWidgetRefreshScheduler.reschedule(this)
-                                result.success(true)
+                                if (ScheduleWidgetRefreshScheduler.refreshAndReschedule(this)) {
+                                    result.success(true)
+                                } else {
+                                    result.error(
+                                        "widget_refresh_failed",
+                                        "Widget data saved. Android could not complete the refresh.",
+                                        null,
+                                    )
+                                }
                             }
                             else result.error("snapshot_write_failed", "Could not persist widget data.", null)
                         }

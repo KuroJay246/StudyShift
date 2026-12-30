@@ -11,6 +11,43 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun redrawFailureKeepsOtherInstancesAndNextBoundaryAndCanRecover() {
+        val calls = mutableListOf<String>()
+        var failing = true
+        fun redraw() = refreshWidgetBatch(
+            targets = listOf(
+                { intArrayOf(1, 2) },
+                { if (failing) error("unavailable provider") else intArrayOf(3) },
+                { intArrayOf(4) },
+            ),
+            update = { id ->
+                calls.add("widget $id")
+                if (id == 1 && failing) error("launcher rejected one view")
+            },
+            reschedule = { calls.add("boundary") },
+        )
+
+        assertEquals(false, redraw())
+        assertEquals(listOf("widget 1", "widget 2", "widget 4", "boundary"), calls)
+        calls.clear()
+        failing = false
+        assertEquals(true, redraw())
+        assertEquals(listOf("widget 1", "widget 2", "widget 3", "widget 4", "boundary"), calls)
+    }
+
+    @Test
+    fun redrawReportsRejectedBoundaryWithoutRepeatingSuccessfulWrites() {
+        val updated = mutableListOf<Int>()
+        val complete = refreshWidgetBatch(
+            targets = listOf({ intArrayOf(8) }),
+            update = { updated.add(it) },
+            reschedule = { error("scheduler unavailable") },
+        )
+        assertEquals(false, complete)
+        assertEquals(listOf(8), updated)
+    }
+
+    @Test
     fun splitShiftInRepeatedHourKeepsBothStartsAndEndsBeforeLocalMidnight() {
         val zone = ZoneId.of("America/New_York")
         // Both segments are 01:15–01:45 locally, first in EDT and then in EST.

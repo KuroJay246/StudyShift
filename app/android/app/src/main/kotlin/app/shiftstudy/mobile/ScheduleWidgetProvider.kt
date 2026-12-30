@@ -3,7 +3,6 @@ package app.shiftstudy.mobile
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -178,8 +177,7 @@ internal fun widgetCategoryColor(kind: String, onLightSurface: Boolean): Int = w
 
 open class ScheduleWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
-        appWidgetIds.forEach { ScheduleWidgetViews.update(context, manager, it) }
-        ScheduleWidgetRefreshScheduler.reschedule(context)
+        ScheduleWidgetRefreshScheduler.refreshAndReschedule(context, appWidgetIds)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -211,20 +209,6 @@ open class ScheduleWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        fun updateAll(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            widgetProviders.forEach { provider ->
-                val component = ComponentName(context, provider)
-                manager.getAppWidgetIds(component).forEach {
-                    ScheduleWidgetViews.update(context, manager, it)
-                }
-            }
-        }
-
-        fun updateOne(context: Context, widgetId: Int) {
-            ScheduleWidgetViews.update(context, AppWidgetManager.getInstance(context), widgetId)
-        }
-
         fun defaultType(providerClassName: String): Int = when (providerClassName) {
             TodayWidgetProvider::class.java.name -> ScheduleWidgetConfigureActivity.TYPE_TODAY
             ExpandedTodayWidgetProvider::class.java.name -> ScheduleWidgetConfigureActivity.TYPE_EXPANDED_TODAY

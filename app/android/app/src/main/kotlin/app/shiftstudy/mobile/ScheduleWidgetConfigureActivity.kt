@@ -404,8 +404,9 @@ class ScheduleWidgetConfigureActivity : Activity() {
                     .putInt(backgroundKey(widgetId), selectedBackground)
                     .putInt(backgroundOpacityKey(widgetId), selectedBackgroundOpacity)
                     .apply()
-                ScheduleWidgetProvider.updateOne(this@ScheduleWidgetConfigureActivity, widgetId)
-                ScheduleWidgetRefreshScheduler.reschedule(this@ScheduleWidgetConfigureActivity)
+                ScheduleWidgetRefreshScheduler.refreshAndReschedule(
+                    this@ScheduleWidgetConfigureActivity, intArrayOf(widgetId),
+                )
                 setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
                 finish()
             }

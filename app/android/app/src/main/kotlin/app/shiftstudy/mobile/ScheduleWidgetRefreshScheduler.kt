@@ -2,7 +2,9 @@ package app.shiftstudy.mobile
 
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -31,6 +33,37 @@ internal fun installedWidgetTypes(
 }
 
 internal val projectedWidgetEventLists = listOf("today", "upcoming")
+
+// A launcher can reject one view or remove a widget during a refresh.
+// Still attempt every independent redraw and the next scheduled boundary.
+internal fun refreshWidgetBatch(
+    targets: List<() -> IntArray>,
+    update: (Int) -> Unit,
+    reschedule: () -> Unit,
+): Boolean {
+    var complete = true
+    for (lookup in targets) {
+        val ids = try {
+            lookup()
+        } catch (_: Exception) {
+            complete = false
+            continue
+        }
+        for (id in ids) {
+            try {
+                update(id)
+            } catch (_: Exception) {
+                complete = false
+            }
+        }
+    }
+    return try {
+        reschedule()
+        complete
+    } catch (_: Exception) {
+        false
+    }
+}
 
 private object WidgetRefreshExecutor {
     private val executor = Executors.newSingleThreadExecutor { task ->
@@ -121,9 +154,22 @@ internal object ScheduleWidgetRefreshScheduler {
             intervals
         }.getOrNull()
 
-    fun refreshAndReschedule(context: Context) {
-        ScheduleWidgetProvider.updateAll(context)
-        reschedule(context)
+    fun refreshAndReschedule(context: Context, ids: IntArray? = null): Boolean {
+        val manager = AppWidgetManager.getInstance(context)
+        val targets = if (ids == null) {
+            ScheduleWidgetProvider.widgetProviders.map { provider ->
+                { manager.getAppWidgetIds(ComponentName(context, provider)) }
+            }
+        } else {
+            listOf({ ids })
+        }
+        val complete = refreshWidgetBatch(
+            targets = targets,
+            update = { ScheduleWidgetViews.update(context, manager, it) },
+            reschedule = { reschedule(context) },
+        )
+        if (!complete) Log.w("StudyShiftWidget", "Widget refresh incomplete")
+        return complete
     }
 
     fun cancel(context: Context) {
