@@ -907,7 +907,11 @@ class _TodayWeatherSummary extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             borderRadius: BorderRadius.circular(12),
-            child: Padding(
+            child: Container(
+              constraints: const BoxConstraints(
+                minHeight: kMinInteractiveDimension,
+                minWidth: kMinInteractiveDimension,
+              ),
               padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
               child: AnimatedSwitcher(
                 key: const ValueKey('today-weather-summary-transition'),
@@ -1068,8 +1072,12 @@ class _TodayWeatherCaption extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 1),
+          child: Container(
+            constraints: const BoxConstraints(
+              minHeight: kMinInteractiveDimension,
+              minWidth: kMinInteractiveDimension,
+            ),
+            alignment: AlignmentDirectional.centerStart,
             child: AnimatedSwitcher(
               key: const ValueKey('today-weather-caption-transition'),
               duration: AppMotion.duration(context, AppMotion.change),
@@ -2421,14 +2429,9 @@ class _ScheduleCollectionPageState
           final worked = trackedCount == 0
               ? rosteredMinutes + extraMinutes
               : trackedMinutes;
-          final allConfirmed = dailyShifts.every(
-            (entry) => completedOccurrenceKeys.contains(
-              '${entry.item.id}|${entry.date}',
-            ),
-          );
           final workedLabel = trackedCount > 0 && trackedCount < dailyShifts.length
               ? 'Time tracked'
-              : trackedCount == 0 && !allConfirmed
+              : trackedCount == 0
               ? 'Estimated total'
               : 'Actual total';
           final totals =
@@ -2832,6 +2835,8 @@ class _ScheduleCollectionPageState
 
         var overtimeMinutes = 0;
         var unconfirmedOvertimeMinutes = 0;
+        var estimatedShiftMinutes = 0;
+        var missingEmployerCount = 0;
         final pendingExtra = <(EventOccurrence, int)>[];
         var creditedAdditionalMinutes = 0;
         var premiumEligibleMinutes = 0;
@@ -2908,6 +2913,12 @@ class _ScheduleCollectionPageState
                     ? elapsedMinutesFor(entry)
                     : WorkHoursSummary.sumIntervalMinutes(intervals));
             scheduledMinutes += baseMinutes;
+            if (!isActive && actualMinutes == null) {
+              estimatedShiftMinutes += baseMinutes + loggedOvertime;
+            }
+            if (entry.item.employerName?.trim().isNotEmpty != true) {
+              missingEmployerCount++;
+            }
             if (overtimeByOccurrence[statusKey]?.doubleDay == true) {
               doubleDayMinutes += doubleDayBaseMinutes(
                 scheduledMinutes: WorkHoursSummary.sumIntervalMinutes(
@@ -2964,6 +2975,12 @@ class _ScheduleCollectionPageState
               actualMinutes: actualCallOutMinutes,
             );
             callOutWorkMinutes += hours.totalMinutes;
+            if (!isActive && actualCallOutMinutes == null) {
+              estimatedShiftMinutes += hours.totalMinutes;
+            }
+            if (entry.item.employerName?.trim().isNotEmpty != true) {
+              missingEmployerCount++;
+            }
             doubleDayMinutes += hours.doubleDayMinutes;
             countCallOut(
               preferences?.callOutMultiplierForEmployer(overtimeEmployerFor(entry)) ??
@@ -3567,6 +3584,9 @@ class _ScheduleCollectionPageState
                         _WorkSummary(
                           label: 'Hours worked',
                           value: _hoursLabel(totalWorkMinutes),
+                          hint: estimatedShiftMinutes > 0
+                              ? 'Includes estimates'
+                              : null,
                           onTap: () => _showWorkSummarySheet(
                             context,
                             title: 'Hours worked · $monthTitle',
@@ -3577,6 +3597,12 @@ class _ScheduleCollectionPageState
                             ),
                             rows: [
                               ('Hours worked', _hoursLabel(totalWorkMinutes)),
+                              if (estimatedShiftMinutes > 0)
+                                ('Includes estimated time without tracking',
+                                  _hoursLabel(estimatedShiftMinutes)),
+                              if (missingEmployerCount > 0)
+                                ('Shifts without a saved employer',
+                                  '$missingEmployerCount'),
                               if (scheduledMinutes > 0 &&
                                   (callOutWorkMinutes > 0 ||
                                       unscheduledShiftMinutes > 0 ||
@@ -3696,6 +3722,11 @@ class _ScheduleCollectionPageState
                                 for (final block in entry.item.intervals)
                                   formatInterval(block, use24Hour: use24),
                                 if (actual != null) '${_hoursLabel(actual)} tracked',
+                if (actual == null && completedOccurrenceKeys.contains(
+                    '${entry.item.id}|${entry.date}'))
+                  'Completed without tracking · estimated',
+                if (entry.item.employerName?.trim().isNotEmpty != true)
+                  'No saved employer',
                                 if (extra > 0) '${_hoursLabel(extra)} extra recorded',
                               ].join('\n');
                             }
@@ -4114,7 +4145,14 @@ class _WorkMetrics extends StatelessWidget {
 }
 
 class _WorkSummary extends StatelessWidget {
-  const _WorkSummary({required this.label, required this.value, this.onTap});
+  const _WorkSummary({
+    required this.label,
+    required this.value,
+    this.hint,
+    this.onTap,
+  });
+
+  final String? hint;
 
   final String label;
   final String value;
@@ -4158,6 +4196,14 @@ class _WorkSummary extends StatelessWidget {
                 fontWeight: FontWeight.w500,
               ),
             ),
+            if (hint != null)
+              Text(
+                hint!,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
           ],
         ),
       ),

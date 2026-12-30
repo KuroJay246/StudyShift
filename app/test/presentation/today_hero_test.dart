@@ -58,6 +58,72 @@ void main() {
       );
     });
 
+    testWidgets('weather state changes keep date and agenda anchored', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final inter = FontLoader('Inter')
+          ..addFont(rootBundle.load('assets/fonts/Inter.ttf'));
+        await inter.load();
+      });
+      const agenda = ValueKey('agenda');
+      const retry = 'Weather unavailable · Current area';
+      for (final scale in [1.0, 2.0]) {
+        Future<(double, double)> measure(bool ready) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: MediaQuery(
+                  data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+                  child: SingleChildScrollView(
+                    child: SizedBox(
+                      width: 328,
+                      child: TodayHero(
+                        greeting: 'Good Morning',
+                        hour: 8,
+                        dateLabel: date,
+                        isToday: true,
+                        onChooseDay: () {},
+                        onToday: () {},
+                        weatherSummary: ready
+                            ? const SizedBox(width: 80, height: 48)
+                            : TextButton.icon(
+                                onPressed: () {},
+                                icon: const Icon(Icons.cloud_off_outlined),
+                                label: const Text(retry),
+                              ),
+                        weatherCaption: ready
+                            ? const SizedBox(height: 48, child: Text('Clear'))
+                            : null,
+                        featuredContent: const SizedBox(
+                          key: agenda,
+                          height: 64,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final day = tester.getRect(find.text(date));
+          final status = tester.getRect(find.text(ready ? 'Clear' : retry));
+          final schedule = tester.getRect(find.byKey(agenda));
+          expect(status.top, greaterThanOrEqualTo(day.bottom));
+          expect(status.bottom, lessThanOrEqualTo(schedule.top));
+          expect(tester.takeException(), isNull);
+          return (day.top, schedule.top);
+        }
+
+        final unavailable = await measure(false);
+        final available = await measure(true);
+        expect(available.$1, unavailable.$1);
+        if (scale == 1) expect(available.$2, unavailable.$2);
+      }
+    });
+
     testWidgets('enlarged greeting gets the full width above weather', (
       tester,
     ) async {

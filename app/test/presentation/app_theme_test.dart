@@ -13,6 +13,54 @@ double _contrast(Color a, Color b) {
 }
 
 void main() {
+  testWidgets(
+    'field guidance and dialog instructions follow the reading scale',
+    (tester) async {
+      for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: const Scaffold(
+              body: Column(
+                children: [
+                  TextField(
+                    decoration: InputDecoration(helperText: 'Guidance'),
+                  ),
+                  TextField(
+                    decoration: InputDecoration(errorText: 'Correction'),
+                  ),
+                  AlertDialog(content: Text('Instructions')),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scheme = theme.colorScheme;
+        for (final (message, size, foreground) in [
+          ('Guidance', 14.0, scheme.onSurfaceVariant),
+          ('Correction', 14.0, scheme.error),
+          ('Instructions', 16.0, scheme.onSurface),
+        ]) {
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(
+              of: find.text(message),
+              matching: find.byType(RichText),
+            ),
+          );
+          final style = paragraph.text.style!;
+          expect(style.fontSize, size, reason: message);
+          expect(style.color, foreground, reason: message);
+          expect(
+            _contrast(style.color!, scheme.surfaceContainerLow),
+            greaterThanOrEqualTo(4.5),
+            reason: message,
+          );
+        }
+      }
+    },
+  );
+
   test('rail and chips preserve selection contrast in every accent', () {
     for (final accent in AccentTheme.values) {
       for (final theme in [

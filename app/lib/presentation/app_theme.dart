@@ -432,6 +432,9 @@ class AppTheme {
         titleTextStyle: base.textTheme.headlineSmall?.copyWith(
           color: scheme.onSurface,
         ),
+        contentTextStyle: base.textTheme.bodyLarge?.copyWith(
+          color: scheme.onSurface,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(StudyShiftSpacing.largeRadius),
         ),
@@ -467,6 +470,10 @@ class AppTheme {
           minHeight: StudyShiftSpacing.inputHeight,
         ),
         contentPadding: const EdgeInsets.all(StudyShiftSpacing.x4),
+        // Supporting copy uses body text. Let Material resolve the color for
+        // disabled fields and validation errors.
+        helperStyle: const TextStyle(fontSize: 14, height: 20 / 14),
+        errorStyle: const TextStyle(fontSize: 14, height: 20 / 14),
         // Flutter otherwise ellipsizes soft wraps, including validation.
         helperMaxLines: 6,
         errorMaxLines: 8,

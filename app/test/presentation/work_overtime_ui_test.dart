@@ -772,8 +772,14 @@ void main() {
       reason:
           'Only the confirmed 7h shift plus 1 logged hour counts as worked.',
     );
+    expect(find.text('Includes estimates'), findsOneWidget);
     await tester.tap(find.text('Hours worked'));
     await tester.pumpAndSettle();
+    expect(
+      find.text('Includes estimated time without tracking'),
+      findsOneWidget,
+    );
+    expect(find.text('Shifts without a saved employer'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Past unconfirmed rostered hours'),
       240,
@@ -1580,7 +1586,7 @@ void main() {
       );
       expect(
         find.textContaining(
-          'Rostered: 7h · Extra recorded: 3h · Actual total: 10h',
+          'Rostered: 7h · Extra recorded: 3h · Estimated total: 10h',
         ),
         findsOneWidget,
       );

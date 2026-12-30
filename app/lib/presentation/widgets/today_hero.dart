@@ -181,6 +181,11 @@ class _TodayHeroState extends State<TodayHero>
       );
     }
 
+    // Keep status and retry controls below the date, in the same space used
+    // by the forecast caption. Enlarged type needs its own temperature row.
+    final inlineWeather =
+        widget.weatherCaption != null &&
+        MediaQuery.textScalerOf(context).scale(28) <= 34;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -191,12 +196,16 @@ class _TodayHeroState extends State<TodayHero>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              _greeting(context),
+              _greeting(context, inlineWeather: inlineWeather),
               const SizedBox(
                 key: ValueKey('today-weather-swipe-gap'),
                 height: 4,
               ),
               _dateControls(context, compact: widget.weatherSummary != null),
+              if (!inlineWeather && widget.weatherSummary != null) ...[
+                const SizedBox(height: 4),
+                widget.weatherSummary!,
+              ],
               if (widget.weatherCaption != null) ...[
                 const SizedBox(height: 4),
                 widget.weatherCaption!,
@@ -297,7 +306,7 @@ class _TodayHeroState extends State<TodayHero>
     );
   }
 
-  Widget _greeting(BuildContext context) {
+  Widget _greeting(BuildContext context, {bool inlineWeather = false}) {
     final text = Theme.of(context).textTheme;
     final heading = Semantics(
       header: true,
@@ -308,13 +317,23 @@ class _TodayHeroState extends State<TodayHero>
     );
     if (widget.compact) return heading;
     if (widget.weatherSummary case final summary?) {
+      final title = ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: heading,
+        ),
+      );
+      if (!inlineWeather) return title;
       // Stack at the natural width of the translated and scaled content.
       return OverflowBar(
         alignment: MainAxisAlignment.spaceBetween,
         overflowAlignment: OverflowBarAlignment.start,
         spacing: 8,
         overflowSpacing: 4,
-        children: [heading, summary],
+        children: [title, summary],
       );
     }
     if (!_showCelestial) return heading;

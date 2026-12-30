@@ -1680,6 +1680,22 @@ void main() {
         find.byKey(const ValueKey('today-weather-caption-transition')),
         findsOneWidget,
       );
+      for (final key in [
+        'today-weather-summary-transition',
+        'today-weather-caption-transition',
+      ]) {
+        final target = find
+            .ancestor(
+              of: find.byKey(ValueKey(key)),
+              matching: find.byType(InkWell),
+            )
+            .first;
+        expect(
+          tester.getSize(target).height,
+          greaterThanOrEqualTo(kMinInteractiveDimension),
+          reason: key,
+        );
+      }
       final dateLabel = MaterialLocalizations.of(
         tester.element(find.byType(TodayHero)),
       ).formatFullDate(DateTime(now.year, now.month, now.day));
