@@ -4,6 +4,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../../domain/civil_time_resolver.dart';
 import '../../domain/schedule.dart';
 import '../../domain/tracked_roster.dart';
+import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
 
 /// The two layers share an instant axis, even when local clocks change.
@@ -63,12 +64,12 @@ class WorkTimeline extends StatelessWidget {
     }
 
     Widget lane(String label, List<RosterSpan> spans) => Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.only(top: StudyShiftSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(label, style: text.labelLarge),
-          const SizedBox(height: 5),
+          const SizedBox(height: StudyShiftSpacing.x1),
           ClipRRect(
             borderRadius: BorderRadius.circular(3),
             child: CustomPaint(
@@ -92,16 +93,36 @@ class WorkTimeline extends StatelessWidget {
               : 'Actual · ${tracking.live ? "As of" : "Finished"} ${at(tracking.asOf)}',
           actual,
         ),
-        const SizedBox(height: 6),
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          spacing: 8,
-          children: [
-            Text(at(start), style: text.labelMedium),
-            Text(at(end), style: text.labelMedium),
-          ],
+        const SizedBox(height: StudyShiftSpacing.x1),
+        // Keep each endpoint anchored to its bar even if the date or zone wraps.
+        Semantics(
+          container: true,
+          label: 'Timeline from ${at(start)} to ${at(end)}',
+          excludeSemantics: true,
+          child: Row(
+            textDirection: TextDirection.ltr,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  at(start),
+                  textAlign: TextAlign.left,
+                  style: text.labelMedium,
+                ),
+              ),
+              const SizedBox(width: StudyShiftSpacing.x2),
+              Expanded(
+                child: Text(
+                  at(end),
+                  textAlign: TextAlign.right,
+                  style: text.labelMedium,
+                ),
+              ),
+            ],
+          ),
         ),
-        if (outside || upcoming)
+        if (outside || upcoming) ...[
+          const SizedBox(height: StudyShiftSpacing.x2),
           Text(
             [
               if (outside) 'Stripes show work outside the roster.',
@@ -109,7 +130,11 @@ class WorkTimeline extends StatelessWidget {
             ].join(' '),
             style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
           ),
+        ],
+        Divider(height: StudyShiftSpacing.x6, color: colors.outlineVariant),
         ExpansionTile(
+          shape: const Border(),
+          collapsedShape: const Border(),
           tilePadding: EdgeInsets.zero,
           expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
           title: const Text('Time intervals'),
@@ -117,7 +142,9 @@ class WorkTimeline extends StatelessWidget {
             Text(zone, style: text.labelLarge),
             for (final s in [...planned, ...actual])
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
+                padding: const EdgeInsets.symmetric(
+                  vertical: StudyShiftSpacing.x1,
+                ),
                 child: Text(
                   '${_label(s.kind)} · ${at(s.start, detailed: true)} – ${at(s.end, detailed: true)}',
                   style: text.bodyMedium,
@@ -174,11 +201,15 @@ class _TimeBars extends CustomPainter {
         case RosterSpanKind.outside:
           canvas.drawRect(rect, paint..color = colors.primary);
           canvas.save();
-          canvas.clipRect(rect);
+          // Leave a thin continuous track around the hatch. Keep the actual
+          // start and end positions intact, even for very short segments.
+          canvas.clipRect(
+            Rect.fromLTRB(rect.left, 1, rect.right, size.height - 1),
+          );
           paint
             ..color = colors.onPrimary
-            ..strokeWidth = 2;
-          for (var i = rect.left - size.height; i < rect.right; i += 6) {
+            ..strokeWidth = 1.5;
+          for (var i = rect.left - size.height; i < rect.right; i += 7) {
             canvas.drawLine(
               Offset(i, size.height),
               Offset(i + size.height, 0),

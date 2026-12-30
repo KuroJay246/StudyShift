@@ -1010,8 +1010,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                 overtimeMinutes: overtimeMinutes,
               )
         : null;
-    final workedMinutes = callOutActualMinutes ??
-        (occurrenceCompleted ? callOutScheduledMinutes + overtimeMinutes : null);
+    final estimatedMinutes = occurrenceCompleted && !callOutHasTrackedTime
+        ? callOutScheduledMinutes + overtimeMinutes
+        : null;
+    final displayMinutes = callOutActualMinutes ?? estimatedMinutes;
+    final callOutSourceLabel = callOutHours.doubleDayMinutes > 0
+        ? (callOutHasTrackedTime ? 'Extension' : 'Estimated extension')
+        : (callOutHasTrackedTime ? 'Tracked' : 'Estimated');
     final trainingMinutes = sameDateWork
         .where((entry) {
           final item = entry.item;
@@ -1803,8 +1808,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 icon: earlyMarker
                                     ? Icons.warning_amber_rounded
                                     : Icons.task_alt_rounded,
-                                text:
-                                    'Finished at ${deviceTime(marker)} · device time',
+                                text: earlyMarker
+                                    ? 'Completion marked at ${deviceTime(marker)} · device time'
+                                    : 'Finished at ${deviceTime(marker)} · device time',
                                 secondaryText: [
                                   'Completed without tracking',
                                   if (earlyMarker) 'This time is before the scheduled start. Check the date and time in Edit.',
@@ -1877,6 +1883,11 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     ? 'Time worked'
                                     : 'Scheduled time',
                                 secondaryText: callOutHoursLabel,
+                                source: estimatedMinutes == null
+                                    ? null
+                                    : overtimeMinutes > 0
+                                    ? 'Estimated from roster and logged extra'
+                                    : 'Estimated from roster',
                               ),
                             if (detailItem.kind == ScheduleKind.work &&
                                 !detailItem.hasNoTime &&
@@ -2100,7 +2111,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                   date: detailDate,
                                   rosteredMinutes: callOutScheduledMinutes,
                                   extraMinutes: overtimeMinutes,
-                                  totalMinutes: workedMinutes,
+                                  totalMinutes: callOutActualMinutes,
+                                  estimatedMinutes: estimatedMinutes,
                                   trainingMinutes: trainingMinutes,
                                   dailySummary: dailyHoursSummary,
                                   pendingMinutes: preview.pendingMinutes,
@@ -2151,13 +2163,18 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                         value: _hoursText(overtimeMinutes),
                                       ),
                                       _HoursMetric(
-                                        label: 'Actual',
-                                        value: workedMinutes == null
+                                        label: estimatedMinutes == null
+                                            ? 'Actual'
+                                            : 'Estimated',
+                                        value: displayMinutes == null
                                             ? 'Pending'
-                                            : _hoursText(workedMinutes),
+                                            : _hoursText(displayMinutes),
                                       ),
                                     ];
-                                    if (constraints.maxWidth < 280) {
+                                    if (constraints.maxWidth < 280 ||
+                                        MediaQuery.textScalerOf(context)
+                                                .scale(14) >
+                                            17) {
                                       return Column(
                                         children: [
                                           for (
@@ -2243,8 +2260,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                               if (detailItem.workCategory == WorkCategory.callOut &&
                                   overtimeMinutes > 0 &&
                                   callOutHours.atCallOutRate > 0)
-                                '${callOutHours.doubleDayMinutes > 0 ? "Extension" : pendingHours ? "Estimated" : callOutHasTrackedTime ? "Tracked" : "Total"}: '
-                                '${_hoursText(callOutHours.atCallOutRate)} at ${workRateText(callOutRate)}',
+                                '$callOutSourceLabel: '
+                                    '${_hoursText(callOutHours.atCallOutRate)} at ${workRateText(callOutRate)}',
                               if (!overtimeAdjustment.doubleDay &&
                                   overtimeAdjustment.minutes == 0)
                                 'Meal allowance received',
@@ -2823,11 +2840,13 @@ class _DetailRow extends StatelessWidget {
     required this.text,
     this.trailing,
     this.secondaryText,
+    this.source,
   });
   final IconData icon;
   final String text;
   final Widget? trailing;
   final String? secondaryText;
+  final String? source;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -2844,11 +2863,16 @@ class _DetailRow extends StatelessWidget {
               Text(text, style: Theme.of(context).textTheme.bodyMedium),
               if (secondaryText != null) ...[
                 const SizedBox(height: StudyShiftSpacing.x1),
-                Text(
-                  secondaryText!,
+                DefaultTextStyle.merge(
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
+                  child: source == null
+                      ? Text(secondaryText!)
+                      : Wrap(
+                          spacing: StudyShiftSpacing.x2,
+                          children: [Text(secondaryText!), Text(source!)],
+                        ),
                 ),
               ],
             ],

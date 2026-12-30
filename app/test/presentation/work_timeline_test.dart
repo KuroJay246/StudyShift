@@ -106,11 +106,28 @@ void main() {
       ),
     );
     expect(find.text('Actual · As of 00:15 +1d'), findsOneWidget);
+    final start = tester.getRect(find.text('22:00'));
+    final end = tester.getRect(find.text('02:00 +1d'));
+    expect(start.top, end.top);
+    expect(start.right, lessThan(end.left));
+    expect(
+      find.bySemanticsLabel('Timeline from 22:00 to 02:00 +1d'),
+      findsOneWidget,
+    );
     final details = find.text('Time intervals');
     await tester.ensureVisible(details);
     await tester.pumpAndSettle();
     await tester.tap(details);
     await tester.pumpAndSettle();
+    final legend = find.textContaining('Stripes show work outside the roster.');
+    final divider = find.descendant(
+      of: find.byType(WorkTimeline),
+      matching: find.byType(Divider),
+    );
+    expect(
+      tester.getCenter(divider).dy - tester.getBottomLeft(legend).dy,
+      greaterThanOrEqualTo(8),
+    );
     for (final label in [
       'Planned · 22:00 – 23:00',
       'Roster gap · 23:00 – 01:00 +1d',

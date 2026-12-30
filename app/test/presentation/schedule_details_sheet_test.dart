@@ -1044,6 +1044,7 @@ void main() {
     expect(completedRecord?.minutes, 0);
     expect(completedRecord?.completedAt, isNotNull);
     expect(find.textContaining('Finished at '), findsOneWidget);
+    expect(find.text('Estimated from roster'), findsOneWidget);
     expect(find.byKey(const ValueKey('schedule-details-edit')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('schedule-details-edit')));
     await tester.pumpAndSettle();
@@ -1101,6 +1102,9 @@ void main() {
     );
     expect(find.text('Time worked'), findsOneWidget);
     expect(find.text('5h'), findsOneWidget);
+    expect(find.text('Estimated from roster and logged extra'), findsOneWidget);
+    expect(find.textContaining('Estimated: 5h at'), findsOneWidget);
+    expect(find.textContaining('Total: 5h at'), findsNothing);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
@@ -1192,6 +1196,7 @@ void main() {
 
     expect(find.text('Time worked'), findsOneWidget);
     expect(find.text('4h'), findsOneWidget);
+    expect(find.textContaining('Estimated from roster'), findsNothing);
     expect(find.textContaining('Actual start ·'), findsOneWidget);
     expect(find.textContaining('Actual time worked'), findsNothing);
     expect(find.text('Call-out rate · Time-and-a-half'), findsNothing);
@@ -1713,6 +1718,8 @@ void main() {
     );
     await tester.tap(find.text('Open overtime metadata shift'));
     await tester.pumpAndSettle();
+    expect(find.text('Actual'), findsOneWidget);
+    expect(find.text('Estimated'), findsNothing);
     await _tapDetailAction(tester, 'Edit overtime hours');
 
     await tester.tap(find.text('Remove'));
@@ -3298,6 +3305,16 @@ void main() {
       expect(find.textContaining('Completed without tracking'), findsOneWidget);
       expect(find.textContaining('before the scheduled start'), findsOneWidget);
       expect(find.textContaining('Previous time'), findsOneWidget);
+      expect(find.text('Estimated'), findsOneWidget);
+      expect(find.text('Actual'), findsNothing);
+      final hours = find.byKey(const ValueKey('open-work-hours'));
+      await tester.ensureVisible(hours);
+      await tester.pumpAndSettle();
+      await tester.tap(hours);
+      await tester.pumpAndSettle();
+      expect(find.text('Estimated hours worked'), findsOneWidget);
+      expect(find.text('Total actual hours worked'), findsNothing);
+      expect(find.text('3h'), findsWidgets);
       expect(
         (await overtime.getForOccurrence(shift.id, date))?.completedAt,
         marker,

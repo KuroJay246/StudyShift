@@ -240,6 +240,7 @@ class WorkHoursPage extends StatelessWidget {
     required this.rosteredMinutes,
     required this.extraMinutes,
     required this.totalMinutes,
+    this.estimatedMinutes,
     required this.trainingMinutes,
     required this.dailySummary,
     this.overtimeMultiplier = 1.5,
@@ -254,6 +255,7 @@ class WorkHoursPage extends StatelessWidget {
   final int rosteredMinutes;
   final int extraMinutes;
   final int? totalMinutes;
+  final int? estimatedMinutes;
   final int trainingMinutes;
   final WorkHoursSummary? dailySummary;
   final double overtimeMultiplier;
@@ -287,6 +289,9 @@ class WorkHoursPage extends StatelessWidget {
     final estimate = view?.estimate;
     final actual = tracking?.worked ?? totalMinutes;
     final logged = view?.fact.extraMinutes ?? extraMinutes;
+    final outside = tracking?.outside ?? 0;
+    final trackedOnly =
+        outside > 0 && logged == 0 && dailySummary != null && estimate == null;
     final dateLabel = MaterialLocalizations.of(context)
         .formatMediumDate(DateTime(date.year, date.month, date.day));
     final colors = Theme.of(context).colorScheme;
@@ -324,7 +329,8 @@ class WorkHoursPage extends StatelessWidget {
                     minutes: view?.fact.scheduledMinutes ?? rosteredMinutes,
                   ),
                   _HoursRow(
-                    label: actual == null && logged > 0
+                    label:
+                        actual == null && estimatedMinutes == null && logged > 0
                         ? 'Pending extra'
                         : 'Logged extra',
                     minutes: logged,
@@ -345,14 +351,26 @@ class WorkHoursPage extends StatelessWidget {
                       ),
                   ],
                   const Divider(height: 20),
-                  if (actual == null)
-                    const Text('Actual hours pending confirmation')
-                  else
+                  if (actual != null)
                     _HoursRow(
                       label: 'Total actual hours worked',
                       minutes: actual,
                       emphasized: true,
+                    )
+                  else if (estimatedMinutes != null) ...[
+                    _HoursRow(
+                      label: 'Estimated hours worked',
+                      minutes: estimatedMinutes!,
+                      emphasized: true,
                     ),
+                    Text(
+                      logged > 0
+                          ? 'No time tracked. Estimate uses the roster and logged extra.'
+                          : 'No time tracked. Estimate uses the roster.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ] else
+                    const Text('Actual hours pending confirmation'),
                 ],
               ),
             ),
@@ -389,7 +407,9 @@ class WorkHoursPage extends StatelessWidget {
                             minutes: dailySummary!.regularMinutes,
                           ),
                           _HoursRow(
-                            label: 'Additional hours credited',
+                            label: trackedOnly
+                                ? 'Credit from logged extra'
+                                : 'Additional hours credited',
                             minutes: dailySummary!.creditedAdditionalMinutes,
                           ),
                           _HoursRow(
@@ -412,13 +432,20 @@ class WorkHoursPage extends StatelessWidget {
                               'Regular hours already include the standard-rate top-up.',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
-                          Text(
-                            pendingMinutes > 0
-                                ? 'Daily preview includes ${_formatHours(pendingMinutes)} awaiting confirmation. Standard preview uses logged extra only. A remainder of 20 minutes or more rounds up to the next hour.'
-                                : 'Standard preview uses logged extra only. A remainder of 20 minutes or more rounds up to the next hour.',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: colors.onSurfaceVariant),
-                          ),
+                          if (pendingMinutes > 0 ||
+                              trackedOnly ||
+                              dailySummary!.overtimeMinutes > 0)
+                            Text(
+                              [
+                                if (pendingMinutes > 0)
+                                  'Daily preview includes ${_formatHours(pendingMinutes)} awaiting confirmation.',
+                                if (trackedOnly)
+                                  'Tracked time already includes ${_formatHours(outside)} outside the roster. No extra was logged for this shift.',
+                                if (dailySummary!.overtimeMinutes > 0) 'For logged extra only, a remainder of 20 minutes or more rounds up to the next hour.',
+                              ].join(' '),
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: colors.onSurfaceVariant),
+                            ),
                         ],
                       ),
               ),
@@ -432,7 +459,7 @@ class WorkHoursPage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (tracking.outside > 0 || logged > 0)
+                    if (!trackedOnly && (tracking.outside > 0 || logged > 0))
                       Text(
                         'Logged extra is entered manually. Tracked time already includes work outside the roster.',
                         style: Theme.of(context).textTheme.bodySmall,

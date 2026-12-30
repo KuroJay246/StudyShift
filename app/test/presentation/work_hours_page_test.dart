@@ -1,10 +1,83 @@
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/application/dependencies.dart';
+import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/data/work_session_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/work_overtime.dart';
 import 'package:shift_study/presentation/screens/work_hours_page.dart';
 
 void main() {
+  testWidgets(
+    'standard preview identifies tracked gap work without logged extra',
+    (tester) async {
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      const date = CivilDate(2035, 4, 3);
+      final shift = ScheduleItem(
+        id: 'synthetic-workshop',
+        kind: ScheduleKind.work,
+        title: 'Workshop',
+        employerName: 'Example Works',
+        startDate: date,
+        timeZoneId: 'UTC',
+        intervals: [
+          EventInterval.sameDay(startMinute: 480, endMinute: 660),
+          EventInterval.sameDay(startMinute: 810, endMinute: 990),
+        ],
+      );
+      await ScheduleRepository(db).save(shift);
+      final work = WorkSessionRepository(db);
+      await work.startScheduled(
+        shift,
+        date,
+        startedAt: DateTime.utc(2035, 4, 3, 8),
+      );
+      final end = DateTime.utc(2035, 4, 3, 16, 30);
+      await work.finishScheduledOccurrence(shift, date, finishedAt: end);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+          child: MaterialApp(
+            home: WorkHoursPage(
+              trackedItemId: shift.id,
+              clock: () => end,
+              shiftTitle: shift.title,
+              date: date,
+              rosteredMinutes: 360,
+              extraMinutes: 0,
+              totalMinutes: 510,
+              trainingMinutes: 0,
+              dailySummary: WorkHoursSummary.fromMinutes(
+                scheduledMinutes: 510,
+                overtimeMinutes: 0,
+                standardDayMinutes: 480,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Total actual hours worked'), findsOneWidget);
+      expect(find.text('Worked outside roster'), findsOneWidget);
+      expect(find.text('2h 30m'), findsOneWidget);
+      expect(find.text('Credit from logged extra'), findsOneWidget);
+      expect(find.text('8h 30m'), findsNWidgets(2));
+      expect(find.text('30m'), findsOneWidget);
+      expect(
+        find.textContaining('already includes 2h 30m outside'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('20 minutes or more'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('work hours page remains readable in landscape at large text', (
     tester,
   ) async {
