@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/shift_refresh.dart';
+import 'package:shift_study/domain/work_details_text.dart';
 
 const _day = CivilDate(2032, 3, 5);
 
@@ -161,6 +162,125 @@ void main() {
       expect(shiftRefreshSuggestions([morning]), isEmpty);
     },
   );
+
+  test(
+    'repairs isolated short captions with complementary legacy metadata',
+    () {
+      final early = first.copyWith(
+        employerName: null,
+        codeMeaning: 'Split shift',
+      );
+      final late = last.copyWith(
+        employerName: null,
+        codeMeaning: 'Split shift',
+      );
+      final marked = early.copyWith(codeMeaning: 'Split shift - morning block');
+      final blank = late.copyWith(codeMeaning: null);
+      for (final (a, b) in [
+        (early, late),
+        (marked, blank),
+        (marked, late.copyWith(codeMeaning: '')),
+        (
+          early.copyWith(codeMeaning: null),
+          late.copyWith(codeMeaning: 'Split shift - afternoon block'),
+        ),
+        (early.copyWith(employerName: 'Example Workshop'), late),
+      ]) {
+        final updates = shiftRefreshSuggestions([b, a]);
+        expect(updates.map((r) => r.after.title), [
+          'Example Workshop T1 - Morning shift',
+          'Example Workshop T1 - Afternoon shift',
+        ]);
+        expect(updates.map((r) => r.after.codeMeaning), [
+          'Morning shift: 07:05-09:55',
+          'Afternoon shift: 12:45-16:00',
+        ]);
+        for (final update in updates) {
+          expect(update.after.employerName, update.before.employerName);
+          expect(update.after.actualIntervals, update.before.actualIntervals);
+          expect(update.after.intervals, update.before.intervals);
+          expect(update.after.id, update.before.id);
+        }
+        expect(
+          shiftRefreshSuggestions([for (final u in updates) u.after]),
+          isEmpty,
+        );
+      }
+
+      for (final (a, b) in [
+        (early, blank),
+        (early.copyWith(codeMeaning: null), blank),
+        (marked, blank.copyWith(title: 'Other T1 - Afternoon block')),
+        (marked, blank.copyWith(jobRole: 'Technician II')),
+        (early, late.copyWith(codeMeaning: 'Split shift (custom)')),
+        (early, late.copyWith(title: '${late.title} (cover)')),
+        (early, late.copyWith(departmentName: 'Services')),
+      ]) {
+        expect(shiftRefreshSuggestions([a, b]), isEmpty);
+      }
+      expect(
+        shiftRefreshSuggestions([early, late, _shift(id: 'third')]),
+        isEmpty,
+      );
+    },
+  );
+
+  test('repairs paired titles generated from the full legacy meaning', () {
+    for (final employer in ['Example Workshop', null]) {
+      ScheduleItem imported(ScheduleItem item, String period) {
+        final meaning = 'Split shift - $period block';
+        return item.copyWith(
+          employerName: employer,
+          title: suggestWorkShiftTitle(
+            code: item.code!,
+            confirmedDescription: meaning,
+            employer: employer,
+          ),
+          codeMeaning: meaning,
+        );
+      }
+
+      final early = imported(first, 'morning');
+      final late = imported(last, 'afternoon');
+      final prefix = employer == null ? 'T1' : '$employer T1';
+      expect(early.title, '$prefix - Split shift - morning block');
+      final updates = shiftRefreshSuggestions([late, early]);
+      expect(updates.map((r) => r.after.title), [
+        '$prefix - Morning shift',
+        '$prefix - Afternoon shift',
+      ]);
+      expect(updates.first.after.actualIntervals, first.actualIntervals);
+      expect(
+        updates.first.after.codeMeaning,
+        employer == null
+            ? 'Morning shift: 07:05-09:55'
+            : 'Split shift: 07:05-09:55 and 12:45-16:00',
+      );
+      for (final update in updates) {
+        expect(update.after.employerName, employer);
+        expect(update.after.id, update.before.id);
+        expect(update.after.notes, update.before.notes);
+        expect(update.after.intervals, update.before.intervals);
+      }
+      expect(
+        shiftRefreshSuggestions([for (final u in updates) u.after]),
+        isEmpty,
+      );
+
+      for (final other in [
+        late.copyWith(title: '${late.title} (cover)'),
+        late.copyWith(codeMeaning: 'Split shift - afternoon block (cover)'),
+        late.copyWith(title: '$prefix - Afternoon block'),
+        late.copyWith(title: 'Other T1 - Split shift - afternoon block'),
+        late.copyWith(jobRole: 'Coordinator'),
+        late.copyWith(employerName: 'Other'),
+      ]) {
+        expect(shiftRefreshSuggestions([early, other]), isEmpty);
+      }
+      final third = imported(_shift(id: 'third'), 'afternoon');
+      expect(shiftRefreshSuggestions([early, late, third]), isEmpty);
+    }
+  });
 
   test(
     'custom text, mismatched scopes and ambiguous records stay untouched',

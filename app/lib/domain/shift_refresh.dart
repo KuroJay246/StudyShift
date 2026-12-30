@@ -76,10 +76,14 @@ List<ShiftRefresh> shiftRefreshSuggestions(List<ScheduleItem> items) {
     final captionOnly =
         morning.employerName == null || afternoon.employerName == null;
     if (morning.intervals.single.endMinute >=
-            afternoon.intervals.single.startMinute ||
-        !_generated(morning, 'Morning') ||
-        !_generated(afternoon, 'Afternoon') ||
-        (captionOnly && !_legacyCaptions(morning, afternoon))) {
+        afternoon.intervals.single.startMinute) {
+      continue;
+    }
+    final full = _fullGeneratedPair(morning, afternoon);
+    if (!full &&
+        (!_generated(morning, 'Morning') ||
+            !_generated(afternoon, 'Afternoon') ||
+            (captionOnly && !_legacyCaptions(morning, afternoon)))) {
       continue;
     }
     final key = jsonEncode([
@@ -89,13 +93,16 @@ List<ShiftRefresh> shiftRefreshSuggestions(List<ScheduleItem> items) {
     ]);
     final details = 'Split shift: ${_range(morning)} and ${_range(afternoon)}';
     for (final item in group) {
+      final period = item == morning ? 'Morning' : 'Afternoon';
       suggestions.add(
         ShiftRefresh(
           before: item,
           after: item.copyWith(
-            title: item.title.replaceFirst(RegExp(r' block$'), ' shift'),
+            title: full
+                ? '${_titlePrefix(item)} - $period shift'
+                : item.title.replaceFirst(RegExp(r' block$'), ' shift'),
             codeMeaning: captionOnly
-                ? '${item == morning ? "Morning" : "Afternoon"} shift: ${_range(item)}'
+                ? '$period shift: ${_range(item)}'
                 : details,
           ),
           groupKey: key,
@@ -106,14 +113,43 @@ List<ShiftRefresh> shiftRefreshSuggestions(List<ScheduleItem> items) {
   return List.unmodifiable(suggestions);
 }
 
-bool _legacyCaptions(ScheduleItem first, ScheduleItem second) {
-  // Exact early template is required on every unscoped entry. A scoped
-  // counterpart must agree with its own employer and the full printed prefix.
+String _titlePrefix(ScheduleItem item) => item.employerName == null
+    ? item.code!
+    : '${item.employerName} ${item.code}';
+
+// Smart Import can print the entire confirmed meaning after the code.
+// Require the exact same template on both halves, never a free-text suffix.
+bool _fullGeneratedPair(ScheduleItem first, ScheduleItem second) {
+  if (first.employerName != second.employerName ||
+      first.departmentName != second.departmentName ||
+      first.jobRole != second.jobRole) {
+    return false;
+  }
   for (final (item, period) in [(first, 'morning'), (second, 'afternoon')]) {
-    if (item.employerName == null &&
-        item.codeMeaning != 'Split shift - $period block') {
+    final meaning = 'Split shift - $period block';
+    if (item.codeMeaning != meaning ||
+        item.title != '${_titlePrefix(item)} - $meaning') {
       return false;
     }
+  }
+  return true;
+}
+
+bool _legacyCaptions(ScheduleItem first, ScheduleItem second) {
+  // Older exports also contain two generic split descriptions, or an
+  // exact period marker paired with an absent description. Titles must
+  // already match the generated template and share the full printed prefix.
+  final a = first.codeMeaning, b = second.codeMeaning;
+  final morning = a == 'Split shift - morning block';
+  final afternoon = b == 'Split shift - afternoon block';
+  final complementary =
+      (a == 'Split shift' && b == 'Split shift') ||
+      (morning && (b == null || b.isEmpty)) ||
+      (afternoon && (a == null || a.isEmpty));
+  if (!complementary &&
+      ((first.employerName == null && !morning) ||
+          (second.employerName == null && !afternoon))) {
+    return false;
   }
   if (first.employerName == second.employerName &&
       (first.departmentName != second.departmentName ||

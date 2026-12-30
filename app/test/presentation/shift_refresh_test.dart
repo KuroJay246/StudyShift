@@ -83,6 +83,39 @@ void main() {
   );
 
   test(
+    'unscoped split captions persist once without assigning an employer',
+    () async {
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = ScheduleRepository(db);
+      for (final item in _pair) {
+        await repo.save(item.copyWith(employerName: null));
+      }
+      final notices = <Set<String>>[];
+      for (var open = 0; open < 2; open++) {
+        final saved = await ScheduleRepository(db)
+            .watchItems(onShiftRefresh: notices.add)
+            .first;
+        expect(saved, hasLength(2));
+        for (final item in _pair) {
+          final updated = saved.singleWhere((s) => s.id == item.id);
+          expect(updated.employerName, isNull);
+          expect(updated.title, item.title.replaceFirst('block', 'shift'));
+          expect(
+            updated.codeMeaning,
+            item == _pair.first
+                ? 'Morning shift: 07:30-10:30'
+                : 'Afternoon shift: 13:10-16:40',
+          );
+          expect(updated.notes, item.notes);
+          expect(updated.intervals, item.intervals);
+        }
+        expect(notices, [_pair.map((s) => s.id).toSet()]);
+      }
+    },
+  );
+
+  test(
     'legacy lowercase split details refresh only for the matching half',
     () async {
       final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
