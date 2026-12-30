@@ -32,6 +32,9 @@ void main() {
       'Choose a fixed place to stop following',
       'Smart Import reads documents on your device',
       'Encrypted backups',
+      'GitHub Pages',
+      'Google Drive',
+      'IP address',
     ]) {
       expect(find.textContaining(disclosure), findsOneWidget);
     }
