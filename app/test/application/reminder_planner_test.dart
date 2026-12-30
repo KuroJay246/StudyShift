@@ -6,6 +6,33 @@ import 'package:shift_study/platform/local_reminders.dart';
 void main() {
   const planner = ReminderPlanner(ScheduleEngine());
 
+  test('the 61st alert and day 33 require a fresh plan', () {
+    final now = DateTime.utc(2026, 11, 1);
+    final today = CivilDate.fromDateTime(now);
+    ScheduleItem item(int i, int day) => ScheduleItem(
+      id: 'event-$i',
+      kind: ScheduleKind.personal,
+      title: 'Synthetic event',
+      startDate: today.addDays(day),
+      timeZoneId: 'UTC',
+      intervals: [
+        EventInterval.sameDay(startMinute: 60 + 10 * i, endMinute: 65 + 10 * i),
+      ],
+      reminderMinutesBefore: 5,
+    );
+    final items = [for (var i = 0; i < 61; i++) item(i, 0), item(61, 33)];
+    final initial = planner.plan(items, now);
+    expect(initial, hasLength(60));
+    expect(initial.last.item.id, 'event-59');
+    final refreshed = planner.plan(items, now.add(const Duration(hours: 1)));
+    expect(refreshed.last.item.id, 'event-60');
+    expect(refreshed.map((entry) => entry.key).toSet(), hasLength(60));
+    expect(
+      planner.plan(items, now.add(const Duration(days: 1))).single.item.id,
+      'event-61',
+    );
+  });
+
   test('plans a one-time reminder at the requested absolute offset', () {
     final item = ScheduleItem(
       id: 'qa-shift',

@@ -49,6 +49,16 @@ void main() {
     expect(periods.last.end.hour, 0);
   });
 
+  test('explicit UTC has a usable midnight boundary', () {
+    final periods = availability.calculate(
+      occurrences: const [],
+      date: day,
+      deviceTimeZoneId: 'UTC',
+      now: DateTime.utc(2026, 11, 5, 23),
+    );
+    expect(periods!.single.end.toUtc(), DateTime.utc(2026, 11, 6));
+  });
+
   test('omits availability when an event time cannot be resolved', () {
     final occurrence = EventOccurrence(
       item: ScheduleItem(

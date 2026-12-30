@@ -27,7 +27,7 @@ class DayAvailability {
     final resolver = CivilTimeResolver();
     final tz.Location location;
     try {
-      location = tz.getLocation(deviceTimeZoneId);
+      location = CivilTimeResolver.locationFor(deviceTimeZoneId);
     } on tz.LocationNotFoundException {
       return null;
     }

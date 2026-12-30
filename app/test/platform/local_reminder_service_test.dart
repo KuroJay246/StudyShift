@@ -103,7 +103,8 @@ void main() {
   test(
     'shift check-ins follow the saved occurrence and cancel on early finish',
     () async {
-      final day = CivilDate(2026, 12, 28);
+      // The plugin validates against its real clock before reaching the mock.
+      final day = CivilDate(2096, 12, 28);
       final item = ScheduleItem(
         id: 'split-qa',
         title: 'Split',
@@ -122,7 +123,7 @@ void main() {
           ),
         ],
       );
-      final now = DateTime.utc(2026, 12, 28, 12, 55);
+      final now = DateTime.utc(2096, 12, 28, 12, 55);
       final session = WorkSession(
         id: 'started',
         scheduleItemId: item.id,
@@ -177,8 +178,8 @@ void main() {
           return int.parse(key.split('|')[2]);
         }),
         [
-          DateTime.utc(2026, 12, 28, 18, 55).millisecondsSinceEpoch,
-          DateTime.utc(2026, 12, 29, 5).millisecondsSinceEpoch,
+          DateTime.utc(2096, 12, 28, 18, 55).millisecondsSinceEpoch,
+          DateTime.utc(2096, 12, 29, 5).millisecondsSinceEpoch,
         ],
       );
       for (final alert in pending.values) {

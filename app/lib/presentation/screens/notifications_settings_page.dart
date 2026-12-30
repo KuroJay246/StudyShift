@@ -163,9 +163,13 @@ class _NotificationsSettingsPageState
                   : _permissionRequestedBefore
                   ? 'Notifications are off'
                   : 'Not enabled yet',
-              detail: !_loading && permissions != null && !allowed
+              detail: _loading || permissions == null || channelBlocked
+                  ? ''
+                  : !allowed
                   ? 'Allow notifications for your event reminders.'
-                  : '',
+                  : 'StudyShift schedules up to ${ReminderPlanner.maxPending} reminders '
+                        'through the next ${ReminderPlanner.horizonDays} days. '
+                        'Open the app regularly to refresh the list.',
               enabled: !_loading && allowed,
             ),
             if (!_loading && channelBlocked) ...[

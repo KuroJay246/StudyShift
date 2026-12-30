@@ -154,6 +154,28 @@ void main() {
     },
   );
 
+  test('explicit UTC survives calendar export and import', () async {
+    final item = ScheduleItem(
+      id: 'synthetic-utc',
+      kind: ScheduleKind.personal,
+      title: 'Timed event',
+      startDate: const CivilDate(2026, 11, 7),
+      timeZoneId: 'UTC',
+      intervals: [EventInterval.sameDay(startMinute: 60, endMinute: 120)],
+    );
+    final preview = await parser.parse(
+      utf8.decode(exporter.encode([item], now: now)),
+      sourceName: 'synthetic.ics',
+      floatingTimeZoneId: 'UTC',
+      importedAt: now,
+    );
+    final restored = preview.proposals.single.item;
+    expect(restored.startDate, item.startDate);
+    expect(restored.timeZoneId, 'UTC');
+    expect(restored.intervals.single.startMinute, 60);
+    expect(restored.intervals.single.endMinute, 120);
+  });
+
   test('rejects timed legacy entries whose time zone needs review', () {
     final legacy = ScheduleItem(
       id: 'legacy',

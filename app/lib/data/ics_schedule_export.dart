@@ -6,6 +6,7 @@ import 'package:firstfloor_calendar/firstfloor_calendar.dart'
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../domain/civil_time_resolver.dart';
 import '../domain/schedule.dart';
 import '../domain/work_details_text.dart';
 import '../domain/schedule_engine.dart';
@@ -114,7 +115,7 @@ class IcsScheduleExport {
     if (zoneId == null) {
       throw FormatException('“${item.title}” needs a time zone before export.');
     }
-    final zone = tz.getLocation(zoneId);
+    final zone = CivilTimeResolver.locationFor(zoneId);
     final localStart = tz.TZDateTime.from(interval.start, zone);
     final localEnd = tz.TZDateTime.from(interval.end, zone);
     return _event(
@@ -253,7 +254,7 @@ class IcsScheduleExport {
               ? _date(date)
               : _localDateTime(
                   tz.TZDateTime(
-                    tz.getLocation(item.timeZoneId!),
+                    CivilTimeResolver.locationFor(item.timeZoneId!),
                     date.year,
                     date.month,
                     date.day,
@@ -270,7 +271,7 @@ class IcsScheduleExport {
   String _recurrenceUntil(ScheduleItem item, CivilDate date) {
     if (item.hasNoTime || item.timeZoneId == null) return _date(date);
     final localEnd = tz.TZDateTime(
-      tz.getLocation(item.timeZoneId!),
+      CivilTimeResolver.locationFor(item.timeZoneId!),
       date.year,
       date.month,
       date.day,

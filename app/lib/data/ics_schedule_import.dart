@@ -1043,7 +1043,7 @@ class IcsScheduleImportParser {
 
   static void _requireZone(String zoneId) {
     try {
-      tz.getLocation(zoneId);
+      CivilTimeResolver.locationFor(zoneId);
     } on Object {
       throw FormatException('“$zoneId” is not a supported IANA time zone.');
     }
@@ -1057,7 +1057,7 @@ class IcsScheduleImportParser {
     final time = value.time;
     if (time == null) throw const FormatException('A time value is missing.');
     if (time.isUtc) {
-      return tz.TZDateTime.from(value.native, tz.getLocation(targetZone));
+      return tz.TZDateTime.from(value.native, CivilTimeResolver.locationFor(targetZone));
     }
     final sourceZone = _normalizeZone(time.tzid ?? floatingZone);
     _requireZone(sourceZone);
@@ -1071,7 +1071,7 @@ class IcsScheduleImportParser {
       case CivilTimeStatus.unique:
         return tz.TZDateTime.from(
           resolution.candidates.single,
-          tz.getLocation(targetZone),
+          CivilTimeResolver.locationFor(targetZone),
         );
       case CivilTimeStatus.ambiguous:
         throw const FormatException(

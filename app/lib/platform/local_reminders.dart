@@ -8,6 +8,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../domain/civil_time_resolver.dart';
 import '../domain/schedule.dart';
 import '../domain/schedule_engine.dart';
 import '../domain/work_details_text.dart';
@@ -60,6 +61,7 @@ class ReminderPlanner {
   final ScheduleEngine engine;
 
   static const maxPending = 60;
+  static const horizonDays = 32;
 
   // Only actual sessions have a check-in. A roster entry alone cannot start work.
   Iterable<PlannedReminder> checkIns(
@@ -122,7 +124,7 @@ class ReminderPlanner {
     bool studyDayBefore = false,
   }) {
     final today = CivilDate.fromDateTime(now);
-    final occurrences = engine.expand(items, today, today.addDays(32));
+    final occurrences = engine.expand(items, today, today.addDays(horizonDays));
     final planned = <PlannedReminder>[];
     for (final occurrence in occurrences) {
       final item = occurrence.item;
@@ -592,7 +594,7 @@ class LocalReminderService {
     String body,
     bool exact,
   ) async {
-    final zone = tz.getLocation(reminder.item.timeZoneId!);
+    final zone = CivilTimeResolver.locationFor(reminder.item.timeZoneId!);
     final scheduledDate = tz.TZDateTime.from(reminder.triggerAt.toUtc(), zone);
     final details = NotificationDetails(
       android: AndroidNotificationDetails(

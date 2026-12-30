@@ -35,6 +35,11 @@ class CivilTimeResolver {
 
   static bool _initialized = false;
 
+  /// The bundled timezone database includes Etc/UTC but can omit its UTC
+  /// alias. Never apply a fallback offset to an unrecognized zone.
+  static tz.Location locationFor(String id) =>
+      id == 'UTC' ? tz.UTC : tz.getLocation(id);
+
   CivilTimeResolution resolve(
     CivilDate date,
     int minuteOfDay,
@@ -45,7 +50,7 @@ class CivilTimeResolver {
     }
     final tz.Location location;
     try {
-      location = tz.getLocation(ianaZoneId);
+      location = CivilTimeResolver.locationFor(ianaZoneId);
     } on tz.LocationNotFoundException {
       return const CivilTimeResolution(CivilTimeStatus.invalidTimeZone, []);
     }

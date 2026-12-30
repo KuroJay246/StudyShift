@@ -53,6 +53,14 @@ void main() {
     );
   });
 
+  test('explicit UTC resolves to the same instant as Etc/UTC', () {
+    for (final id in ['Etc/UTC', 'UTC']) {
+      final resolution = resolver.resolve(const CivilDate(2026, 11, 1), 60, id);
+      expect(resolution.status, CivilTimeStatus.unique, reason: id);
+      expect(resolution.candidates.single.toUtc(), DateTime.utc(2026, 11, 1, 1));
+    }
+  });
+
   test('invalid IANA zones are returned as data errors', () {
     final resolution = resolver.resolve(
       CivilDate(2026, 11, 2),
