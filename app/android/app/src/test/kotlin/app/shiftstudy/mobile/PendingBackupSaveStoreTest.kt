@@ -1,28 +1,77 @@
 package app.shiftstudy.mobile
 
-import java.io.File
-import java.nio.file.Files
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PendingBackupSaveStoreTest {
+    private fun reply() = object : MethodChannel.Result {
+        override fun success(result: Any?) = Unit
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
+        override fun notImplemented() = Unit
+    }
+
     @Test
-    fun resultHolderRetainsOneReplyAcrossActivityRecreation() {
-        val result = object : MethodChannel.Result {
-            override fun success(result: Any?) = Unit
-            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
-            override fun notImplemented() = Unit
+    fun busyPickerRejectsBackupBeforeWritingAnyPrivateFiles() {
+        val directory = Files.createTempDirectory("studyshift-pending-backup").toFile()
+        try {
+            val store = PendingBackupSaveStore(directory)
+            assertFalse(PendingBackupSaveResultHolder.tryBeginPicker(reply(), reply()) {
+                store.begin(byteArrayOf(1), "busy.ssbackup")
+            })
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+            assertNull(PendingBackupSaveResultHolder.take())
+        } finally {
+            PendingBackupSaveResultHolder.clear()
+            directory.deleteRecursively()
         }
-        PendingBackupSaveResultHolder.clear()
+    }
 
-        PendingBackupSaveResultHolder.set(result)
+    @Test
+    fun secondSaveCannotReplaceFirstPayloadOrReplyAcrossActivityRecreation() {
+        val directory = Files.createTempDirectory("studyshift-pending-backup").toFile()
+        try {
+            val store = PendingBackupSaveStore(directory)
+            val first = reply()
+            val original = byteArrayOf(1, 2, 3)
+            assertTrue(PendingBackupSaveResultHolder.tryBeginPicker(null, first) {
+                store.begin(original, "first.ssbackup")
+            })
+            for (active in listOf(first, null)) {
+                assertFalse(PendingBackupSaveResultHolder.tryBeginPicker(active, reply()) {
+                    store.begin(byteArrayOf(4, 5), "second.ssbackup")
+                })
+                val pending = store.readPending()
+                assertEquals("first.ssbackup", pending?.fileName)
+                assertArrayEquals(original, pending?.bytes)
+            }
+            assertFalse(PendingBackupSaveResultHolder.tryBeginPicker(null, reply()))
+            assertEquals(first, PendingBackupSaveResultHolder.take())
+            assertNull(PendingBackupSaveResultHolder.take())
+            assertTrue(PendingBackupSaveResultHolder.tryBeginPicker(null, reply()))
+        } finally {
+            PendingBackupSaveResultHolder.clear()
+            directory.deleteRecursively()
+        }
+    }
 
-        assertEquals(result, PendingBackupSaveResultHolder.take())
+    @Test
+    fun failedPreparationLeavesPickerAvailable() {
+        assertThrows(IOException::class.java) {
+            PendingBackupSaveResultHolder.tryBeginPicker(null, reply()) {
+                throw IOException("Synthetic write failure")
+            }
+        }
         assertNull(PendingBackupSaveResultHolder.take())
+        assertTrue(PendingBackupSaveResultHolder.tryBeginPicker(null, reply()))
     }
 
     @Test

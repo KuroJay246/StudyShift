@@ -7,8 +7,20 @@ internal object PendingBackupSaveResultHolder {
     @Volatile
     private var result: MethodChannel.Result? = null
 
-    fun set(value: MethodChannel.Result) {
-        result = value
+    /** Called on the activity's main thread for all document requests. */
+    fun tryBeginPicker(
+        activityResult: MethodChannel.Result?,
+        reply: MethodChannel.Result,
+        prepareBackup: (() -> Unit)? = null,
+    ): Boolean {
+        // begin() replaces the previous encrypted payload. Check both the current
+        // activity and a retained save reply before allowing any disk writes.
+        if (activityResult != null || result != null) return false
+        if (prepareBackup != null) {
+            prepareBackup()
+            result = reply
+        }
+        return true
     }
 
     fun take(): MethodChannel.Result? {

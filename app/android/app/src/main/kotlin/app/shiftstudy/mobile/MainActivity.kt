@@ -724,22 +724,12 @@ class MainActivity : FlutterActivity() {
                         if (bytes == null || bytes.isEmpty() || bytes.size > MAX_BACKUP_BYTES) {
                             result.error("invalid_backup", "Backup file is empty or too large.", null)
                         } else {
-                            try {
-                                pendingBackupSaveStore.begin(bytes, fileName)
-                                openBackupPicker(
-                                    result = result,
-                                    requestCode = SAVE_BACKUP_REQUEST,
-                                    bytes = bytes,
-                                    fileName = fileName,
-                                )
-                            } catch (_: Exception) {
-                                runCatching { pendingBackupSaveStore.clear() }
-                                result.error(
-                                    "backup_save_prepare_failed",
-                                    "Could not prepare the encrypted backup for Android.",
-                                    null,
-                                )
-                            }
+                            openBackupPicker(
+                                result = result,
+                                requestCode = SAVE_BACKUP_REQUEST,
+                                bytes = bytes,
+                                fileName = fileName,
+                            )
                         }
                     }
                     "consumeBackupSaveOutcome" -> result.success(
@@ -1340,14 +1330,25 @@ class MainActivity : FlutterActivity() {
         bytes: ByteArray? = null,
         fileName: String? = null,
     ) {
-        if (backupResult != null) {
+        val prepareBackup: (() -> Unit)? = if (requestCode == SAVE_BACKUP_REQUEST) {
+            { pendingBackupSaveStore.begin(requireNotNull(bytes), requireNotNull(fileName)) }
+        } else null
+        val accepted = try {
+            PendingBackupSaveResultHolder.tryBeginPicker(backupResult, result, prepareBackup)
+        } catch (_: Exception) {
+            runCatching { pendingBackupSaveStore.clear() }
+            result.error(
+                "backup_save_prepare_failed",
+                "Could not prepare the encrypted backup for Android.",
+                null,
+            )
+            return
+        }
+        if (!accepted) {
             result.error("document_busy", "A document picker is already open.", null)
             return
         }
         backupResult = result
-        if (requestCode == SAVE_BACKUP_REQUEST) {
-            PendingBackupSaveResultHolder.set(result)
-        }
         backupBytes = bytes
         val intent = Intent(
             if (requestCode == SAVE_BACKUP_REQUEST || requestCode == SAVE_CALENDAR_REQUEST) Intent.ACTION_CREATE_DOCUMENT
@@ -1371,15 +1372,13 @@ class MainActivity : FlutterActivity() {
         }
         try {
             startActivityForResult(intent, requestCode)
-        } catch (error: ActivityNotFoundException) {
+        } catch (_: Exception) {
             backupResult = null
             if (requestCode == SAVE_BACKUP_REQUEST) {
                 PendingBackupSaveResultHolder.clear()
-            }
-            backupBytes = null
-            if (requestCode == SAVE_BACKUP_REQUEST) {
                 runCatching { pendingBackupSaveStore.clear() }
             }
+            backupBytes = null
             result.error("backup_picker_unavailable", "Android could not open a document picker.", null)
         }
     }
