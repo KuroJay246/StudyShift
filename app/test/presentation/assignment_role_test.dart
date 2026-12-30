@@ -119,6 +119,61 @@ void main() {
   }
 
   testWidgets(
+    'directory shows dated roles and distinguishes typical references',
+    (t) async {
+      await repository.save(_definition.copyWith(assignmentRole: _role));
+      await repository.save(
+        const WorkCodeLegend(
+          id: 'example-other-definition',
+          code: 'T3',
+          employer: 'Example Studio',
+          assignmentDetails: 'Setup',
+          startMinute: 540,
+          endMinute: 690,
+          flightIds: ['Station 7'],
+          assignmentRole: AssignmentRole(role: OperationalRole.equipment),
+        ),
+      );
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: const WorkCodeLegendPage(),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.enterText(
+        find.byKey(const ValueKey('work-code-search')),
+        'technician',
+      );
+      await t.pumpAndSettle();
+      expect(find.text('T3'), findsNothing);
+      await press(t, find.byKey(const ValueKey('work-code-search-scope')));
+      await t.tap(find.text('Details').last);
+      await t.pumpAndSettle();
+      expect(find.text('T3'), findsOneWidget);
+      await press(t, find.text('T3'));
+      expect(
+        find.text('Shared support · Technician · Repairs'),
+        findsOneWidget,
+      );
+      expect(find.text('Reports to Shift lead'), findsOneWidget);
+      expect(find.text('Equipment operator'), findsOneWidget);
+      expect(find.text('Typical references'), findsOneWidget);
+      expect(find.text('Assigned references · Bench'), findsOneWidget);
+      final loc = MaterialLocalizations.of(t.element(find.byType(BottomSheet)));
+      final first = loc.formatCompactDate(DateTime(2033, 6, 1));
+      final last = loc.formatCompactDate(DateTime(2033, 6, 7));
+      expect(find.text('$first – $last'), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'the code editor saves a user-selected job, reporting line and shared function',
     (t) async {
       await open(t, _definition);

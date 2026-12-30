@@ -1145,6 +1145,11 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
       final detailSearchable = [
         ...data.employerNames,
         ...data.details,
+        for (final definition in data.definitions)
+          if (definition.assignmentRole case final role?) ...[
+            ..._roleLines(role),
+            if (definition.flightIds.isNotEmpty) role.referenceType,
+          ],
         ...data.sortedWindows.map((window) => window.label),
         // Times hidden under roster history are not current shift times.
         // Keep searching visible windows for codes without a definition.
@@ -1737,6 +1742,15 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     return 'Night';
   }
 
+  static List<String> _roleLines(AssignmentRole role) => [
+    [
+      role.role.label,
+      if (role.title.isNotEmpty && role.title != role.role.label) role.title,
+      if (role.team.isNotEmpty) role.team,
+    ].join(' · '),
+    if (role.reportsTo.isNotEmpty) 'Reports to ${role.reportsTo}',
+  ];
+
   Widget _scheduleVariantDetails(
     BuildContext context,
     WorkCodeLegend definition,
@@ -1744,6 +1758,27 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     required bool use24Hour,
     required bool showAssignment,
   }) {
+    final role = definition.assignmentRole;
+    final first = definition.effectiveStartDate;
+    final last = definition.effectiveEndDate;
+    final assigned =
+        role?.explicitAssignments == true && first != null && last != null;
+    final formatDate = MaterialLocalizations.of(context).formatCompactDate;
+    final coveredDates = assigned
+        ? [
+            formatDate(first.toDateTime()),
+            if (first != last) formatDate(last.toDateTime()),
+          ].join(' – ')
+        : null;
+    final referenceHeading = [
+      if (role == null)
+        'Related references'
+      else if (assigned)
+        'Assigned references'
+      else
+        'Typical references',
+      if (role != null && role.referenceType.isNotEmpty) role.referenceType,
+    ].join(' · ');
     final windows = [...definition.timeWindows]
       ..sort((left, right) => left.startMinute.compareTo(right.startMinute));
     final flights =
@@ -1818,12 +1853,19 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             const SizedBox(height: 4),
             Text(details),
           ],
+          if (role != null) ...[
+            const SizedBox(height: StudyShiftSpacing.x2),
+            for (final line in _roleLines(role))
+              Text(line, style: Theme.of(context).textTheme.bodyMedium),
+          ],
           if (flights.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
-              'Related references',
+              referenceHeading,
               style: Theme.of(context).textTheme.labelLarge,
             ),
+            if (coveredDates != null)
+              Text(coveredDates, style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 4),
             Wrap(
               spacing: 8,
