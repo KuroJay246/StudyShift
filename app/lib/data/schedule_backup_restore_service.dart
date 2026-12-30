@@ -1,4 +1,8 @@
-import 'dart:typed_data';
+import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+
+import '../domain/hour_evidence.dart' show occurrenceLink;
+import '../domain/schedule.dart';
 
 import 'academic_term_repository.dart';
 import 'hour_evidence_repository.dart';
@@ -82,6 +86,136 @@ class ScheduleBackupRestoreService {
     );
   }
 
+  /// Recover only a missing employer from the same saved occurrence. Never
+  /// infer identity from titles, codes, other employees or a matching date.
+  Future<List<ScheduleItem>> missingEmployers(
+    ScheduleDatabase db,
+    ScheduleBackup backup,
+  ) async {
+    final source = {for (final s in backup.items) s.id: s};
+    final candidates = <ScheduleItem>[];
+    for (final item in await ScheduleRepository(db).getItems()) {
+      final saved = source[item.id];
+      final employer = saved?.employerName?.trim();
+      if (saved == null ||
+          employer == null ||
+          employer.isEmpty ||
+          employer != saved.employerName ||
+          employer.length > 512 ||
+          item.employerName?.trim().isNotEmpty == true ||
+          item.kind != ScheduleKind.work ||
+          item.workCategory != WorkCategory.shift ||
+          item.recurrence != null ||
+          item.actualIntervals != null ||
+          item.intervals.isEmpty ||
+          !ScheduleBackupCodec.eventContentsMatch(
+            item.copyWith(employerName: employer),
+            saved,
+          )) {
+        continue;
+      }
+      candidates.add(saved);
+    }
+    if (candidates.isEmpty) return const [];
+
+    // A previously scoped session, pay rule, review or assignment requires a
+    // separate edit. Do not move it into another employer's history.
+    final blockedIds = {
+      for (final row in await (db.selectOnly(
+        db.workSessionRows,
+      )..addColumns([db.workSessionRows.scheduleItemId])).get())
+        row.read(db.workSessionRows.scheduleItemId),
+      for (final session in backup.workSessions) session.scheduleItemId,
+    };
+    final scopedLinks = {
+      for (final a in await PayProfileRepository(db).assignments()) a.link,
+      for (final a in backup.payAssignments) a.link,
+      for (final doc in [
+        ...backup.hourDocuments,
+        ...await HourEvidenceRepository(db).getAll(includeHistory: true),
+      ])
+        for (final line in doc.lines) line.link,
+    };
+    final currentLinks = {
+      for (final row in await WorkOccurrenceCoworkerRepository(db).getAll())
+        row.shiftItemId: row,
+    };
+    final priorLinks = {
+      for (final row in backup.occurrenceCoworkers) row.shiftItemId: row,
+    };
+    return List.unmodifiable(
+      candidates.where((item) {
+        if (blockedIds.contains(item.id) ||
+            scopedLinks.contains(occurrenceLink(item.id, item.startDate))) {
+          return false;
+        }
+        final current = currentLinks[item.id], saved = priorLinks[item.id];
+        if (current == null || saved == null) {
+          return current == null && saved == null;
+        }
+        return !current.historical &&
+            !saved.historical &&
+            current.associations.isEmpty &&
+            saved.associations.isEmpty &&
+            current.employerName == null &&
+            current.occurrenceDate == item.startDate &&
+            current.rosterCode == saved.rosterCode &&
+            saved.belongsTo(item) &&
+            listEquals(current.coworkers, saved.coworkers);
+      }),
+    );
+  }
+
+  /// Recheck every displayed record under the same lock as the writes.
+  /// All non-employer fields, including newer adjustments, remain local.
+  Future<void> linkMissingEmployers(
+    ScheduleDatabase db,
+    ScheduleBackup backup,
+    List<ScheduleItem> reviewed,
+  ) async {
+    const changed = FormatException(
+      'These shifts changed. Review the backup again. No employers were linked.',
+    );
+    final selected = List<ScheduleItem>.of(reviewed);
+    if (selected.isEmpty) return;
+    await db.transaction(() async {
+      final eligible = {
+        for (final item in await missingEmployers(db, backup)) item.id: item,
+      };
+      if (eligible.length != selected.length) throw changed;
+      final linked = {
+        for (final row in backup.occurrenceCoworkers) row.shiftItemId,
+      };
+      for (final item in selected) {
+        final current = eligible.remove(item.id);
+        if (current == null ||
+            !ScheduleBackupCodec.eventContentsMatch(item, current)) {
+          throw changed;
+        }
+        final count =
+            await (db.update(
+              db.scheduleRows,
+            )..where((s) => s.id.equals(item.id))).write(
+              ScheduleRowsCompanion(employerName: Value(item.employerName)),
+            );
+        if (count != 1) throw changed;
+        final updatedLinks =
+            await (db.update(db.workOccurrenceCoworkerRows)..where(
+                  (row) =>
+                      row.shiftItemId.equals(item.id) &
+                      row.occurrenceDate.equals(item.startDate.toString()) &
+                      row.employerName.isNull(),
+                ))
+                .write(
+                  WorkOccurrenceCoworkerRowsCompanion(
+                    employerName: Value(item.employerName),
+                  ),
+                );
+        if (updatedLinks != (linked.contains(item.id) ? 1 : 0)) throw changed;
+      }
+    });
+  }
+
   Future<ScheduleRestoreResult> restore(
     ScheduleDatabase database,
     ScheduleBackup backup, {
@@ -118,7 +252,8 @@ class ScheduleBackupRestoreService {
         };
         final incoming = {for (final item in restoredItems) item.id: item};
         final sessions = {
-          for (final session in await WorkSessionRepository(database).getAll()) session.id: session,
+          for (final session in await WorkSessionRepository(database).getAll())
+            session.id: session,
         };
         final imported = {for (final s in backup.workSessions) s.id: s};
         const conflict = FormatException(
@@ -247,10 +382,8 @@ class ScheduleBackupRestoreService {
       ]);
       await WorkSessionRepository(database)
           .restoreItems(backup.workSessions, replaceExisting: replaceExisting);
-      await HourEvidenceRepository(database).restoreItems(
-        backup.hourDocuments,
-        replaceExisting: replaceExisting,
-      );
+      await HourEvidenceRepository(database)
+          .restoreItems(backup.hourDocuments, replaceExisting: replaceExisting);
       await pay.restoreItems(
         backup.payProfiles,
         backup.payAssignments,

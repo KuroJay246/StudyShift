@@ -14,7 +14,7 @@ import '../../platform/app_owned_state_reset_bridge.dart';
 import '../../platform/schedule_backup_file_bridge.dart';
 import '../design/studyshift_spacing.dart';
 
-enum _RestoreChoice { merge, replace }
+enum _RestoreChoice { merge, replace, linkEmployers }
 
 class BackupRestorePage extends ConsumerStatefulWidget {
   const BackupRestorePage({super.key});
@@ -213,6 +213,16 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
     try {
       final backup = await _codec.decode(bytes, passphrase: passphrase);
       if (!mounted) return;
+      const service = ScheduleBackupRestoreService();
+      final database = ref.read(scheduleDatabaseProvider);
+      List<ScheduleItem> links;
+      try {
+        links = await service.missingEmployers(database, backup);
+      } catch (_) {
+        // Local damage must not prevent an ordinary recovery from backup.
+        links = const [];
+      }
+      if (!mounted) return;
       final choice = await _chooseRestore(
         backup.items.length,
         backup.workCodeLegends.length,
@@ -226,10 +236,25 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         backup.workSessions.length,
         backup.hourDocuments.map((doc) => doc.id).toSet().length,
         backup.payProfiles.map((profile) => profile.id).toSet().length,
-        backup.payAssignments.map((assignment) => assignment.link).toSet().length,
+        backup.payAssignments
+            .map((assignment) => assignment.link)
+            .toSet()
+            .length,
         backup.createdAt,
+        links.isNotEmpty,
       );
       if (choice == null || !mounted) return;
+      if (choice == _RestoreChoice.linkEmployers) {
+        if (await _confirmLinks(links) != true || !mounted) return;
+        await service.linkMissingEmployers(database, backup, links);
+        if (!mounted) return;
+        ref.invalidate(scheduleItemsProvider);
+        ref.invalidate(workOccurrenceCoworkersProvider);
+        _showMessage(
+          'Employer links updated for ${links.length} ${links.length == 1 ? "shift" : "shifts"}.',
+        );
+        return;
+      }
       final result = await const ScheduleBackupRestoreService().restore(
         ref.read(scheduleDatabaseProvider),
         backup,
@@ -382,6 +407,60 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         builder: (context) => _PassphraseDialog(confirm: confirm),
       );
 
+  Future<bool?> _confirmLinks(List<ScheduleItem> shifts) => showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Link missing employers?'),
+      scrollable: true,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${shifts.length == 1 ? "One matching shift" : "${shifts.length} matching shifts"}. Times, extra hours and saved corrections stay as they are.',
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Employer filters and estimates may change. No schedule will be restored.',
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.maxFinite,
+            height: MediaQuery.sizeOf(context).height * .3,
+            child: Scrollbar(
+              child: ListView.builder(
+                primary: false,
+                itemCount: shifts.length,
+                itemBuilder: (context, index) {
+                  final item = shifts[index];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      '${item.startDate} · ${item.title}\n${item.employerName}',
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(
+            shifts.map((s) => s.employerName).toSet().length == 1
+                ? 'Link employer'
+                : 'Link employers',
+          ),
+        ),
+      ],
+    ),
+  );
+
   Future<_RestoreChoice?> _chooseRestore(
     int count,
     int legendCount,
@@ -396,6 +475,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
     int profileCount,
     int assignmentCount,
     DateTime createdAt,
+    bool canLink,
   ) => showDialog<_RestoreChoice>(
     context: context,
     builder: (context) {
@@ -441,6 +521,13 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
             ),
             const SizedBox(height: StudyShiftSpacing.x3),
             const Text('Nothing changes until you choose.'),
+            if (canLink)
+              OutlinedButton.icon(
+                onPressed: () =>
+                    Navigator.pop(context, _RestoreChoice.linkEmployers),
+                icon: const Icon(Icons.link_rounded),
+                label: const Text('Review missing employers'),
+              ),
           ],
         ),
         actions: [

@@ -29,6 +29,90 @@ void main() {
   const channel = MethodChannel('app.shiftstudy/backup');
   const resetChannel = MethodChannel('app.shiftstudy/app_state_reset');
 
+  testWidgets('missing employers can be filled without restoring a schedule', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+    );
+    addTearDown(db.close);
+    addTearDown(container.dispose);
+    const secret = 'synthetic-preview-only';
+    final encoded = (await tester.runAsync(
+      () => _syntheticLinkedBackup(secret, extraMinutes: 0, completed: true),
+    ))!;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => encoded);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final schedule = container.read(scheduleRepositoryProvider);
+    final prior = ScheduleItem(
+      id: 'synthetic-restored-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Synthetic restored shift',
+      startDate: CivilDate(2026, 12, 3),
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 1080)],
+      code: 'SYN',
+    );
+    await schedule.save(prior);
+    await container
+        .read(workOvertimeRepositoryProvider)
+        .completeOccurrence(prior, prior.startDate, overtimeMinutes: 0);
+    final contacts = container.read(workOccurrenceCoworkerRepositoryProvider);
+    await contacts.restoreItems([
+      WorkOccurrenceCoworkers(
+        shiftItemId: prior.id,
+        occurrenceDate: prior.startDate,
+        rosterCode: 'SYN',
+        coworkers: ['Synthetic restored coworker'],
+      ),
+    ], replaceExisting: false);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const BackupRestorePage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Choose backup file'));
+    await tester.tap(find.text('Choose backup file'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, secret);
+    await tester.tap(find.text('Unlock'));
+    await _pumpUntilFound(tester, find.text('Review this backup'));
+    final action = find.text('Review missing employers');
+    expect(action, findsOneWidget);
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await _pumpUntilFound(tester, find.text('Link employer'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.textContaining('Synthetic employer'), findsWidgets);
+    expect((await schedule.getItems()).single.employerName, isNull);
+    await tester.tap(find.text('Link employer'));
+    await tester.pumpAndSettle();
+    expect(
+      (await schedule.getItems()).single.employerName,
+      'Synthetic employer',
+    );
+    expect((await contacts.getAll()).single.employerName, 'Synthetic employer');
+    expect(
+      (await container.read(workOvertimeRepositoryProvider).getAll())
+          .single
+          .isCompleted,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('data and storage entry opens backup and restore', (
     tester,
   ) async {
@@ -1175,72 +1259,73 @@ void main() {
 Future<Uint8List> _syntheticLinkedBackup(
   String passphrase, {
   int extraMinutes = 45,
-}) =>
-    const ScheduleBackupCodec().encode(
-      [
-        ScheduleItem(
-          id: 'synthetic-restored-shift',
-          kind: ScheduleKind.work,
-          workCategory: WorkCategory.shift,
-          title: 'Synthetic restored shift',
-          startDate: CivilDate(2026, 12, 3),
-          intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 1080)],
-          employerName: 'Synthetic employer',
-          code: 'SYN',
-          academicTermId: null,
-        ),
-        ScheduleItem(
-          id: 'synthetic-restored-class',
-          kind: ScheduleKind.classSession,
-          title: 'Synthetic restored class',
-          startDate: CivilDate(2026, 12, 4),
-          intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
-          academicTermId: 'synthetic-restored-term',
-        ),
-      ],
-      passphrase: passphrase,
-      createdAt: DateTime.utc(2026, 12, 4),
-      workCodeLegends: const [
-        WorkCodeLegend(
-          id: 'synthetic-restored-code',
-          employer: 'Synthetic employer',
-          code: 'SYN',
-          assignmentDetails: 'Synthetic role',
-        ),
-      ],
-      academicTerms: [
-        AcademicTerm(
-          id: 'synthetic-restored-term',
-          institution: 'Synthetic institute',
-          name: 'Synthetic restored term',
-          startDate: CivilDate(2026, 9, 1),
-          endDate: CivilDate(2026, 12, 31),
-        ),
-      ],
-      supervisors: const [
-        SupervisorProfile(
-          id: 'synthetic-restored-supervisor',
-          name: 'Synthetic restored supervisor',
-        ),
-      ],
-      overtimeAdjustments: [
-        WorkOvertimeAdjustment(
-          shiftItemId: 'synthetic-restored-shift',
-          occurrenceDate: CivilDate(2026, 12, 3),
-          minutes: extraMinutes,
-          isCompleted: extraMinutes == 0,
-        ),
-      ],
-      occurrenceCoworkers: [
-        WorkOccurrenceCoworkers(
-          shiftItemId: 'synthetic-restored-shift',
-          occurrenceDate: CivilDate(2026, 12, 3),
-          rosterCode: 'SYN',
-          employerName: 'Synthetic employer',
-          coworkers: const ['Synthetic restored coworker'],
-        ),
-      ],
-    );
+  bool completed = false,
+}) => const ScheduleBackupCodec().encode(
+  [
+    ScheduleItem(
+      id: 'synthetic-restored-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Synthetic restored shift',
+      isCompleted: completed,
+      startDate: CivilDate(2026, 12, 3),
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 1080)],
+      employerName: 'Synthetic employer',
+      code: 'SYN',
+      academicTermId: null,
+    ),
+    ScheduleItem(
+      id: 'synthetic-restored-class',
+      kind: ScheduleKind.classSession,
+      title: 'Synthetic restored class',
+      startDate: CivilDate(2026, 12, 4),
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+      academicTermId: 'synthetic-restored-term',
+    ),
+  ],
+  passphrase: passphrase,
+  createdAt: DateTime.utc(2026, 12, 4),
+  workCodeLegends: const [
+    WorkCodeLegend(
+      id: 'synthetic-restored-code',
+      employer: 'Synthetic employer',
+      code: 'SYN',
+      assignmentDetails: 'Synthetic role',
+    ),
+  ],
+  academicTerms: [
+    AcademicTerm(
+      id: 'synthetic-restored-term',
+      institution: 'Synthetic institute',
+      name: 'Synthetic restored term',
+      startDate: CivilDate(2026, 9, 1),
+      endDate: CivilDate(2026, 12, 31),
+    ),
+  ],
+  supervisors: const [
+    SupervisorProfile(
+      id: 'synthetic-restored-supervisor',
+      name: 'Synthetic restored supervisor',
+    ),
+  ],
+  overtimeAdjustments: [
+    WorkOvertimeAdjustment(
+      shiftItemId: 'synthetic-restored-shift',
+      occurrenceDate: CivilDate(2026, 12, 3),
+      minutes: extraMinutes,
+      isCompleted: extraMinutes == 0,
+    ),
+  ],
+  occurrenceCoworkers: [
+    WorkOccurrenceCoworkers(
+      shiftItemId: 'synthetic-restored-shift',
+      occurrenceDate: CivilDate(2026, 12, 3),
+      rosterCode: 'SYN',
+      employerName: 'Synthetic employer',
+      coworkers: const ['Synthetic restored coworker'],
+    ),
+  ],
+);
 
 Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
   for (var attempt = 0; attempt < 150; attempt++) {
