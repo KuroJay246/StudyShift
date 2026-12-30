@@ -47,6 +47,65 @@ class WorkOccurrenceCoworkers {
     }
   }
 
+  /// An edited code must never inherit a prior correction's worker list.
+  static bool isCorrectedCell(ScheduleItem item) {
+    final source = item.importProvenance;
+    final code = item.code?.trim();
+    return source != null &&
+        source.uid == item.id &&
+        source.uid.startsWith('roster-correction-') &&
+        source.sourceText.startsWith('Roster cell ') &&
+        code != null &&
+        code.isNotEmpty &&
+        source.sourceText.endsWith(' corrected to $code');
+  }
+
+  /// The original one-off event is the only safe target. Used on both
+  /// encrypted restore and first read of an installed schedule.
+  static WorkOccurrenceCoworkers? fromLegacyItem(ScheduleItem item) {
+    final source = item.importProvenance;
+    final code = item.code?.trim();
+    final isRosterSource =
+        source != null &&
+        (source.format == 'Shift & Study CSV v1' ||
+            (const {
+                  'pdf-ocr',
+                  'csv-roster-table',
+                  'xlsx-roster-table',
+                  'image-ocr',
+                }.contains(source.format) &&
+                source.sourceText.startsWith('Roster cell ') &&
+                ((source.uid.startsWith('roster-cell-') &&
+                        item.id.startsWith('roster-ocr-')) ||
+                    isCorrectedCell(item))));
+    if (source == null ||
+        !isRosterSource ||
+        source.sourceText.trim().isEmpty ||
+        item.kind != ScheduleKind.work ||
+        (item.workCategory != WorkCategory.shift &&
+            item.workCategory != WorkCategory.callOut) ||
+        item.recurrence != null ||
+        item.hasNoTime ||
+        code == null ||
+        code.isEmpty ||
+        code.length > 128 ||
+        item.id.trim().isEmpty ||
+        item.id.length > 256 ||
+        (item.employerName?.length ?? 0) > 512 ||
+        item.coworkers.length > 500 ||
+        item.coworkers.any((name) => name.length > 256) ||
+        item.coworkers.isEmpty) {
+      return null;
+    }
+    return WorkOccurrenceCoworkers(
+      shiftItemId: item.id,
+      occurrenceDate: item.startDate,
+      rosterCode: code,
+      employerName: item.employerName,
+      coworkers: item.coworkers,
+    );
+  }
+
   final String shiftItemId;
   final CivilDate occurrenceDate;
   final String rosterCode;

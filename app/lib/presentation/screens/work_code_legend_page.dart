@@ -563,7 +563,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         if (item.kind == ScheduleKind.work) item.id: item,
     };
     final shiftDates = <(String, CivilDate), _CoworkerShiftData>{};
+    final linked = <String>{};
     for (final assignment in occurrenceAssignments) {
+      linked.add(assignment.shiftItemId);
       final shift = shiftsById[assignment.shiftItemId];
       if (shift == null ||
           (assignment.coworkers.isEmpty && assignment.associations.isEmpty)) {
@@ -580,17 +582,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     // on the one dated shift but missed the separate occurrence link. Show
     // only that documented original date, never inferred recurring dates.
     for (final shift in items) {
-      final provenance = shift.importProvenance;
-      if (shift.kind != ScheduleKind.work ||
-          (shift.workCategory != WorkCategory.shift &&
-              shift.workCategory != WorkCategory.callOut) ||
-          shift.recurrence != null ||
-          shift.coworkers.isEmpty ||
-          provenance == null ||
-          !provenance.uid.startsWith('roster-correction-') ||
-          provenance.uid != shift.id ||
-          !provenance.sourceText.startsWith('Roster cell ') ||
-          shiftDates.containsKey((shift.id, shift.startDate))) {
+      if (linked.contains(shift.id) ||
+          !WorkOccurrenceCoworkers.isCorrectedCell(shift) ||
+          WorkOccurrenceCoworkers.fromLegacyItem(shift) == null) {
         continue;
       }
       shiftDates[(shift.id, shift.startDate)] = _CoworkerShiftData(

@@ -1077,6 +1077,24 @@ void main() {
     await tester.tap(find.byType(ExpansionTile).first);
     await tester.pumpAndSettle();
     expect(find.text('Synthetic coworker'), findsOneWidget);
+
+    // The source list remains on the original item after clearing the dated
+    // list. Opening Directory again must not bring those names back.
+    final saved = (await container.read(scheduleRepositoryProvider).getItems()).single;
+    await container.read(scheduleRepositoryProvider).updateCoworkersAtomically(
+      const [],
+      occurrenceUpdates: [
+        WorkOccurrenceCoworkers(
+          shiftItemId: saved.id,
+          occurrenceDate: saved.startDate,
+          rosterCode: saved.code!,
+          coworkers: const [],
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('No coworker assignments yet'), findsOneWidget);
+    expect(find.text('Synthetic coworker'), findsNothing);
   });
 
   testWidgets('source-backed corrected call-out keeps saved dated coworker', (

@@ -40,49 +40,21 @@ class WorkOccurrenceCoworkerRepository {
   /// backup. Existing dated assignments, including empty ones, take precedence.
   Future<void> restoreLegacyItemCoworkers(List<ScheduleItem> items) async {
     await database.transaction(() async {
+      if (items.isEmpty) return;
+      // A different date can hold preserved history for a moved shift.
+      // Never turn an item-level copy back into another dated roster.
+      final table = database.workOccurrenceCoworkerRows;
+      final linked =
+          (await (database.selectOnly(
+                table,
+                distinct: true,
+              )..addColumns([table.shiftItemId])).get())
+              .map((row) => row.read(table.shiftItemId))
+              .toSet();
       for (final item in items) {
-        final source = item.importProvenance;
-        final code = item.code?.trim();
-        final isRosterSource =
-            source != null &&
-            (source.format == 'Shift & Study CSV v1' ||
-                (const {
-                      'pdf-ocr',
-                      'csv-roster-table',
-                      'xlsx-roster-table',
-                      'image-ocr',
-                    }.contains(source.format) &&
-                    source.sourceText.startsWith('Roster cell ') &&
-                    ((source.uid.startsWith('roster-cell-') &&
-                            item.id.startsWith('roster-ocr-')) ||
-                        (source.uid.startsWith('roster-correction-') &&
-                            item.id == source.uid))));
-        if (source == null ||
-            !isRosterSource ||
-            source.sourceText.trim().isEmpty ||
-            item.kind != ScheduleKind.work ||
-            (item.workCategory != WorkCategory.shift &&
-                item.workCategory != WorkCategory.callOut) ||
-            item.recurrence != null ||
-            item.hasNoTime ||
-            code == null ||
-            code.isEmpty ||
-            code.length > 128 ||
-            item.id.trim().isEmpty ||
-            item.id.length > 256 ||
-            (item.employerName?.length ?? 0) > 512 ||
-            item.coworkers.length > 500 ||
-            item.coworkers.any((name) => name.length > 256) ||
-            item.coworkers.isEmpty) {
-          continue;
-        }
-        final assignment = WorkOccurrenceCoworkers(
-          shiftItemId: item.id,
-          occurrenceDate: item.startDate,
-          rosterCode: code,
-          employerName: item.employerName,
-          coworkers: item.coworkers,
-        );
+        if (linked.contains(item.id)) continue;
+        final assignment = WorkOccurrenceCoworkers.fromLegacyItem(item);
+        if (assignment == null) continue;
         await _insertIgnoringExisting(assignment);
       }
     });

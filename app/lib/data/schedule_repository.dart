@@ -22,7 +22,7 @@ class ScheduleRepository {
   Stream<List<ScheduleItem>> watchItems({
     void Function(Set<String> updatedIds)? onShiftRefresh,
   }) {
-    // Repair older generated split labels once when this schedule opens.
+    // Repair older generated labels and missing dated links once when this schedule opens.
     // Ordinary edits and later emissions must never trigger a rewrite loop.
     var initial = true;
     return database.watchItems().asyncMap((rows) async {
@@ -30,17 +30,65 @@ class ScheduleRepository {
       if (!initial) return items;
       initial = false;
       final pairs = shiftRefreshSuggestions(items);
-      if (pairs.isEmpty) return items;
+      final checkLinks = items.any(
+        (item) =>
+            item.coworkers.isNotEmpty &&
+            WorkOccurrenceCoworkers.isCorrectedCell(item),
+      );
+      if (pairs.isEmpty && !checkLinks) return items;
+      final updated = {for (final row in pairs) row.before.id};
       try {
-        await applyShiftRefresh(pairs);
+        await database.transaction(() async {
+          await applyShiftRefresh(pairs);
+          if (checkLinks) updated.addAll(await _restoreCorrectedLinks());
+        });
       } on Exception {
         // A competing edit or storage failure rolls back the entire batch.
         onShiftRefresh?.call(const {});
         return getItems();
       }
-      onShiftRefresh?.call(Set.unmodifiable(pairs.map((row) => row.before.id)));
-      return getItems();
+      if (updated.isNotEmpty) onShiftRefresh?.call(Set.unmodifiable(updated));
+      return pairs.isEmpty ? items : getItems();
     });
+  }
+
+  /// Before dated links were written for corrected roster cells, the accepted
+  /// names lived on the one-off shift itself. Read again under the write lock.
+  /// A link on ANY date, including an empty list or history, wins.
+  Future<Set<String>> _restoreCorrectedLinks() async {
+    final shifts = database.scheduleRows;
+    final links = database.workOccurrenceCoworkerRows;
+    final missing =
+        await (database.select(shifts)..where(
+              (s) =>
+                  s.id.like('roster-correction-%') &
+                  s.id.equalsExp(s.importUid) &
+                  s.coworkersJson.equals('[]').not() &
+                  notExistsQuery(
+                    database.select(links)
+                      ..where((l) => l.shiftItemId.equalsExp(s.id)),
+                  ),
+            ))
+            .get();
+    final restored = <String>{};
+    for (final item in await _load(missing)) {
+      if (!WorkOccurrenceCoworkers.isCorrectedCell(item)) continue;
+      final link = WorkOccurrenceCoworkers.fromLegacyItem(item);
+      if (link == null || !link.belongsTo(item)) continue;
+      await database
+          .into(links)
+          .insert(
+            WorkOccurrenceCoworkerRowsCompanion.insert(
+              shiftItemId: link.shiftItemId,
+              occurrenceDate: link.occurrenceDate.toString(),
+              rosterCode: link.rosterCode,
+              employerName: Value(link.employerName),
+              coworkersJson: jsonEncode(link.payload),
+            ),
+          );
+      restored.add(item.id);
+    }
+    return restored;
   }
 
   Future<List<ScheduleItem>> getItems() async =>

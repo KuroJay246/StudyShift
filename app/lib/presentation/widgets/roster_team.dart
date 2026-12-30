@@ -25,8 +25,11 @@ class RosterTeam {
     List<WorkOccurrenceCoworkers> links,
   ) sync* {
     final copied = <String>{};
+    final corrected = WorkOccurrenceCoworkers.isCorrectedCell(shift);
+    var hasDatedRecord = false;
     for (final link in links) {
       if (link.shiftItemId != shift.id) continue;
+      hasDatedRecord = true;
       if (link.associations.isNotEmpty ||
           !link.matchesCurrentScope ||
           !link.belongsTo(shift)) {
@@ -38,6 +41,7 @@ class RosterTeam {
         yield a.name;
       }
     }
+    if (corrected && hasDatedRecord) return;
     for (final name in shift.coworkers) {
       if (!copied.contains(_nameKey(name))) yield name;
     }
@@ -78,7 +82,10 @@ class RosterTeam {
         for (final name in link.coworkers) _nameKey(name),
     };
     final names = <String, String>{};
-    for (final name in [...legacy, if (scoped) ...link.coworkers]) {
+    for (final name in [
+      if (!WorkOccurrenceCoworkers.isCorrectedCell(shift)) ...legacy,
+      if (scoped) ...link.coworkers,
+    ]) {
       final normalized = _nameKey(name);
       if (!printed.contains(normalized)) {
         names.putIfAbsent(normalized, () => name);
