@@ -1146,6 +1146,12 @@ void main() {
   testWidgets(
     'elapsed shifts move to history while the next recurrence stays upcoming',
     (tester) async {
+      // This assertion compares positions across two lazily built sections.
+      // Mount both dated rows at once while retaining the same layout width.
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       final today = CivilDate(2026, 11, 16);
       final repository = ScheduleRepository(database);

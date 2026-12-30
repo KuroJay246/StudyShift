@@ -915,7 +915,7 @@ void main() {
     );
   });
 
-  testWidgets('long upcoming agenda titles wrap to two readable lines', (
+  testWidgets('long upcoming agenda titles wrap without clipping on a narrow phone', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1080, 2340);
@@ -964,9 +964,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final titleWidget = tester.widget<Text>(find.text(title));
-    expect(titleWidget.maxLines, 2);
-    expect(titleWidget.overflow, TextOverflow.ellipsis);
+    final paragraph = tester.renderObject<RenderParagraph>(find.text(title));
+    expect(paragraph.didExceedMaxLines, isFalse);
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: title.length),
+    );
+    // The agenda intentionally allows the full title to grow on small screens.
+    expect(boxes.map((box) => box.top).toSet().length, greaterThan(1));
+    expect(boxes.every((box) => box.right <= paragraph.size.width), isTrue);
+    expect(paragraph.text.toPlainText(), title);
+    expect(boxes.last.bottom, lessThanOrEqualTo(paragraph.size.height));
     expect(tester.takeException(), isNull);
   });
 

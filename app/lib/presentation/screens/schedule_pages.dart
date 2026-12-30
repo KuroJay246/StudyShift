@@ -2955,6 +2955,31 @@ class _ScheduleCollectionPageState
           return 'Not marked complete';
         }
 
+        String doubleDayLabel(int base, {required bool pending}) {
+          final equivalent = doubleDayPayMinutes(base);
+          final prefix = pending ? 'Estimated double day' : 'Double day';
+          return '$prefix: ${_hoursLabel(base)} × 2 = '
+              '${_hoursLabel(equivalent)} at regular pay';
+        }
+
+        String shiftDoubleDayLabel(EventOccurrence entry) {
+          final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+            item: entry.item,
+            occurrenceDate: entry.date,
+            sessions: workSessions,
+            now: now,
+          );
+          final base = doubleDayBaseMinutes(
+            scheduledMinutes: WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
+            actualMinutes: actual,
+          );
+          return doubleDayLabel(
+            base,
+            pending: actual == null &&
+                !completedOccurrenceKeys.contains('${entry.item.id}|${entry.date}'),
+          );
+        }
+
         String callOutBreakdown(EventOccurrence entry) {
           final key = '${entry.item.id}|${entry.date}';
           final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
@@ -2971,16 +2996,19 @@ class _ScheduleCollectionPageState
           );
           final rate = preferences?.callOutMultiplierForEmployer(overtimeEmployerFor(entry)) ??
               callOutOvertimeMultiplier;
+          final pending = actual == null && !completedOccurrenceKeys.contains(key);
           final label = actual != null
               ? 'Tracked'
-              : completedOccurrenceKeys.contains(key) ? 'Total' : 'Estimated';
+              : pending
+              ? 'Estimated'
+              : hours.doubleDayMinutes > 0 ? 'Worked' : 'Total';
           return [
             'Rostered: ${_hoursLabel(hours.scheduledMinutes)}',
             if (overtimeFor(entry) > 0)
               'Extra recorded: ${_hoursLabel(overtimeFor(entry))}',
             if (hours.doubleDayMinutes > 0) ...[
               '$label: ${_hoursLabel(hours.totalMinutes)}',
-              'Double day: ${_hoursLabel(hours.doubleDayMinutes)}',
+              doubleDayLabel(hours.doubleDayMinutes, pending: pending),
               if (hours.atCallOutRate > 0)
                 '${callOutRateLabel(rate)}: ${_hoursLabel(hours.atCallOutRate)}',
             ] else
@@ -3091,7 +3119,7 @@ class _ScheduleCollectionPageState
                 if (item.workCategory == WorkCategory.callOut)
                   callOutBreakdown(entry)
                 else if (adjustmentFor(entry)?.doubleDay == true)
-                  'Double day',
+                  shiftDoubleDayLabel(entry),
                 ?overtimeHoursLabel(entry),
               ] else if (isWork && past)
                 ?historyHoursLabel(entry, reviewTime),
@@ -3344,6 +3372,11 @@ class _ScheduleCollectionPageState
                                 (
                                   'Double day · 2×',
                                   _hoursLabel(doubleDayMinutes),
+                                ),
+                                ('Pay equivalent only', null),
+                                (
+                                  'Double day at regular pay',
+                                  _hoursLabel(doubleDayPayMinutes(doubleDayMinutes)),
                                 ),
                               ],
                               if (totalRosteredShiftMinutes !=

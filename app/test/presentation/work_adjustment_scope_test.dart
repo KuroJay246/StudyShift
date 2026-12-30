@@ -88,6 +88,11 @@ void main() {
       expect(find.textContaining('Meal allowance received'), findsOneWidget);
       expect(find.text('Synthetic double'), findsOneWidget);
       expect(find.textContaining('Double day'), findsOneWidget);
+      expect(find.textContaining('Worked: 2h'), findsOneWidget);
+      expect(
+        find.textContaining('Double day: 2h × 2 = 4h at regular pay'),
+        findsOneWidget,
+      );
       expect(find.text('Synthetic ordinary'), findsNothing);
       expect(find.textContaining('Extra recorded:'), findsNothing);
       await tester.ensureVisible(find.text('Synthetic meal'));

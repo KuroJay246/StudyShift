@@ -86,6 +86,13 @@ void main() {
     // 4h ordinary + 3h actual + 4h call-out + 1h genuine extra.
     expectRow('Hours worked', '12h');
     expectRow('Double day · 2×', '7h');
+    expectRow('Double day at regular pay', '14h');
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Overtime'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Double day: 3h × 2 = 6h at regular pay'), findsOneWidget);
+    expect(find.textContaining('Double day: 4h × 2 = 8h at regular pay'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
