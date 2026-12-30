@@ -23,6 +23,7 @@ import 'package:shift_study/domain/planner_personalization.dart';
 import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/presentation/screens/schedule_import_history_page.dart';
+import 'package:shift_study/presentation/screens/schedule_import_page.dart';
 import 'package:shift_study/presentation/screens/settings_page.dart';
 import 'package:shift_study/platform/local_reminders.dart';
 
@@ -76,6 +77,20 @@ Future<void> openMoreItem(
   await tester.ensureVisible(itemFinder);
   await tester.tap(itemFinder);
   await tester.pumpAndSettle();
+}
+
+class _DelayedScheduleRepository extends ScheduleRepository {
+  _DelayedScheduleRepository(super.database);
+
+  final allowRead = Completer<void>();
+  int reads = 0;
+
+  @override
+  Future<List<ScheduleItem>> getItems() async {
+    reads++;
+    await allowRead.future;
+    return super.getItems();
+  }
 }
 
 class _DelayedSupervisorRepository extends SupervisorRepository {
@@ -3767,6 +3782,77 @@ Taylor Reed
     expect(find.text('Document privacy'), findsNothing);
   });
 
+  testWidgets(
+    'yearless grid offers only a checked file date before row selection',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      Map<String, Object> cell(String text, double x, double y) => {
+        'text': text,
+        'left': x,
+        'right': x + .075,
+        'top': y,
+        'bottom': y + .016,
+        'page': 0,
+        'confidence': .99,
+      };
+      final tokens = [
+        cell('JUN', .15, .04),
+        cell('NAME', .02, .10),
+        for (var i = 0; i < 5; i++) ...[
+          cell('${i + 2}', .20 + i * .105, .10),
+          cell(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'][i], .20 + i * .105, .135),
+        ],
+        for (var r = 0; r < 3; r++) ...[
+          cell(
+            ['Worker One', 'Worker Two', 'Worker Three'][r],
+            .02,
+            .18 + r * .04,
+          ),
+          for (var i = 0; i < 5; i++)
+            cell(i == 1 ? 'OFF' : 'QX', .20 + i * .105, .18 + r * .04),
+        ],
+      ];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        fileChannel,
+        (call) async => {
+          'name': 'June 2nd till 6th 2031.pdf',
+          'text': 'Workshop Jun',
+          'tokens': jsonEncode(tokens),
+        },
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Year suggested from the file name'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('2031'), findsWidgets);
+      expect(find.textContaining('5/5 dates'), findsOneWidget);
+      expect(find.text('Find your row'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose your name'), findsOneWidget);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
   testWidgets('full roster dates prefill a guided, editable date step', (
     tester,
   ) async {
@@ -6163,6 +6249,75 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
     expect(imported.single.intervals[0].endMinute, 12 * 60);
     expect(imported.single.intervals[1].startMinute, 14 * 60);
     expect(imported.single.intervals[1].endMinute, 18 * 60);
+  });
+
+  testWidgets('cancel during saved shift matching keeps the mapped file', (
+    tester,
+  ) async {
+    const csv =
+        'date,Duty name,category,start,end,time_zone\n'
+        '2030-01-07,Synthetic shift,shift,09:00,17:00,UTC\n';
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = _DelayedScheduleRepository(database);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var pickerCalls = 0;
+    messenger.setMockMethodCallHandler(fileChannel, (call) async {
+      expect(call.method, 'openImport');
+      pickerCalls++;
+      return {
+        'name': 'synthetic-roster.csv',
+        'bytes': Uint8List.fromList(utf8.encode(csv)),
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          scheduleRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    final title = find.byKey(const ValueKey('column-map-title'));
+    await tester.ensureVisible(title);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duty name').last);
+    await tester.pumpAndSettle();
+
+    final preview = find.byKey(const Key('smart-import-map-columns-continue'));
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
+    await tester.pump();
+    expect(repository.reads, 1);
+    final cancel = find.text('Cancel processing');
+    await tester.ensureVisible(cancel);
+    await tester.tap(cancel);
+    await tester.pump();
+    expect(
+      find.text('Stopping after the current document read.'),
+      findsOneWidget,
+    );
+    repository.allowRead.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Review before applying changes'), findsNothing);
+    expect(find.text('Match your roster columns'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+    await tester.ensureVisible(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic shift'), findsOneWidget);
+    expect(repository.reads, 2);
+    expect(pickerCalls, 1);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
   testWidgets('alternate roster headings can be mapped before review', (

@@ -39,6 +39,57 @@ List<OcrTextToken> _gridWithMissedHeaders(Set<int> missingIndexes) {
 }
 
 void main() {
+  test(
+    'PDF suggestion rejects conflicting headings, years and missing weekdays',
+    () {
+      const parser = RosterGridImportParser();
+      const title = 'June 2nd till 6th 2031.pdf';
+      DateTime? suggest({
+        String file = title,
+        String header = 'Roster JUN',
+        bool missingWeekday = false,
+        bool recovered = false,
+        bool printedYear = false,
+      }) => parser.suggestedStartFromPdf(
+        RosterGridCandidate(
+          page: 0,
+          headerTop: .15,
+          columns: [
+            for (var i = 0; i < 5; i++)
+              RosterGridColumn(
+                dayNumber: i + 2,
+                weekday: missingWeekday && i == 3 ? null : i + 1,
+                needsDateConfirmation: recovered && i == 3,
+                year: printedYear ? 2025 : null,
+              ),
+          ],
+          rows: const [],
+        ),
+        [
+          OcrTextToken(
+            text: header,
+            left: .1,
+            right: .4,
+            top: .01,
+            bottom: .03,
+          ),
+        ],
+        file,
+      );
+      expect(suggest(), DateTime(2031, 6, 2));
+      expect(suggest(file: 'June 2nd till 6th 2032.pdf'), isNull);
+      expect(suggest(file: 'June 2nd till 7th 2031.pdf'), isNull);
+      expect(suggest(file: 'J 2 till 6 2031.pdf'), isNull);
+      expect(suggest(file: 'June 2 till 6 2031 2037.pdf'), isNull);
+      expect(suggest(header: 'Roster July'), isNull);
+      expect(suggest(header: 'Roster June July'), isNull);
+      expect(suggest(header: 'Roster June 2025'), isNull);
+      expect(suggest(missingWeekday: true), isNull);
+      expect(suggest(recovered: true), isNull);
+      expect(suggest(printedYear: true), isNull);
+    },
+  );
+
   test('a side legend cannot split one staff name across two rows', () {
     final tokens = _gridWithMissedHeaders({})
       ..removeWhere((word) => word.text.startsWith('Synthetic Staff'));

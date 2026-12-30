@@ -3122,16 +3122,77 @@ class RosterGridImportParser {
     return _RosterDateHeader(day: day, month: month, year: year);
   }
 
+  static final _headingMonth = RegExp(
+    r'\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\b',
+    caseSensitive: false,
+  );
+
+  /// A filename can supply a missing year for review only. Never use it
+  /// to fill missing cells, resolve conflicting evidence or select a person.
+  DateTime? suggestedStartFromPdf(
+    RosterGridCandidate grid,
+    List<OcrTextToken> tokens,
+    String name,
+  ) {
+    final columns = grid.columns;
+    if (grid.isManualRecovery ||
+        columns.length < 3 ||
+        columns.length > 31 ||
+        columns.any(
+          (c) => c.needsDateConfirmation || c.weekday == null || c.year != null,
+        )) {
+      return null;
+    }
+    final match = RegExp(
+      r'^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:to|till|through|until|[-–—])\s*(\d{1,2})(?:st|nd|rd|th)?\s+((?:19|20)\d{2})\.pdf$',
+      caseSensitive: false,
+    ).firstMatch(name.trim());
+    if (match == null) return null;
+    if (!_headingMonth.hasMatch(match[1]!)) return null;
+    final month = _monthNumber(match[1]!);
+    if (month == null) return null;
+    final start = int.parse(match[2]!);
+    final end = int.parse(match[3]!);
+    final year = int.parse(match[4]!);
+    if (end - start + 1 != columns.length ||
+        start < 1 ||
+        DateTime.utc(year, month, end).month != month) {
+      return null;
+    }
+    final heading = tokens
+        .where(
+          (t) =>
+              t.page == grid.page &&
+              t.centerY < grid.headerTop &&
+              grid.headerTop - t.centerY <= .25,
+        )
+        .map((t) => t.text)
+        .join(' ');
+    final months = _headingMonth
+        .allMatches(heading)
+        .map((m) => _monthNumber(m[1]!))
+        .toSet();
+    if (months.length != 1 ||
+        !months.contains(month) ||
+        RegExp(r'\b(?:19|20)\d{2}\b').hasMatch(heading)) {
+      return null;
+    }
+    for (final (i, column) in columns.indexed) {
+      if (column.dayNumber != start + i ||
+          (column.month != null && column.month != month) ||
+          column.weekday != DateTime.utc(year, month, start + i).weekday) {
+        return null;
+      }
+    }
+    return DateTime(year, month, start);
+  }
+
   _RosterDateHeader? _monthYearContext(
     List<List<OcrTextToken>> rows,
     int dateRowIndex,
   ) {
     final text = _dateContextText(rows, dateRowIndex);
-    final monthPattern = RegExp(
-      r'\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\b',
-      caseSensitive: false,
-    );
-    final months = monthPattern.allMatches(text).toList();
+    final months = _headingMonth.allMatches(text).toList();
     final years = RegExp(r'\b(?:19|20)\d{2}\b').allMatches(text).toList();
     if (months.isEmpty || years.isEmpty) return null;
     final pair = [

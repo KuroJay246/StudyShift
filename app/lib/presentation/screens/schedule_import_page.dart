@@ -563,6 +563,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       TextEditingController();
   bool _showAllRosterStaffRows = false;
   DateTime? _rosterFirstDate;
+  bool _suggestedRosterYear = false;
   Map<int, DateTime> _rosterDateOverrides = const {};
   bool _rosterDatesConfirmed = false;
   bool _partialRosterDatesAcknowledged = false;
@@ -841,6 +842,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _selectedRosterTable = 0;
     _selectedRosterRow = null;
     _rosterFirstDate = null;
+    _suggestedRosterYear = false;
     _rosterTimeZoneId = null;
     _rosterDateOverrides = const {};
     _rosterDatesConfirmed = false;
@@ -1273,6 +1275,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _setProcessingStage('Preparing the document review');
         if (detection.candidates.isNotEmpty) {
           if (!mounted) return;
+          final suggested = detection.candidates.length == 1
+              ? const RosterGridImportParser().suggestedStartFromPdf(
+                  detection.candidates.single,
+                  selected.ocrTokens,
+                  selected.name,
+                )
+              : null;
           setState(() {
             if (!append) _clearStagedImportFields();
             _step = _SmartImportStep.confirmDates;
@@ -1287,9 +1296,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             };
             _selectedRosterTable = 0;
             _selectedRosterRow = null;
-            _rosterFirstDate = _inferredRosterFirstDate(
-              detection.candidates.first,
-            );
+            _suggestedRosterYear = suggested != null;
+            _rosterFirstDate =
+                suggested ??
+                _inferredRosterFirstDate(detection.candidates.first);
             _rosterDateOverrides = const {};
             _rosterDatesConfirmed = false;
             _partialRosterDatesAcknowledged = false;
@@ -2177,6 +2187,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _selectedRosterRow = null;
       _rosterStaffSearch = '';
       _showAllRosterStaffRows = false;
+      _suggestedRosterYear = false;
       _rosterFirstDate = _inferredRosterFirstDate(detection.candidates.first);
       _rosterDateOverrides = const {};
       _rosterDatesConfirmed = false;
@@ -2483,10 +2494,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ? null
                   : _selectedEmployee?.identityValue,
             );
-      if (_processingCancelRequested) return;
+      if (!mounted || _processingCancelRequested) return;
       _setProcessingStage('Matching rows with saved schedule data');
       await _showPreview(preview, sourceName, sourceType);
-      if (mounted) {
+      if (mounted && !_processingCancelRequested) {
         setState(() {
           _pendingTableBytes = null;
           _pendingTableName = null;
@@ -2501,7 +2512,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         });
       }
     } on Object catch (error) {
-      if (mounted) {
+      if (mounted && !_processingCancelRequested) {
         setState(() {
           _error = _friendlyError(error);
         });
@@ -2526,14 +2537,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ScheduleImportSourceType sourceType,
   ) async {
     final existingItems = await ref.read(scheduleRepositoryProvider).getItems();
+    if (!mounted || _processingCancelRequested) return;
     final localLegends = await ref
         .read(workCodeLegendRepositoryProvider)
         .getItems();
+    if (!mounted || _processingCancelRequested) return;
     final reviewedProposals = [
       for (final proposal in preview.proposals)
         _withLocalLegendMeaning(proposal, localLegends),
     ];
-    if (!mounted) return;
     final append = _appendIncoming;
     final matchedRows = _matchExistingRows(reviewedProposals, existingItems);
     final coworkerResult = await _attachEmployeeRowCoworkers(
@@ -2541,7 +2553,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       preview.coworkerLinks,
       sourceName: sourceName,
     );
-    if (!mounted) return;
+    if (!mounted || _processingCancelRequested) return;
     _mergeBatchRows(coworkerResult.$1, [
       ...preview.notices,
       ...coworkerResult.$2,
@@ -3008,6 +3020,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     if (selected != null && mounted) {
       setState(() {
+        _suggestedRosterYear = false;
         _rosterFirstDate = DateTime(
           selected.year,
           selected.month,
@@ -3038,7 +3051,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ..._rosterDateOverrides,
         columnIndex: DateTime(selected.year, selected.month, selected.day),
       };
-      if (columnIndex == 0) _rosterFirstDate = _rosterDateOverrides[0];
+      if (columnIndex == 0) {
+        _suggestedRosterYear = false;
+        _rosterFirstDate = _rosterDateOverrides[0];
+      }
       _rosterDatesConfirmed = false;
       _partialRosterDatesAcknowledged = false;
       _rosterDateCoverageNotice = null;
@@ -5394,7 +5410,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (recoveredColumnCount > 0 || missingRosterDateCount > 0)
+                      if (_suggestedRosterYear && firstDate != null)
+                        Text(
+                          'Year suggested from the file name: ${firstDate.year}. Check before continuing.',
+                        ),
+                      if (recoveredColumnCount > 0 ||
+                          missingRosterDateCount > 0)
                         Text(
                           '${selectedTable.columns.length} date columns · $detectedColumnCount detected'
                           '${recoveredColumnCount > 0 ? ' · $recoveredColumnCount recovered' : ''}'
@@ -5491,6 +5512,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   _rosterDatesConfirmed = false;
                   _partialRosterDatesAcknowledged = false;
                   _rosterDateCoverageNotice = null;
+                  _suggestedRosterYear = false;
                   _rosterFirstDate = _inferredRosterFirstDate(
                     detection.candidates[_selectedRosterTable],
                   );
@@ -5667,7 +5689,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     _rosterDateCoverageNotice = partialDateCoverageMessage;
                     _step = _SmartImportStep.chooseStaff;
                   }),
-            child: const Text('Continue'),
+            child: Text(_suggestedRosterYear ? 'Confirm dates' : 'Continue'),
           ),
         ),
       ),
@@ -7254,6 +7276,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'rosterStaffSearch': _rosterStaffSearch,
     'showAllRosterStaffRows': _showAllRosterStaffRows,
     'rosterFirstDate': _rosterFirstDate?.toIso8601String(),
+    if (_suggestedRosterYear) 'suggestedRosterYear': true,
     'rosterDateOverrides': {
       for (final entry in _rosterDateOverrides.entries)
         entry.key.toString(): entry.value.toIso8601String(),
@@ -7414,6 +7437,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     _showAllRosterStaffRows = state['showAllRosterStaffRows'] == true;
     _rosterFirstDate = _draftDateTime(state['rosterFirstDate']);
+    _suggestedRosterYear = state['suggestedRosterYear'] == true;
     _rosterDateOverrides = {
       for (final entry in _draftMap(state['rosterDateOverrides']).entries)
         if (int.tryParse(entry.key) != null &&
