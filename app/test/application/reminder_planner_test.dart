@@ -24,6 +24,25 @@ void main() {
     final initial = planner.plan(items, now);
     expect(initial, hasLength(60));
     expect(initial.last.item.id, 'event-59');
+    final firstRefill = planner.window(items, now).refillAfter;
+    expect(firstRefill, isNotNull);
+    expect(firstRefill!, lessThan(const Duration(hours: 2)));
+    final next = planner.window(items, now.add(firstRefill));
+    expect(next.entries.last.item.id, 'event-60');
+    expect(next.refillAfter, isNotNull);
+    final sparse = planner.window(
+      items,
+      now.add(firstRefill + next.refillAfter!),
+    );
+    expect(sparse.entries.single.item.id, 'event-61');
+    expect(sparse.refillAfter, isNull);
+    expect(planner.window([], now).refillAfter, isNull);
+    expect(
+      planner.window([
+        items.last.copyWith(reminderMinutesBefore: null),
+      ], now).refillAfter,
+      isNull,
+    );
     final refreshed = planner.plan(items, now.add(const Duration(hours: 1)));
     expect(refreshed.last.item.id, 'event-60');
     expect(refreshed.map((entry) => entry.key).toSet(), hasLength(60));

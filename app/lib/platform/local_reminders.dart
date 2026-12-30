@@ -122,9 +122,30 @@ class ReminderPlanner {
     DateTime now, {
     Set<(String, CivilDate)> started = const {},
     bool studyDayBefore = false,
+  }) => window(
+    items,
+    now,
+    started: started,
+    studyDayBefore: studyDayBefore,
+  ).entries;
+
+  ({List<PlannedReminder> entries, Duration? refillAfter}) window(
+    List<ScheduleItem> items,
+    DateTime now, {
+    Set<(String, CivilDate)> started = const {},
+    bool studyDayBefore = false,
+    Iterable<PlannedReminder> checkIns = const [],
   }) {
     final today = CivilDate.fromDateTime(now);
-    final occurrences = engine.expand(items, today, today.addDays(horizonDays));
+    // A future alarm can belong to an earlier civil date in the event's
+    // original zone (up to two dates across the international date line).
+    // Keep the forward horizon unchanged and filter by trigger instant below.
+    final earliest = today.addDays(-2);
+    final occurrences = engine.expand(
+      items,
+      earliest.isValid ? earliest : const CivilDate(1, 1, 1),
+      today.addDays(horizonDays),
+    );
     final planned = <PlannedReminder>[];
     for (final occurrence in occurrences) {
       final item = occurrence.item;
@@ -157,8 +178,46 @@ class ReminderPlanner {
         );
       }
     }
+    planned.addAll(checkIns.where((entry) => entry.triggerAt.isAfter(now)));
     planned.sort((a, b) => a.triggerAt.compareTo(b.triggerAt));
-    return planned.take(maxPending).toList(growable: false);
+    Duration? refill;
+    if (planned.length > maxPending) {
+      // Wait for free slots, batching dense schedules while leaving most
+      // alarms queued as a buffer against OS deferral.
+      final batch = (planned.length - maxPending).clamp(1, maxPending ~/ 4);
+      refill =
+          planned[batch - 1].triggerAt.difference(now) +
+          const Duration(seconds: 10);
+    }
+    final last = today.addDays(horizonDays);
+    for (final item in items) {
+      if (item.isCompleted ||
+          item.reminderMinutesBefore == null ||
+          item.hasNoTime ||
+          item.timeZoneId == null) {
+        continue;
+      }
+      final recurrence = item.recurrence;
+      if (recurrence == null && item.startDate.compareTo(last) <= 0) continue;
+      if (recurrence?.until != null &&
+          recurrence!.until!.compareTo(last) <= 0) {
+        continue;
+      }
+      // A distant event needs no daily poll. Recheck established weekly
+      // series halfway through the current window, even across exceptions.
+      final day = item.startDate.compareTo(last) > 0
+          ? item.startDate.addDays(-horizonDays)
+          : today.addDays(horizonDays ~/ 2);
+      final boundary = now.isUtc
+          ? DateTime.utc(day.year, day.month, day.day)
+          : day.toDateTime();
+      final delay = boundary.difference(now) + const Duration(minutes: 5);
+      if (refill == null || delay < refill) refill = delay;
+    }
+    return (
+      entries: planned.take(maxPending).toList(growable: false),
+      refillAfter: refill,
+    );
   }
 }
 
@@ -241,6 +300,7 @@ class ReminderDestination {
 class LocalReminderService {
   LocalReminderService({
     FlutterLocalNotificationsPlugin? plugin,
+    this.onRefill,
     this.settingsBridge = const NotificationSettingsBridge(),
     this.hideSensitiveContent = false,
     this.use24HourTime,
@@ -252,6 +312,7 @@ class LocalReminderService {
   static const _channelName = 'Schedule reminders';
 
   final FlutterLocalNotificationsPlugin _plugin;
+  final Future<void> Function(Duration?)? onRefill;
   final NotificationSettingsBridge settingsBridge;
   bool hideSensitiveContent;
   bool? use24HourTime;
@@ -418,6 +479,7 @@ class LocalReminderService {
       for (final notification in ownedActive) {
         await _plugin.cancel(id: notification.id!, tag: notification.tag);
       }
+      await onRefill?.call(null);
       return;
     }
 
@@ -448,15 +510,14 @@ class LocalReminderService {
         cancelledIds.add(notification.id!);
       }
     }
-    final planned = [
-      ...planner.plan(
-        items,
-        instant,
-        started: started,
-        studyDayBefore: studyDayBefore,
-      ),
-      ...checkIns.values.where((alert) => alert.triggerAt.isAfter(instant)),
-    ]..sort((a, b) => a.triggerAt.compareTo(b.triggerAt));
+    final window = planner.window(
+      items,
+      instant,
+      started: started,
+      studyDayBefore: studyDayBefore,
+      checkIns: checkIns.values,
+    );
+    final planned = window.entries;
     final requestsByPayload = <String, PendingNotificationRequest>{
       for (final request in ownedPending)
         if (request.payload != null && !cancelledIds.contains(request.id))
@@ -465,7 +526,7 @@ class LocalReminderService {
     final expectedPayloads = <String>{};
     final expectedIds = <int, String>{};
     final exact = planned.isNotEmpty && await _exactAllowed(android);
-    for (final reminder in planned.take(ReminderPlanner.maxPending)) {
+    for (final reminder in planned) {
       final payload = '$_payloadPrefix${Uri.encodeComponent(reminder.key)}';
       expectedPayloads.add(payload);
       // PendingNotificationRequest omits Android's timing mode. Encode it
@@ -473,7 +534,8 @@ class LocalReminderService {
       // Keep the tap payload and occurrence identity unchanged.
       var base = _notificationId('v2:${reminder.key}');
       var salt = 0;
-      while (expectedIds.containsKey(base) && expectedIds[base] != reminder.key) {
+      while (expectedIds.containsKey(base) &&
+          expectedIds[base] != reminder.key) {
         base = _notificationId('v2:${reminder.key}#${++salt}');
       }
       expectedIds[base] = reminder.key;
@@ -481,7 +543,12 @@ class LocalReminderService {
       final old = requestsByPayload[payload];
       final title = _title(reminder.item);
       final body = _body(reminder);
-      if (old != null && old.id == id && old.title == title && old.body == body) continue;
+      if (old != null &&
+          old.id == id &&
+          old.title == title &&
+          old.body == body) {
+        continue;
+      }
       if (old != null) await _plugin.cancel(id: old.id);
       await _schedule(id, reminder, payload, title, body, exact);
     }
@@ -500,6 +567,7 @@ class LocalReminderService {
         await _plugin.cancel(id: request.id);
       }
     }
+    await onRefill?.call(window.refillAfter);
   }
 
   bool _dueReminderIsCurrent(

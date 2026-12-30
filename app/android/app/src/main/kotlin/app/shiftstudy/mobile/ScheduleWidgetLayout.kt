@@ -237,7 +237,8 @@ internal fun weekWidgetDays(
     val grouped = (events.asSequence() + projectedEvents.asSequence())
         .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
         .filter { !it.localDate.isBefore(monday) && !it.localDate.isAfter(sunday) }
-        .distinctBy { it.id to it.localDate }
+        // Work session and schedule item IDs come from independent tables.
+        .distinctBy { Triple(it.actualWork?.unscheduled == true, it.id, it.localDate) }
         .groupBy { it.localDate }
 
     return (0L..6L).map { offset ->
@@ -285,7 +286,11 @@ internal fun weekWidgetDaySummary(day: WeekWidgetDay): String {
 }
 
 internal fun weekWidgetTodayCount(days: List<WeekWidgetDay>, today: LocalDate): String {
-    val count = days.firstOrNull { it.date == today }?.events?.size ?: 0
+    val events = days.firstOrNull { it.date == today }?.events.orEmpty()
+    val count = events.size
+    if (events.any { it.event.actualWork?.unscheduled == true }) {
+        return if (count == 1) "1 session" else "$count items"
+    }
     return "$count ${if (count == 1) "event" else "events"}"
 }
 

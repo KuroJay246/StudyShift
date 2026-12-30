@@ -14,6 +14,8 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules">
+        <service android:name=".ReminderRefillJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".UpdateDownloadService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="false" />
         <activity

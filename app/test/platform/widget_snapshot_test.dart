@@ -132,6 +132,55 @@ void main() {
     expect(overnight['today'], hasLength(1));
   });
 
+  test('week agenda retains unscheduled history without creating shifts', () {
+    WorkSession session(String id, int day, int hour) {
+      final end = DateTime.utc(2027, 1, day, hour + 1);
+      return WorkSession(
+        id: id,
+        occurrenceDate: CivilDate(2027, 1, day),
+        title: 'Private title',
+        employerName: 'Private employer',
+        category: WorkCategory.shift,
+        intervals: [
+          WorkSessionInterval(
+            startedAt: DateTime.utc(2027, 1, day, hour),
+            endedAt: end,
+          ),
+        ],
+        completedAt: end,
+      );
+    }
+
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: const [],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime.utc(2027, 1, 5, 8),
+      workSessions: [
+        session('previous-sunday', 3, 10),
+        session('first', 4, 10),
+        session('second', 4, 12),
+      ],
+    );
+    final data = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    final week = data['week'] as List;
+    expect(week.map((row) => row['id']), unorderedEquals(['first', 'second']));
+    for (final row in week) {
+      expect(row['localDate'], '2027-01-04');
+      expect(row['kind'], 'work');
+      expect(row['title'], 'Unscheduled work');
+      expect(row['intervals'], isEmpty);
+      expect(row['actualWork']['unscheduled'], isTrue);
+      expect(row['actualWork']['state'], 'completed');
+    }
+    expect(snapshot.encode(), isNot(contains('Private')));
+    expect(data['workSummary']['unscheduledActualMinutes'], 120);
+    expect(data['workSummary']['workedShiftCount'], 0);
+    expect(data['today'], isEmpty);
+    expect(data['upcoming'], isEmpty);
+    expect(data['next'], isNull);
+    expect(data['actualWorkSessions'], isEmpty);
+  });
+
   test('week widget projection includes the full local Monday to Sunday range', () {
     final monday = CivilDate(2026, 12, 7);
     final mondayShift = ScheduleItem(

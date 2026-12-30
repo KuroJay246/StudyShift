@@ -150,6 +150,7 @@ if (-not $profileInstaller -or (Get-AndroidAttribute $profileInstaller 'permissi
 foreach ($privateName in @(
     "$expectedComponentNamespace.ScheduleWidgetRefreshReceiver",
     "$expectedComponentNamespace.ScheduledNotificationRecoveryReceiver",
+    "$expectedComponentNamespace.ReminderRefillJob",
     "$expectedComponentNamespace.UpdateInstallStatusReceiver",
     "$expectedComponentNamespace.UpdateDownloadService",
     "$expectedComponentNamespace.ScheduleOcrService",
@@ -161,6 +162,9 @@ foreach ($privateName in @(
 }
 
 $dynamicPermissionName = "$expectedApplicationId.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+if ((Get-AndroidAttribute $componentsByName["$expectedComponentNamespace.ReminderRefillJob"] 'permission') -cne 'android.permission.BIND_JOB_SERVICE') {
+    throw 'Reminder replenishment requires Android JobScheduler binding.'
+}
 $dynamicPermission = @($manifest.SelectNodes('/manifest/permission') | Where-Object { (Get-AndroidAttribute $_ 'name') -ceq $dynamicPermissionName }) | Select-Object -First 1
 if (-not $dynamicPermission -or (Get-AndroidAttribute $dynamicPermission 'protectionLevel') -cne 'signature') {
     throw 'The AndroidX dynamic-receiver permission must remain signature-protected.'

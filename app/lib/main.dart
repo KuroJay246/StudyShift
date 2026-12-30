@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'application/dependencies.dart';
 import 'application/usage_count.dart';
 import 'platform/background_update.dart';
+import 'platform/reminder_refill.dart';
 import 'data/preferences_repository.dart';
 import 'platform/startup_appearance_bridge.dart';
 import 'platform/secure_screen_bridge.dart';
@@ -16,6 +17,9 @@ import 'presentation/app.dart';
 import 'presentation/app_theme.dart';
 import 'presentation/app_update_launch_check.dart';
 import 'presentation/startup_launch_gate.dart';
+
+@pragma('vm:entry-point')
+Future<void> refillStudyShiftReminders() => runReminderRefill();
 
 @pragma('vm:entry-point')
 Future<void> downloadStudyShiftUpdate(List<String> args) =>

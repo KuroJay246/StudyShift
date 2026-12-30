@@ -671,6 +671,45 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun weeklyWorkTotalsExpireOnMondayButForwardAgendaKeepsItsProjection() {
+        val sunday = LocalDate.parse("2027-01-03")
+        val monday = sunday.plusDays(1)
+        val work = ScheduleWidgetConfigureActivity.TYPE_WORK_SUMMARY
+        val week = ScheduleWidgetConfigureActivity.TYPE_WEEK
+        fun stale(type: Int, saved: LocalDate, today: LocalDate, schema: Int = 8) =
+            isWidgetSnapshotStale(type, schema, today, saved, saved.plusDays(30))
+
+        assertTrue(stale(work, sunday, monday))
+        assertEquals(false, stale(week, sunday, monday))
+        assertEquals(false, stale(work, sunday.minusDays(6), sunday))
+        assertEquals(false, stale(work, monday, monday))
+        assertTrue(stale(work, monday, sunday))
+        assertTrue(stale(week, sunday, monday, schema = 4))
+        assertTrue(stale(week, sunday, sunday.plusDays(31)))
+    }
+
+    @Test
+    fun weekKeepsUnscheduledWorkDistinctFromRosterIdsAndOtherFilters() {
+        val monday = LocalDate.parse("2027-01-04")
+        val unscheduled = ScheduleWidgetEvent(
+            id = "synthetic-id", kind = "work", title = widgetUnscheduledWorkTitle(),
+            localDate = monday, isDayOff = false, intervals = emptyList(),
+            actualWork = WidgetActualWork(60, "completed", unscheduled = true),
+        )
+        val shift = unscheduled.copy(title = "Shift", actualWork = null, intervals = listOf(ScheduleWidgetInterval(1, 40)))
+        val events = listOf(unscheduled, unscheduled)
+        val work = weekWidgetDays(events, monday, 100, ScheduleWidgetConfigureActivity.CONTENT_WORK)
+        assertEquals("Unscheduled work · Completed", weekWidgetDaySummary(work.first()))
+        assertEquals("1 session", weekWidgetTodayCount(work, monday))
+        assertEquals("1 of 1 completed", weekWidgetTotalCount(work))
+        val all = weekWidgetDays(events, monday, 100, ScheduleWidgetConfigureActivity.CONTENT_ALL, listOf(shift))
+        assertEquals("1 of 2 completed", weekWidgetTotalCount(all))
+        assertEquals("2 items", weekWidgetTodayCount(all, monday))
+        val study = weekWidgetDays(events, monday, 100, ScheduleWidgetConfigureActivity.CONTENT_STUDY)
+        assertTrue(study.first().events.isEmpty())
+    }
+
+    @Test
     fun weekPlannerRetainsCompletedEventsAndRollsIntoProjectedWeek() {
         val monday = LocalDate.parse("2026-12-07")
         val events = listOf(

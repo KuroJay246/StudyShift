@@ -341,6 +341,7 @@ class WidgetSnapshot {
     'week': [
       for (final entry in week)
         _occurrenceMap(entry.occurrence, entry.resolution),
+      ..._unscheduledWeekHistory(),
     ],
     'month':
         '${generatedAt.year}-${generatedAt.month.toString().padLeft(2, '0')}',
@@ -349,6 +350,29 @@ class WidgetSnapshot {
   };
 
   String encode() => jsonEncode(toJsonMap());
+
+  // Week can show actual sessions without turning them into roster entries.
+  // Keep personal titles, employer details and session intervals out of it.
+  Iterable<Map<String, Object>> _unscheduledWeekHistory() sync* {
+    final day = CivilDate.fromDateTime(generatedAt);
+    final monday = day.addDays(1 - day.weekday);
+    for (final session in workSessions) {
+      if (session.scheduleItemId != null ||
+          session.occurrenceDate.compareTo(monday) < 0 ||
+          session.occurrenceDate.compareTo(day) > 0) {
+        continue;
+      }
+      yield {
+        'id': session.id,
+        'localDate': session.occurrenceDate.toString(),
+        'kind': 'work',
+        'title': 'Unscheduled work',
+        'intervals': const [],
+        'isCompleted': session.isCompleted,
+        'actualWork': _workSessionMap(session),
+      };
+    }
+  }
 
   Map<String, Object?> _occurrenceMap(
     EventOccurrence occurrence,

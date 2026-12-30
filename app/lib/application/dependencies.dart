@@ -30,6 +30,7 @@ import '../platform/widget_launch_destination.dart';
 import '../platform/device_time_zone.dart';
 import '../platform/approximate_location_bridge.dart';
 import '../platform/local_reminders.dart';
+import '../platform/reminder_refill.dart';
 import 'schedule_queries.dart';
 import 'day_availability.dart';
 
@@ -294,7 +295,7 @@ final widgetSnapshotSyncProvider = Provider<void>((ref) {
 final localReminderServiceProvider = Provider<LocalReminderService>(
   // Start redacted until persisted preferences load to avoid briefly queuing
   // sensitive alert text during startup.
-  (ref) => LocalReminderService(hideSensitiveContent: true),
+  (ref) => LocalReminderService(hideSensitiveContent: true, onRefill: scheduleReminderRefill),
 );
 
 final reminderDestinationsProvider = StreamProvider<ReminderDestination>(
@@ -311,13 +312,9 @@ final localReminderSyncProvider = Provider<void>((ref) {
   final sessions = ref.watch(workSessionsProvider).asData?.value;
   final items = ref.watch(scheduleItemsProvider).asData?.value;
   if (preferences == null || sessions == null || items == null) return;
-  service.hideSensitiveContent =
-      preferences.hideSensitiveNotificationContent ?? false;
-  service.use24HourTime = preferences.use24HourTime;
-  service.shiftCheckIns = preferences.shiftCheckIns;
-  service.studyDayBefore = preferences.studyDayBefore;
-  service.sessions = sessions;
-  service.defaultEmployerName = preferences.personalization.work.workplace;
+  configureReminderService(service, preferences, sessions);
+  bindReminderRefill(() => service.reconcile(items));
+  ref.onDispose(() => bindReminderRefill(null));
 
   void refresh() {
     unawaited(

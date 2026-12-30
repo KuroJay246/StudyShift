@@ -111,8 +111,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        ReminderRefillJob.detach(flutterEngine)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ReminderRefillJob.attach(applicationContext, flutterEngine)
         // Release builds can encounter a stale, ignored GeneratedPluginRegistrant
         // left by an older Flutter/plugin resolution. Register required Android
         // plugins as a guarded fallback so storage and encryption still work;

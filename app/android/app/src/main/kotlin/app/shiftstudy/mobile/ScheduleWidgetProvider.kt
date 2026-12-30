@@ -62,6 +62,20 @@ internal fun isMonthWidgetToday(date: LocalDate, today: LocalDate): Boolean =
 
 internal fun isSupportedWidgetSnapshotSchema(version: Int): Boolean = version in 4..8
 
+internal fun isWidgetSnapshotStale(
+    widgetType: Int,
+    schemaVersion: Int,
+    today: LocalDate,
+    coverageStart: LocalDate,
+    coverageEnd: LocalDate,
+): Boolean =
+    today.isBefore(coverageStart) || today.isAfter(coverageEnd) ||
+        (schemaVersion < 5 && today != coverageStart) ||
+        // Only the agenda can roll forward from projected events. Work totals
+        // are a single Monday–Sunday aggregate calculated when Dart publishes.
+        (widgetType == ScheduleWidgetConfigureActivity.TYPE_WORK_SUMMARY &&
+            today.isAfter(coverageStart.plusDays(7L - coverageStart.dayOfWeek.value)))
+
 internal fun monthWidgetCells(year: Int, month: Int): List<LocalDate?> {
     val first = LocalDate.of(year, month, 1)
     val leading = first.dayOfWeek.value - 1
@@ -467,8 +481,7 @@ internal object ScheduleWidgetViews {
         // displaying yesterday's count or next event. Older projections only
         // describe today's list and must not be guessed across a date change.
         val stale = coverageStart == null || coverageEnd == null ||
-            today.isBefore(coverageStart) || today.isAfter(coverageEnd) ||
-            (schemaVersion < 5 && today != coverageStart)
+            isWidgetSnapshotStale(widgetType, schemaVersion, today, coverageStart, coverageEnd)
         val nowMillis = Instant.now().toEpochMilli()
         val weekProjection = content?.optJSONArray("week")
         val dayStart = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
