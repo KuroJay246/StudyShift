@@ -9,14 +9,30 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
     private var stopUpdates: (() -> Unit)? = null
     private var finished = false
 
-    fun start(stop: () -> Unit, register: () -> Unit) {
+    private var fallback: (() -> Unit)? = null
+
+    fun start(stop: () -> Unit, fallback: (() -> Unit)? = null, register: () -> Unit) {
         stopUpdates = stop
+        this.fallback = fallback
+        attempt(register)
+    }
+
+    // Only an unusable provider response can advance to another provider.
+    // Both attempts share the same timeout and foreground cancellation.
+    fun unavailable() {
+        if (finished || stopUpdates == null) return
+        val next = fallback
+        fallback = null
+        if (next == null) fail() else attempt(next)
+    }
+
+    private fun attempt(register: () -> Unit) {
         try {
             register()
         } catch (_: SecurityException) {
             fail("location_permission_denied")
         } catch (_: IllegalArgumentException) {
-            fail()
+            unavailable()
         }
     }
 
@@ -39,6 +55,7 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
     private fun detach() {
         val stop = stopUpdates ?: return
         stopUpdates = null
+        fallback = null
         // Android may have revoked access or removed the provider during cleanup.
         try {
             stop()

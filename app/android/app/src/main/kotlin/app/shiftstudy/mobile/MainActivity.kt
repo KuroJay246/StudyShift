@@ -1062,12 +1062,16 @@ class MainActivity : FlutterActivity() {
             add(LocationManager.PASSIVE_PROVIDER)
         }
         val provider = try {
-            providers.firstOrNull(manager::isProviderEnabled)
+            providers.firstOrNull { candidate ->
+                try {
+                    manager.isProviderEnabled(candidate)
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            }
         } catch (_: SecurityException) {
             result.error("location_permission_denied", "Approximate location permission was denied.", null)
             return
-        } catch (_: IllegalArgumentException) {
-            null
         }
         if (provider == null) {
             result.error("location_unavailable", "Turn on device location or choose a place manually.", null)
@@ -1086,13 +1090,13 @@ class MainActivity : FlutterActivity() {
         if (following) cancelForegroundFix = { request.fail() }
 
         fun respond(location: Location?) {
-            if (!request.takeFix()) return
             if (location == null || !isFreshWeatherFix(
                     location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
                 )
             ) {
-                request.fail()
+                request.unavailable()
             } else {
+                if (!request.takeFix()) return
                 resolveApproximateAreaName(location) { areaName ->
                     val response = mutableMapOf<String, Any>(
                         "latitude" to location.latitude,
@@ -1112,14 +1116,30 @@ class MainActivity : FlutterActivity() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val signal = android.os.CancellationSignal()
+            var signal = android.os.CancellationSignal()
             val timeout = Runnable { request.fail("location_timeout") }
-            request.start(stop = {
-                locationHandler.removeCallbacks(timeout)
-                signal.cancel()
-            }) {
+            val fallback: (() -> Unit)? = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                provider == LocationManager.FUSED_PROVIDER
+            ) {
+                {
+                    if (foreground && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        signal = android.os.CancellationSignal()
+                        manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER, signal, mainExecutor, ::respond)
+                    } else {
+                        request.fail()
+                    }
+                }
+            } else null
+            request.start(
+                stop = {
+                    locationHandler.removeCallbacks(timeout)
+                    signal.cancel()
+                },
+                fallback = fallback,
+            ) {
                 locationHandler.postDelayed(timeout, 12_000)
-                manager.getCurrentLocation(provider, signal, mainExecutor) { respond(it) }
+                manager.getCurrentLocation(provider, signal, mainExecutor, ::respond)
             }
             return
         }

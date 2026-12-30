@@ -63,6 +63,55 @@ class WeatherFixTest {
     }
 
     @Test
+    fun unusableFixAllowsOneAlternativeBeforeTheOriginalDeadline() {
+        val replies = mutableListOf<String>()
+        var stops = 0
+        var attempts = 0
+        val request = WeatherFixRequest { replies.add(it) }
+        request.start(stop = { stops++ }, fallback = { attempts++ }) {}
+        request.unavailable()
+        assertEquals(1, attempts)
+        assertEquals(0, stops)
+        assertTrue(request.takeFix())
+        request.unavailable()
+        request.finish { replies.add("success") }
+        request.fail("location_timeout")
+        assertEquals(1, stops)
+        assertEquals(listOf("success"), replies)
+    }
+
+    @Test
+    fun bothProvidersUnavailableOrPermissionRevokedDuringFallback() {
+        for (denied in listOf(false, true)) {
+            val errors = mutableListOf<String>()
+            var attempts = 0
+            val request = WeatherFixRequest { errors.add(it) }
+            request.start(stop = {}, fallback = {
+                attempts++
+                if (denied) throw SecurityException()
+            }) { throw IllegalArgumentException() }
+            request.unavailable()
+            request.unavailable()
+            assertEquals(1, attempts)
+            assertEquals(listOf(if (denied) "location_permission_denied" else "location_unavailable"), errors)
+        }
+    }
+
+    @Test
+    fun cancellationTimeoutAndPermissionDenialNeverTriggerAnotherLookup() {
+        for (reason in listOf("location_timeout", "location_unavailable", "location_permission_denied")) {
+            val errors = mutableListOf<String>()
+            val request = WeatherFixRequest { errors.add(it) }
+            request.start(stop = {}, fallback = { error("unexpected retry") }) {
+                if (reason == "location_permission_denied") throw SecurityException()
+            }
+            request.fail(reason)
+            request.unavailable()
+            assertEquals(listOf(reason), errors)
+        }
+    }
+
+    @Test
     fun rejectsStaleAndInvalidLocationAfterTravel() {
         val now = 1_000_000_000_000L
         assertTrue(isFreshWeatherFix(now - 60_000_000_000L, now))

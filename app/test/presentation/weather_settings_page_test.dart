@@ -549,6 +549,77 @@ void main() {
     expect(moved.weatherSnapshotJson, contains('North'));
   });
 
+  testWidgets('one-time fix failure clears on a follow retry', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final retry = Completer<Map<String, Object?>>();
+    var follows = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getApproximateLocation') {
+        throw PlatformException(code: 'location_timeout');
+      }
+      expect(call.method, 'getForegroundLocation');
+      if (++follows == 1) {
+        throw PlatformException(code: 'location_unavailable');
+      }
+      return retry.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final preferences = PreferencesRepository(db);
+    await preferences.setWeatherEnabled(true);
+    await preferences.setWeatherFollowLocation(true);
+    final service = _WeatherService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(db.close);
+            return db;
+          }),
+          openMeteoWeatherServiceProvider.overrideWith((ref) => service),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final once = find.widgetWithText(ListTile, 'Use my location');
+    await tester.tap(once);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use location'));
+    await tester.pumpAndSettle();
+    final oldError = find.textContaining('could not get a location fix');
+    expect(oldError, findsOneWidget);
+
+    await tester.tap(find.byTooltip('Refresh forecast'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Checking your area…'), findsOneWidget);
+    expect(oldError, findsNothing);
+    expect(tester.widget<ListTile>(once).onTap, isNull);
+    expect(
+      tester
+          .widget<ListTile>(find.widgetWithText(ListTile, 'Search for a place'))
+          .onTap,
+      isNotNull,
+    );
+
+    retry.complete({'latitude': 12.5, 'longitude': -58.5, 'areaName': 'North'});
+    await tester.pumpAndSettle();
+    expect(oldError, findsNothing);
+    expect(find.text('North'), findsWidgets);
+    expect(tester.widget<ListTile>(once).onTap, isNotNull);
+    expect(follows, 2);
+    expect(service.forecasts, 1);
+    final saved = await preferences.load();
+    expect(saved.weatherFollowLocation, isTrue);
+    expect(saved.weatherLocationJson, isNull);
+  });
+
   testWidgets('an unavailable location explains the manual fallback', (
     tester,
   ) async {

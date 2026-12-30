@@ -27,6 +27,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   bool _searching = false;
   bool _saving = false;
   String? _message;
+  String? _oneTimeError;
 
   @override
   void dispose() {
@@ -62,6 +63,16 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         : _decodeSavedLocation(locationJson);
     final forecast = reading?.isLoading == true ? null : reading?.asData?.value;
     final checkingArea = following && reading?.isLoading == true;
+    // A new follow attempt supersedes an earlier one-time lookup error.
+    // Search and save errors belong to separate actions and must survive.
+    if (following) {
+      ref.listen(weatherReadingProvider, (_, next) {
+        if (next.isLoading && _oneTimeError != null) {
+          setState(() => _oneTimeError = null);
+        }
+      });
+    }
+    final message = _message ?? _oneTimeError;
     final locationGuidance = following && !checkingArea
         ? _locationGuidance(reading?.error)
         : null;
@@ -92,6 +103,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
               onChanged: _saving
                   ? null
                   : (value) async {
+                      setState(() => _oneTimeError = null);
                       await ref
                           .read(preferencesRepositoryProvider)
                           .setWeatherEnabled(value);
@@ -188,7 +200,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                           ),
                         )
                       : const Icon(Icons.chevron_right_rounded),
-                  onTap: _saving ? null : _useCurrentLocation,
+                  enabled: !_saving && !checkingArea,
+                  onTap: _saving || checkingArea ? null : _useCurrentLocation,
                 ),
                 const Divider(height: 1),
                 ListTile(
@@ -210,10 +223,10 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
               ],
             ),
           ),
-          if (_message != null) ...[
+          if (message != null) ...[
             const SizedBox(height: 8),
             Text(
-              _message!,
+              message,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
@@ -414,6 +427,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       ),
     );
     if (entered == null || !mounted) return;
+    _oneTimeError = null;
     if (entered.length < 2) {
       setState(() => _message = 'Enter at least two characters.');
       return;
@@ -464,6 +478,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     setState(() {
       _saving = true;
       _message = null;
+      _oneTimeError = null;
     });
     try {
       final repository = ref.read(preferencesRepositoryProvider);
@@ -534,6 +549,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     setState(() {
       _saving = true;
       _message = null;
+      _oneTimeError = null;
     });
     try {
       final repository = ref.read(preferencesRepositoryProvider);
@@ -591,6 +607,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     setState(() {
       _saving = true;
       _message = null;
+      _oneTimeError = null;
     });
     try {
       final place = await ref
@@ -611,12 +628,12 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
             'Could not use the device location. Choose a place manually '
                 'or try again.',
         };
-        setState(() => _message = message);
+        setState(() => _oneTimeError = message);
       }
     } on FormatException {
       if (mounted) {
         setState(
-          () => _message =
+          () => _oneTimeError =
               'The device returned an invalid location. '
               'You can choose a place manually.',
         );
@@ -630,6 +647,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     setState(() {
       _saving = true;
       _message = null;
+      _oneTimeError = null;
     });
     try {
       final repository = ref.read(preferencesRepositoryProvider);
