@@ -827,6 +827,7 @@ END:VCALENDAR''';
       await tester.ensureVisible(worker);
       await tester.tap(worker);
       await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isFalse);
       expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
       expect(await ScheduleRepository(database).getItems(), isEmpty);
     });
@@ -2823,6 +2824,81 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
     },
   );
 
+  testWidgets('competing roster codes need a single explicit choice', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final tokens = [
+      for (final entry in [
+        ('Mar 1, 2032', .25, .1),
+        ('Mar 2, 2032', .45, .1),
+        ('Mar 3, 2032', .65, .1),
+        ('Example Worker', .02, .2),
+        ('G5', .25, .2),
+        ('C5', .25, .2),
+        ('OFF', .45, .2),
+        ('OFF', .65, .2),
+      ])
+        {
+          'text': entry.$1,
+          'left': entry.$2,
+          'top': entry.$3,
+          'right': entry.$2 + .08,
+          'bottom': entry.$3 + .02,
+          'page': 0,
+        },
+    ];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(fileChannel, (call) async {
+      expect(call.method, 'openImport');
+      return {
+        'name': 'example-roster.pdf',
+        'text':
+            'Mar 1, 2032 Mar 2, 2032 Mar 3, 2032\nExample Worker G5 C5 OFF OFF',
+        'tokens': jsonEncode(tokens),
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Example Worker');
+    await tester.tap(find.byKey(const ValueKey('correct-roster-staff-name-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('save-roster-staff-name-correction')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    await showBuildRosterReview(tester);
+    await openImportSection(tester, 'smart-import-group-issues');
+    final check = find.byKey(const ValueKey('correct-roster-cell-0'));
+    await ensureImportListVisible(tester, check);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    final next = find.byKey(const ValueKey('confirm-roster-cell-correction'));
+    final choice = find.byKey(const ValueKey('roster-reading-G5'));
+    expect(choice, findsOneWidget);
+    expect(tester.widget<FilledButton>(next).onPressed, isNull);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('roster-cell-correction-code'));
+    expect(tester.widget<TextFormField>(field).controller!.text, 'G5');
+    expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
   testWidgets('positioned partial roster OCR enters guided row review', (
     tester,
   ) async {
@@ -3134,11 +3210,14 @@ Taylor Reed
 
   for (final (excludeAfterCorrection, manualCode) in <(bool, bool)>[
     (false, false),
+    (false, true),
     (true, false),
     (true, true),
   ]) {
     testWidgets(
-      manualCode
+      manualCode && !excludeAfterCorrection
+          ? 'confirming a corrected coloured cell saves its new directory code'
+          : manualCode
           ? 'excluding a corrected coloured cell drops its temporary code definition'
           : excludeAfterCorrection
           ? 'excluding a corrected coloured cell removes its shift proposal'
@@ -3311,12 +3390,15 @@ Taylor Reed
           hasLength(excludeAfterCorrection ? 0 : 1),
         );
         if (manualCode) {
-          expect(
-            (await WorkCodeLegendRepository(
-              database,
-            ).getItems()).where((item) => item.code == 'A1'),
-            isEmpty,
-          );
+          final definitions = (await WorkCodeLegendRepository(
+            database,
+          ).getItems()).where((item) => item.code == 'A1');
+          if (excludeAfterCorrection) {
+            expect(definitions, isEmpty);
+          } else {
+            expect(definitions, hasLength(1));
+            expect(definitions.single.timeWindows, hasLength(1));
+          }
         }
         expect(tester.takeException(), isNull);
       },

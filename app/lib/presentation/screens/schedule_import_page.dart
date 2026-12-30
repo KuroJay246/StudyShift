@@ -209,7 +209,10 @@ class _RosterCellVisualConfirmationDialog extends StatelessWidget {
 class _RosterCellCorrectionDialogState
     extends State<_RosterCellCorrectionDialog> {
   late final TextEditingController _codeController = TextEditingController(
-    text: widget.review.rawCode.trim(),
+    // Competing OCR readings are evidence, never one combined code.
+    text: widget.review.alternatives.length > 1
+        ? ''
+        : widget.review.rawCode.trim(),
   );
 
   String get _enteredCode => _codeController.text;
@@ -368,7 +371,7 @@ class _RosterNameCorrectionDialogState
           TextFormField(
             key: const ValueKey('roster-staff-name-correction'),
             controller: _nameController,
-            autofocus: widget.alternatives.isEmpty,
+            autofocus: widget.initialName.trim().isEmpty,
             textCapitalization: TextCapitalization.words,
             decoration: const InputDecoration(
               labelText: 'Name as shown on the roster',
@@ -387,7 +390,10 @@ class _RosterNameCorrectionDialogState
         key: const ValueKey('save-roster-staff-name-correction'),
         onPressed: _enteredName.trim().isEmpty
             ? null
-            : () => Navigator.of(context).pop(_enteredName.trim()),
+            : () {
+                FocusScope.of(context).unfocus();
+                Navigator.of(context).pop(_enteredName.trim());
+              },
         child: const Text('Save name'),
       ),
     ],
@@ -4142,17 +4148,23 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final sourceKey = _sourceName ?? '';
       final priorSourceDefinitions =
           _rosterLegendProposalsBySource[sourceKey] ?? const <WorkCodeLegend>[];
-      if (priorSourceDefinitions.any(
-            (entry) =>
-                entry.id == manualDefinitionId ||
-                entry.id == legacyManualDefinitionId,
-          ) ||
-          createdDefinitionForCell) {
+      bool belongsToCell(String id) =>
+          id == manualDefinitionId || id == legacyManualDefinitionId;
+      // Confirming a colour can reuse the times just entered for this cell.
+      // Keep that draft and the user's choice to save it in the directory.
+      final reusesCellDraft =
+          !createdDefinitionForCell &&
+          selectedDefinition != null &&
+          belongsToCell(selectedDefinition.id) &&
+          priorSourceDefinitions.any(
+            (entry) => entry.id == selectedDefinition.id,
+          );
+      if (createdDefinitionForCell ||
+          (!reusesCellDraft &&
+              priorSourceDefinitions.any((entry) => belongsToCell(entry.id)))) {
         _rosterLegendProposalsBySource[sourceKey] = [
           for (final entry in priorSourceDefinitions)
-            if (entry.id != manualDefinitionId &&
-                entry.id != legacyManualDefinitionId)
-              entry,
+            if (!belongsToCell(entry.id)) entry,
           if (createdDefinitionForCell && selectedDefinition != null)
             selectedDefinition,
         ];
@@ -4161,12 +4173,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             ...definitions,
         ];
         _selectedRosterLegendIds = {
-          ..._selectedRosterLegendIds.where(
-            (id) => id != manualDefinitionId && id != legacyManualDefinitionId,
-          ),
+          for (final id in _selectedRosterLegendIds)
+            if (!belongsToCell(id)) id,
         };
       }
-      if (selectedDefinition != null &&
+      if (!reusesCellDraft &&
+          selectedDefinition != null &&
           _rosterLegendProposals.any(
             (entry) => entry.id == selectedDefinition.id,
           )) {
@@ -5751,6 +5763,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
     final currentTable = detection.candidates[_selectedRosterTable];
     if (rowIndex < 0 || rowIndex >= currentTable.rows.length) return;
+    // Prevent search from reclaiming the keyboard when the dialog closes.
+    FocusScope.of(context).unfocus();
     final rowToCorrect = currentTable.rows[rowIndex];
     final alternatives = rowToCorrect.nameConflicts
         .expand((conflict) => conflict.alternatives)
@@ -5767,6 +5781,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     final name = correctedName?.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (name == null || name.isEmpty || !mounted) return;
+    // The route can restore the last search focus after the dialog pops.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        FocusScope.of(context).unfocus();
+      }
+    });
     final rows = [...currentTable.rows];
     final row = rows[rowIndex];
     rows[rowIndex] = RosterGridRow(
@@ -5922,6 +5942,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               groupValue: _selectedRosterRow,
               onChanged: (value) {
                 if (_loading || _saving) return;
+                FocusScope.of(context).unfocus();
                 setState(() => _selectedRosterRow = value);
               },
               child: Column(
