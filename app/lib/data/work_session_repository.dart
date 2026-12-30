@@ -4,7 +4,9 @@ import 'dart:math';
 import 'package:drift/drift.dart';
 
 import '../domain/schedule.dart';
+import '../domain/schedule_engine.dart';
 import '../domain/work_session.dart';
+import 'roster_review_snapshot.dart';
 import 'schedule_database.dart';
 import 'schedule_repository.dart';
 import 'work_overtime_repository.dart';
@@ -50,11 +52,13 @@ class WorkSessionRepository {
     return rows.isEmpty ? null : _fromRow(rows.single);
   }
 
-  /// Repeated starts return the existing occurrence session, never a duplicate.
+  /// Normal repeat taps reuse the saved session. A reviewed continuous start
+  /// must still refer to an unstarted, unchanged split occurrence.
   Future<WorkSession> startScheduled(
     ScheduleItem shift,
     CivilDate date, {
     required DateTime startedAt,
+    DateTime? continuousThrough,
   }) async {
     if (shift.kind != ScheduleKind.work ||
         (shift.workCategory != WorkCategory.shift &&
@@ -69,19 +73,30 @@ class WorkSessionRepository {
     return database.transaction(() async {
       final current = await getForOccurrence(shift.id, date);
       if (current != null) {
+        if (continuousThrough != null) {
+          throw const FormatException(
+            'Work has already started for this shift. Review the saved session.',
+          );
+        }
         return current;
       }
-      await _ensureNoOtherActiveSession();
+      if (continuousThrough != null) {
+        await _checkContinuousStart(shift, date, startedAt, continuousThrough);
+      }
+      await _ensureNoOtherActiveSession(
+        continuousStart: startedAt,
+        continuousThrough: continuousThrough,
+      );
       final session = WorkSession(
         id: _newId(),
         scheduleItemId: shift.id,
         occurrenceDate: date,
         title: shift.title,
         category: shift.workCategory!,
-        employerName: shift.employerName,
-        code: shift.code,
-        timeZoneId: shift.timeZoneId,
-        supervisorName: shift.supervisorName,
+        employerName: _optional(shift.employerName),
+        code: _optional(shift.code),
+        timeZoneId: _optional(shift.timeZoneId),
+        supervisorName: _optional(shift.supervisorName),
         coworkers: shift.coworkers,
         intervals: [WorkSessionInterval(startedAt: startedAt)],
       );
@@ -481,12 +496,65 @@ class WorkSessionRepository {
           shift.workCategory == WorkCategory.callOut) &&
       !shift.hasNoTime;
 
-  Future<void> _ensureNoOtherActiveSession() async {
-    final active = (await getAll()).where((session) => session.isActive);
-    if (active.isNotEmpty) {
+  Future<void> _checkContinuousStart(
+    ScheduleItem shift,
+    CivilDate date,
+    DateTime start,
+    DateTime through,
+  ) async {
+    final saved = (await ScheduleRepository(
+      database,
+    ).getItems()).where((item) => item.id == shift.id).singleOrNull;
+    if (saved == null ||
+        saved.isCompleted ||
+        jsonEncode(encodeReviewedItem(saved)) !=
+            jsonEncode(encodeReviewedItem(shift)) ||
+        (await WorkOvertimeRepository(
+              database,
+            ).getForOccurrence(shift.id, date))?.isCompleted ==
+            true) {
+      throw const FormatException(
+        'This shift has changed or is complete. Review it before starting work.',
+      );
+    }
+    final resolved = const ScheduleEngine().resolveOccurrence(
+      EventOccurrence(item: saved, date: date),
+    );
+    if (!through.isUtc ||
+        !through.isAfter(start) ||
+        resolved.issues.isNotEmpty ||
+        resolved.intervals.length < 2 ||
+        !resolved.intervals.first.start.isAtSameMomentAs(start) ||
+        through.isAfter(resolved.intervals.last.end)) {
+      throw const FormatException(
+        'Check the start and current time for this split shift.',
+      );
+    }
+  }
+
+  Future<void> _ensureNoOtherActiveSession({
+    DateTime? continuousStart,
+    DateTime? continuousThrough,
+  }) async {
+    final sessions = await getAll();
+    if (sessions.any((session) => session.isActive)) {
       throw const FormatException(
         'Finish or pause the active work session before starting another.',
       );
+    }
+    if (continuousStart == null || continuousThrough == null) return;
+    for (final session in sessions) {
+      for (final interval in session.intervals) {
+        final end = interval.endedAt;
+        if (end != null &&
+            end.isAfter(interval.startedAt) &&
+            end.isAfter(continuousStart) &&
+            interval.startedAt.isBefore(continuousThrough)) {
+          throw const FormatException(
+            'Other recorded work overlaps this time. Check your work history.',
+          );
+        }
+      }
     }
   }
 

@@ -11,6 +11,194 @@ import 'package:shift_study/domain/work_session.dart';
 import 'package:shift_study/domain/work_session_projection.dart';
 
 void main() {
+  group('scheduled work start safeguards', () {
+    const date = CivilDate(2032, 5, 3);
+    DateTime at(int hour) => DateTime.utc(2032, 5, 3, hour);
+    late ScheduleDatabase db;
+    late ScheduleRepository schedule;
+    late WorkSessionRepository sessions;
+    ScheduleItem split({WorkCategory kind = WorkCategory.shift}) =>
+        ScheduleItem(
+          id: 'synthetic-split',
+          title: 'Example split shift',
+          kind: ScheduleKind.work,
+          workCategory: kind,
+          startDate: date,
+          employerName: '  ',
+          supervisorName: '',
+          code: ' ',
+          timeZoneId: 'UTC',
+          intervals: [
+            EventInterval.sameDay(startMinute: 420, endMinute: 600),
+            EventInterval.sameDay(startMinute: 780, endMinute: 960),
+          ],
+        );
+    setUp(() {
+      db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      schedule = ScheduleRepository(db);
+      sessions = WorkSessionRepository(db);
+    });
+    tearDown(() => db.close());
+    Future<WorkSession> continuous(ScheduleItem item) =>
+        sessions.startScheduled(
+          item,
+          date,
+          startedAt: at(7),
+          continuousThrough: at(14),
+        );
+
+    for (final kind in [WorkCategory.shift, WorkCategory.callOut]) {
+      test(
+        'blank optional fields on ${kind.name} remain on the roster only',
+        () async {
+          final item = split(kind: kind);
+          await schedule.save(item);
+          final started = await sessions.startScheduled(
+            item,
+            date,
+            startedAt: at(7),
+          );
+          expect([
+            started.employerName,
+            started.code,
+            started.supervisorName,
+          ], everyElement(isNull));
+          expect(started.timeZoneId, 'UTC');
+          expect(await sessions.getById(started.id), started);
+          final saved = (await schedule.getItems()).single;
+          expect(saved.employerName, item.employerName);
+          expect(saved.code, item.code);
+          expect(saved.supervisorName, item.supervisorName);
+        },
+      );
+    }
+
+    test('continuous work includes the gap only on explicit start and preserves the split', () async {
+      final item = split();
+      await schedule.save(item);
+      final earlier = await sessions.startUnscheduled(
+        title: 'Earlier work',
+        category: WorkCategory.shift,
+        occurrenceDate: date,
+        startedAt: at(6),
+      );
+      await sessions.finish(earlier.id, finishedAt: at(7));
+      final result = await continuous(item);
+      expect(result.workedDurationAt(at(14)), const Duration(hours: 7));
+      expect(result.intervals, hasLength(1));
+      expect((await schedule.getItems()).single.intervals, item.intervals);
+      await expectLater(continuous(item), throwsFormatException);
+      expect(await sessions.getForOccurrence(item.id, date), result);
+    });
+
+    test('a delay past the last split continues to the real finish', () async {
+      final item = split();
+      await schedule.save(item);
+      final session = await continuous(item);
+      final delayed = at(16).add(const Duration(minutes: 37));
+      final running = await sessions.getById(session.id);
+      expect(running!.isActive, isTrue);
+      expect(running.workedDurationAt(delayed).inMinutes, 577);
+      final done = await sessions.finishScheduledOccurrence(
+        item,
+        date,
+        finishedAt: delayed,
+      );
+      expect(done.workedDurationAt(at(18)).inMinutes, 577);
+      expect(done.completedAt, delayed);
+      expect(done.intervals, hasLength(1));
+      expect((await schedule.getItems()).single.intervals, item.intervals);
+      expect(
+        WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+          item: item,
+          occurrenceDate: date,
+          sessions: [done],
+          now: at(18),
+        ),
+        577,
+      );
+    });
+
+    for (final paused in [true, false]) {
+      test(
+        'rejects overlapping ${paused ? "paused" : "completed"} work inside the gap',
+        () async {
+          final item = split();
+          await schedule.save(item);
+          final other = await sessions.startUnscheduled(
+            title: 'Other work',
+            category: WorkCategory.callOut,
+            occurrenceDate: date,
+            startedAt: at(11),
+          );
+          final prior = paused
+              ? await sessions.pause(other.id, pausedAt: at(12))
+              : await sessions.finish(other.id, finishedAt: at(12));
+          await expectLater(continuous(item), throwsFormatException);
+          expect(await sessions.getAll(), [prior]);
+        },
+      );
+    }
+
+    test('rejects stale, completed or removed occurrences without writing a session', () async {
+      final item = split();
+      await schedule.save(item.copyWith(title: 'Changed while open'));
+      await expectLater(continuous(item), throwsFormatException);
+      final completed = item.copyWith(isCompleted: true);
+      await schedule.save(completed);
+      await expectLater(continuous(completed), throwsFormatException);
+      await schedule.delete(item.id);
+      await expectLater(continuous(item), throwsFormatException);
+      expect(await sessions.getAll(), isEmpty);
+    });
+
+    test(
+      'per-date completion on a recurring split prevents continuous start',
+      () async {
+        final item = ScheduleItem(
+          id: 'weekly',
+          title: 'Weekly split',
+          kind: ScheduleKind.work,
+          startDate: date,
+          timeZoneId: 'UTC',
+          intervals: split().intervals,
+          recurrence: WeeklyRecurrence(weekdays: {date.weekday}, until: null),
+        );
+        await schedule.save(item);
+        await WorkOvertimeRepository(db).completeOccurrence(item, date);
+        expect((await schedule.getItems()).single.isCompleted, isFalse);
+        await expectLater(continuous(item), throwsFormatException);
+        expect(await sessions.getAll(), isEmpty);
+      },
+    );
+
+    test(
+      'requires the first rostered start and a valid UTC instant in the shift',
+      () async {
+        final item = split();
+        await schedule.save(item);
+        for (final (start, through) in [
+          (at(6), at(14)),
+          (at(13), at(14)),
+          (at(7), at(7)),
+          (at(7), at(17)),
+          (at(7), at(14).toLocal()),
+        ]) {
+          await expectLater(
+            sessions.startScheduled(
+              item,
+              date,
+              startedAt: start,
+              continuousThrough: through,
+            ),
+            throwsFormatException,
+          );
+        }
+        expect(await sessions.getAll(), isEmpty);
+      },
+    );
+  });
+
   test(
     'undo start preserves roster and overtime and rejects stale sessions',
     () async {

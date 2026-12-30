@@ -406,15 +406,70 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     ScheduleItem shift,
-    CivilDate occurrenceDate,
-  ) async {
+    CivilDate occurrenceDate, {
+    required bool use24Hour,
+  }) async {
     try {
+      final resolved = ref.read(scheduleQueriesProvider).resolveOccurrence(
+        EventOccurrence(item: shift, date: occurrenceDate),
+      );
+      final parts = resolved.intervals;
+      final now = clock?.call() ?? DateTime.now();
+      DateTime? continuousStart;
+      // A gap on the roster says nothing about a break actually taken.
+      // Backdate only after an explicit choice and an unambiguous start.
+      if (parts.length > 1 &&
+          parts.length == shift.intervals.length &&
+          resolved.issues.isEmpty &&
+          !now.isBefore(parts.first.end) &&
+          now.isBefore(parts.last.end) &&
+          parts.indexed.any((e) =>
+              e.$1 > 0 &&
+              parts[e.$1 - 1].end.isBefore(e.$2.start) &&
+              !now.isBefore(parts[e.$1 - 1].end))) {
+        final minute = shift.intervals.first.startMinute;
+        final time = MaterialLocalizations.of(context).formatTimeOfDay(
+          TimeOfDay(hour: minute ~/ 60, minute: minute % 60),
+          alwaysUse24HourFormat: use24Hour,
+        );
+        final through = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            scrollable: true,
+            title: const Text('Working through the split?'),
+            content: Text(
+              'Choose Worked through only if you have worked continuously since $time. '
+              'This counts the gap as work and keeps your roster unchanged. '
+              'Choose Start now to track only from this moment.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Cancel'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Start now'),
+              ),
+              FilledButton(
+                key: const ValueKey('work-through-split'),
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Worked through'),
+              ),
+            ],
+          ),
+        );
+        if (!context.mounted || through == null) return;
+        if (through) continuousStart = parts.first.start.toUtc();
+      }
+      final started = (clock?.call() ?? DateTime.now()).toUtc();
       await ref
           .read(workSessionRepositoryProvider)
           .startScheduled(
             shift,
             occurrenceDate,
-            startedAt: DateTime.now().toUtc(),
+            startedAt: continuousStart ?? started,
+            continuousThrough: continuousStart == null ? null : started,
           );
       ref.invalidate(workSessionsProvider);
       // Do not leave the start action visible while the refreshed stream is
@@ -440,8 +495,11 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       }
     } catch (error) {
       if (context.mounted) {
+        final message = error is FormatException
+            ? error.message
+            : 'Could not start tracking. Check the shift details and try again.';
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not start shift: $error')),
+          SnackBar(content: Text(message)),
         );
       }
     }
@@ -1481,6 +1539,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                           ref,
                           detailItem,
                           detailDate,
+                          use24Hour: use24Hour,
                         ),
                   onPauseOrResume: workSession == null
                       ? null
@@ -1629,6 +1688,22 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     )
                                   : null,
                             ),
+                            if (isTrackedShift &&
+                                !occurrenceCompleted &&
+                                timeResolution.intervals.length > 1 &&
+                                activeInterval == null &&
+                                !now.isBefore(timeResolution.intervals.first.end) &&
+                                now.isBefore(timeResolution.intervals.last.end))
+                              _DetailRow(
+                                icon: Icons.more_time_rounded,
+                                text: workSession?.isActive == true
+                                    ? 'Still tracking through the split. Pause only if you take a break.'
+                                    : workSession?.isPaused == true
+                                    ? 'Break time is excluded. Resume when you return to work.'
+                                    : timeResolution.issues.isEmpty
+                                    ? 'Working through the gap? Tap Start shift to record it.'
+                                    : 'No time is being tracked for this gap.',
+                              ),
                             if (workSession != null) ...[
                               _DetailRow(
                                 icon: Icons.play_circle_outline_rounded,
@@ -1674,7 +1749,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 _DetailRow(
                                   icon: Icons.timer_outlined,
                                   text:
-                                      'Actual time worked · ${_hoursText(workSession.workedDurationAt(workSession.completedAt ?? DateTime.now().toUtc()).inMinutes)}',
+                                      'Actual time worked · ${_hoursText(workSession.workedDurationAt(workSession.completedAt ?? now.toUtc()).inMinutes)}',
                                 ),
                             ],
                             if (academicTerm != null &&
