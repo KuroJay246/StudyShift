@@ -35,6 +35,41 @@ void main() {
         .setMockMethodCallHandler(websiteChannel, null);
   });
 
+  testWidgets('Stable About keeps build details behind Installed version', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(versionChannel, (call) async {
+          expect(call.method, 'getAppVersion');
+          return {
+            'name': '1.2.3',
+            'code': 45678,
+            'packageName': 'app.shiftstudy.mobile',
+            'buildType': 'release',
+          };
+        });
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: const MaterialApp(home: AboutPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('1.2.3'), findsOneWidget);
+    expect(find.text('Release channel'), findsNothing);
+    expect(find.textContaining('Stable'), findsNothing);
+    expect(find.textContaining('45678'), findsNothing);
+    await tester.tap(find.text('Installed version'));
+    await tester.pumpAndSettle();
+    expect(find.text('Stable · Build 45678'), findsOneWidget);
+    await tester.tap(find.text('Installed version'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('45678'), findsNothing);
+  });
+
   testWidgets('About shows installed version, official links, and branding', (
     tester,
   ) async {

@@ -48,6 +48,7 @@ class StudyShiftNavigationBar extends StatelessWidget {
 
     return Material(
       color: barTheme.backgroundColor ?? colors.surface,
+      shape: Border(top: BorderSide(color: colors.outlineVariant)),
       elevation: barTheme.elevation ?? 3,
       shadowColor: barTheme.shadowColor ?? Colors.transparent,
       surfaceTintColor: barTheme.surfaceTintColor ?? Colors.transparent,

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/widgets/settings_list.dart';
 
 double _contrast(Color a, Color b) {
   final first = a.computeLuminance() + .05;
@@ -12,6 +13,92 @@ double _contrast(Color a, Color b) {
 }
 
 void main() {
+  test('rail and chips preserve selection contrast in every accent', () {
+    for (final accent in AccentTheme.values) {
+      for (final theme in [
+        AppTheme.light(accentTheme: accent),
+        AppTheme.dark(accentTheme: accent),
+      ]) {
+        final rail = theme.navigationRailTheme;
+        final bar = theme.navigationBarTheme;
+        final colors = theme.colorScheme;
+        expect(rail.useIndicator, isTrue);
+        expect(rail.indicatorColor, bar.indicatorColor);
+        expect(rail.backgroundColor, isNot(colors.surface));
+        expect(
+          _contrast(
+            rail.selectedIconTheme!.color!,
+            Color.alphaBlend(rail.indicatorColor!, rail.backgroundColor!),
+          ),
+          greaterThanOrEqualTo(3),
+        );
+        expect(
+          _contrast(rail.selectedLabelTextStyle!.color!, rail.backgroundColor!),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        final chips = theme.chipTheme;
+        expect(chips.shape, isA<StadiumBorder>());
+        expect(chips.selectedColor, colors.primary);
+        expect(
+          _contrast(chips.checkmarkColor!, chips.selectedColor!),
+          greaterThanOrEqualTo(3),
+        );
+        for (final selected in [true, false]) {
+          final states = {if (selected) WidgetState.selected};
+          final text = WidgetStateProperty.resolveAs<Color?>(
+            chips.labelStyle!.color,
+            states,
+          );
+          final fill = selected ? chips.selectedColor! : chips.backgroundColor!;
+          expect(_contrast(text!, fill), greaterThanOrEqualTo(4.5));
+          final side = WidgetStateProperty.resolveAs<BorderSide?>(
+            chips.side,
+            states,
+          );
+          expect(_contrast(side!.color, colors.surface), greaterThanOrEqualTo(3));
+        }
+      }
+    }
+  });
+
+  testWidgets('flat settings groups separate sections without boxing rows', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: const Scaffold(
+          body: SettingsList(
+            children: [
+              Text('Heading'),
+              SettingsSection(
+                title: 'First group',
+                dividers: false,
+                children: [Text('One'), Text('Two')],
+              ),
+              SettingsSection(
+                title: 'Next group',
+                dividers: false,
+                children: [Text('Three')],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(Divider), findsOneWidget);
+    expect(find.byType(Card), findsNothing);
+    expect(
+      tester.getTopLeft(find.byType(Divider)).dy,
+      greaterThan(tester.getBottomLeft(find.text('Two')).dy),
+    );
+    expect(
+      tester.getBottomLeft(find.byType(Divider)).dy,
+      lessThan(tester.getTopLeft(find.text('Next group')).dy),
+    );
+  });
+
   test('interactive outlines stay distinct from dividers in every accent', () {
     for (final accent in AccentTheme.values) {
       for (final theme in [

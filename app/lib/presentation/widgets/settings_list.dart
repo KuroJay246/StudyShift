@@ -12,14 +12,27 @@ class SettingsList extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: Theme.of(context).scaffoldBackgroundColor,
-    child: ListView(
+    child: ListView.separated(
       padding: const EdgeInsets.fromLTRB(
         StudyShiftSpacing.pageMargin,
         StudyShiftSpacing.x2,
         StudyShiftSpacing.pageMargin,
         StudyShiftSpacing.x8,
       ),
-      children: children,
+      itemCount: children.length,
+      itemBuilder: (context, index) => children[index],
+      separatorBuilder: (context, index) {
+        // Keep the header and standalone actions clear of group separators.
+        if (children[index] is! SettingsSection ||
+            children[index + 1] is! SettingsSection) {
+          return const SizedBox.shrink();
+        }
+        return Divider(
+          height: 1,
+          thickness: 1,
+          color: Theme.of(context).colorScheme.outlineVariant,
+        );
+      },
     ),
   );
 }
@@ -45,8 +58,8 @@ class SettingsSection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(
-              left: StudyShiftSpacing.x1,
+            padding: const EdgeInsetsDirectional.only(
+              start: StudyShiftSpacing.x1,
               top: StudyShiftSpacing.x2,
               bottom: StudyShiftSpacing.x1,
             ),

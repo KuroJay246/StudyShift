@@ -392,6 +392,17 @@ class AppTheme {
       ),
       extensions: [schedulePalette],
     );
+    final selectionTint = scheme.primary.withValues(
+      alpha: scheme.brightness == Brightness.dark ? .20 : .12,
+    );
+    final selectedLabel = base.textTheme.labelMedium?.copyWith(
+      color: scheme.primary,
+      fontWeight: FontWeight.w600,
+    );
+    final inactiveLabel = base.textTheme.labelMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+      fontWeight: FontWeight.w500,
+    );
     return base.copyWith(
       appBarTheme: AppBarTheme(
         toolbarHeight: StudyShiftSpacing.appBarHeight,
@@ -467,12 +478,36 @@ class AppTheme {
         focusedErrorBorder: fieldOutline(scheme.error, width: 2),
         disabledBorder: fieldOutline(scheme.outlineVariant),
       ),
+      chipTheme: ChipThemeData(
+        shape: const StadiumBorder(),
+        backgroundColor: scheme.surfaceContainerLow,
+        selectedColor: scheme.primary,
+        checkmarkColor: scheme.onPrimary,
+        labelStyle: base.textTheme.labelLarge?.copyWith(
+          color: WidgetStateColor.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? scheme.onPrimary
+                : scheme.onSurfaceVariant,
+          ),
+        ),
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return BorderSide(color: scheme.outlineVariant);
+          }
+          final focused = states.contains(WidgetState.focused);
+          return BorderSide(
+            color: focused || states.contains(WidgetState.selected)
+                ? scheme.primary
+                : scheme.outline,
+            width: focused ? 2 : 1,
+          );
+        }),
+      ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: scheme.surface,
+        elevation: 0,
         height: StudyShiftSpacing.bottomNavigationHeight,
-        indicatorColor: scheme.primary.withValues(
-          alpha: scheme.brightness == Brightness.dark ? .20 : .12,
-        ),
+        indicatorColor: selectionTint,
         iconTheme: WidgetStateProperty.resolveWith((states) {
           return IconThemeData(
             color: states.contains(WidgetState.selected)
@@ -481,30 +516,23 @@ class AppTheme {
             size: 24,
           );
         }),
-        labelTextStyle: WidgetStateProperty.resolveWith((states) {
-          return base.textTheme.labelMedium?.copyWith(
-            color: states.contains(WidgetState.selected)
-                ? scheme.primary
-                : scheme.onSurfaceVariant,
-            fontWeight: states.contains(WidgetState.selected)
-                ? FontWeight.w600
-                : FontWeight.w500,
-          );
-        }),
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? selectedLabel
+              : inactiveLabel,
+        ),
       ),
       navigationRailTheme: NavigationRailThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        useIndicator: true,
+        indicatorColor: selectionTint,
         selectedIconTheme: IconThemeData(color: scheme.primary, size: 24),
         unselectedIconTheme: IconThemeData(
           color: scheme.onSurfaceVariant,
           size: 24,
         ),
-        selectedLabelTextStyle: base.textTheme.labelMedium?.copyWith(
-          color: scheme.primary,
-          fontWeight: FontWeight.w600,
-        ),
-        unselectedLabelTextStyle: base.textTheme.labelMedium?.copyWith(
-          color: scheme.onSurfaceVariant,
-        ),
+        selectedLabelTextStyle: selectedLabel,
+        unselectedLabelTextStyle: inactiveLabel,
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: scheme.primary,

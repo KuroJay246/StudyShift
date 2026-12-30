@@ -53,6 +53,29 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                 _ => snapshot.requireData.name,
               };
               final releaseChannel = snapshot.data?.releaseChannel;
+              // Keep test builds identifiable at a glance. On the official
+              // release, show the support details only when requested.
+              if (releaseChannel == 'Stable') {
+                return ExpansionTile(
+                  tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: const Icon(Icons.info_outline_rounded),
+                  title: const Text('Installed version'),
+                  subtitle: Text(label),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                  childrenPadding: const EdgeInsetsDirectional.fromSTEB(
+                    44,
+                    0,
+                    4,
+                    12,
+                  ),
+                  children: [
+                    Text(
+                      '$releaseChannel · Build ${snapshot.requireData.code}',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ],
+                );
+              }
               return Column(
                 children: [
                   ListTile(
