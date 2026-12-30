@@ -3236,6 +3236,78 @@ void main() {
     expect(await overtime.getForOccurrence(shift.id, pastDate), isNull);
   });
 
+  testWidgets(
+    'early completion marker shows previous time without rewriting history',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      const date = CivilDate(2034, 2, 3);
+      final shift = ScheduleItem(
+        id: 'review-old-marker',
+        kind: ScheduleKind.work,
+        title: 'Workshop',
+        startDate: date,
+        timeZoneId: 'UTC',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 720)],
+      );
+      await ScheduleRepository(database).save(shift);
+      final overtime = WorkOvertimeRepository(database);
+      final marker = DateTime.utc(2034, 2, 3, 8);
+      final prior = DateTime.utc(2034, 2, 3, 12);
+      await database.transaction(
+        () => overtime.completeOccurrenceInTransaction(
+          shift,
+          date,
+          completedAt: marker,
+        ),
+      );
+      final audit = WorkFinishTimeCorrection(
+        id: 'review-old-entry',
+        shiftItemId: shift.id,
+        occurrenceDate: date,
+        previousCompletedAt: prior,
+        correctedCompletedAt: marker,
+        correctedAt: DateTime.utc(2034, 2, 4),
+      );
+      await overtime.replaceFinishTimeCorrections([audit]);
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: Consumer(
+              builder: (context, ref, _) => Scaffold(
+                body: TextButton(
+                  onPressed: () => showScheduleDetails(context, ref, shift),
+                  child: const Text('Open workshop'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open workshop'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Completed without tracking'), findsOneWidget);
+      expect(find.textContaining('before the scheduled start'), findsOneWidget);
+      expect(find.textContaining('Previous time'), findsOneWidget);
+      expect(
+        (await overtime.getForOccurrence(shift.id, date))?.completedAt,
+        marker,
+      );
+      expect(await overtime.getFinishTimeCorrections(), [audit]);
+      expect(await WorkSessionRepository(database).getAll(), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('completed shift offers a way to correct its finish time', (
     tester,
   ) async {

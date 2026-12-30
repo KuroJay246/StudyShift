@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 import '../domain/schedule.dart';
+import '../domain/schedule_engine.dart';
 import '../domain/work_overtime.dart';
 import 'schedule_database.dart';
 import 'schedule_repository.dart';
@@ -130,17 +131,38 @@ class WorkOvertimeRepository {
   Future<void> correctCompletionTime(
     ScheduleItem shift,
     CivilDate date,
-    DateTime completedAt,
-  ) async {
+    DateTime completedAt, {
+    DateTime? expectedCompletedAt,
+  }) async {
     if (!completedAt.isUtc) {
       throw const FormatException(
         'Choose a completed shift occurrence and a UTC finish time.',
       );
     }
     _validateTrackedOccurrence(shift, date);
-    await database.transaction(
-      () => correctCompletionTimeInTransaction(shift, date, completedAt),
+    // Only the untracked marker uses a roster boundary. Tracked finishes
+    // are validated against the actual intervals by WorkSessionRepository.
+    final plan = const ScheduleEngine().resolveOccurrence(
+      EventOccurrence(item: shift, date: date),
     );
+    if (plan.issues.isEmpty &&
+        plan.intervals.isNotEmpty &&
+        completedAt.isBefore(plan.intervals.first.start)) {
+      throw const FormatException(
+        'This time is before the scheduled start. Check the date and AM or PM.',
+      );
+    }
+    await database.transaction(() async {
+      if (expectedCompletedAt != null) {
+        final current = await getForOccurrence(shift.id, date);
+        if (current?.completedAt != expectedCompletedAt) {
+          throw const FormatException(
+            'This completion changed. Check the saved time and try again.',
+          );
+        }
+      }
+      await correctCompletionTimeInTransaction(shift, date, completedAt);
+    });
   }
 
   Future<void> correctCompletionTimeInTransaction(

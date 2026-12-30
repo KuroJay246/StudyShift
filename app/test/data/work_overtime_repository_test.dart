@@ -368,6 +368,59 @@ void main() {
     },
   );
 
+  test(
+    'untracked marker corrections respect the roster zone and stale edits',
+    () async {
+      const date = CivilDate(2034, 2, 3);
+      final shift = ScheduleItem(
+        id: 'review-marker',
+        kind: ScheduleKind.work,
+        title: 'Workshop',
+        startDate: date,
+        timeZoneId: 'America/New_York',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 720)],
+      );
+      await scheduleRepository.save(shift);
+      final original = DateTime.utc(2034, 2, 3, 17);
+      final early = DateTime.utc(2034, 2, 3, 13, 59);
+      await database.transaction(
+        () => overtimeRepository.completeOccurrenceInTransaction(
+          shift,
+          date,
+          overtimeMinutes: 35,
+          completedAt: original,
+        ),
+      );
+      await expectLater(
+        overtimeRepository.correctCompletionTime(shift, date, early),
+        throwsFormatException,
+      );
+      expect(await overtimeRepository.getFinishTimeCorrections(), isEmpty);
+      final revised = DateTime.utc(2034, 2, 3, 17, 10);
+      await overtimeRepository.correctCompletionTime(
+        shift,
+        date,
+        revised,
+        expectedCompletedAt: original,
+      );
+      await expectLater(
+        overtimeRepository.correctCompletionTime(
+          shift,
+          date,
+          original,
+          expectedCompletedAt: original,
+        ),
+        throwsFormatException,
+      );
+      final saved = await overtimeRepository.getForOccurrence(shift.id, date);
+      expect(saved?.minutes, 35);
+      expect(saved?.completedAt, revised);
+      final audit = await overtimeRepository.getFinishTimeCorrections();
+      expect(audit.single.previousCompletedAt, original);
+      expect(audit.single.correctedCompletedAt, revised);
+    },
+  );
+
   test('cannot correct a finish timestamp before shift completion', () async {
     final shift = ScheduleItem(
       id: 'shift-uncompleted-correction-test',

@@ -27,6 +27,19 @@ import 'clock_alarm_action.dart';
 import 'roster_team.dart';
 import 'shift_icon.dart';
 
+// Query audit history only for a marker which needs review. An older
+// correction is relevant only when it produced the current saved value.
+final _previousMarker = FutureProvider.autoDispose
+    .family<DateTime?, (String, CivilDate, DateTime)>((ref, key) async {
+      final history = await ref
+          .watch(workOvertimeRepositoryProvider)
+          .getFinishTimeCorrectionsForOccurrence(key.$1, key.$2);
+      final last = history.lastOrNull;
+      return last?.correctedCompletedAt == key.$3
+          ? last?.previousCompletedAt
+          : null;
+    });
+
 String _deleteSubject(ScheduleItem item) => switch (item.kind) {
   ScheduleKind.classSession => 'class',
   ScheduleKind.deadline => switch (item.deadlineType) {
@@ -669,7 +682,12 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       } else {
         await ref
             .read(workOvertimeRepositoryProvider)
-            .correctCompletionTime(shift, date, correctedAt);
+            .correctCompletionTime(
+              shift,
+              date,
+              correctedAt,
+              expectedCompletedAt: currentFinish,
+            );
       }
       ref.invalidate(workOvertimeAdjustmentsProvider);
       if (context.mounted) {
@@ -1018,6 +1036,32 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final timeResolution = ref
         .read(scheduleQueriesProvider)
         .resolveOccurrence(EventOccurrence(item: detailItem, date: detailDate));
+    final marker =
+        workSession == null &&
+            workSessionsSnapshot.asData != null &&
+            occurrenceCompleted
+        ? overtimeAdjustment?.completedAt
+        : null;
+    final earlyMarker =
+        marker != null &&
+        timeResolution.issues.isEmpty &&
+        timeResolution.intervals.isNotEmpty &&
+        marker.isBefore(timeResolution.intervals.first.start);
+    final previousMarker = earlyMarker
+        ? ref
+              .watch(_previousMarker((detailItem.id, detailDate, marker)))
+              .asData
+              ?.value
+        : null;
+    String deviceTime(DateTime instant) {
+      final local = instant.toLocal();
+      final time = localizations.formatTimeOfDay(
+        TimeOfDay.fromDateTime(local),
+        alwaysUse24HourFormat: use24Hour,
+      );
+      return '${localizations.formatMediumDate(local)} · $time';
+    }
+
     final timeIssues = timeResolution.issues
         .where((issue) => issue.kind != ScheduleTimeIssueKind.missingTimeZone)
         .toList(growable: false);
@@ -1754,13 +1798,19 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 text: 'Academic term · ${academicTerm.name}',
                                 secondaryText: academicTerm.institution,
                               ),
-                            if (occurrenceCompleted &&
-                                workSession == null &&
-                                overtimeAdjustment?.completedAt != null)
+                            if (marker != null)
                               _DetailRow(
-                                icon: Icons.task_alt_rounded,
+                                icon: earlyMarker
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.task_alt_rounded,
                                 text:
-                                    'Finished at ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(overtimeAdjustment!.completedAt!.toLocal()), alwaysUse24HourFormat: use24Hour)}',
+                                    'Finished at ${deviceTime(marker)} · device time',
+                                secondaryText: [
+                                  'Completed without tracking',
+                                  if (earlyMarker) 'This time is before the scheduled start. Check the date and time in Edit.',
+                                  if (previousMarker != null)
+                                    'Previous time · ${deviceTime(previousMarker)}',
+                                ].join('\n'),
                                 trailing:
                                     detailItem.kind == ScheduleKind.work &&
                                         (detailItem.workCategory ==
@@ -1779,7 +1829,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                           detailItem,
                                           occurrenceDate ??
                                               detailItem.startDate,
-                                          overtimeAdjustment!.completedAt!,
+                                          marker,
                                         ),
                                         icon: const Icon(
                                           Icons.edit_outlined,
