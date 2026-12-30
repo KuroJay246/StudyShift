@@ -336,7 +336,13 @@ class LocalReminderService {
     yield* _destinations.stream;
   }
 
-  Future<void> initialize() => _initialized ??= _initialize();
+  // Share in-flight and successful initialization. A transient platform
+  // failure must leave the next refresh free to try again.
+  Future<void> initialize() =>
+      _initialized ??= _initialize().onError<Object>((error, stack) {
+        _initialized = null;
+        Error.throwWithStackTrace(error, stack);
+      });
 
   Future<void> _initialize() async {
     tzdata.initializeTimeZones();

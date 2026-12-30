@@ -19,6 +19,60 @@ void main() {
   tzdata.initializeTimeZones();
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
 
+  test('reminder initialization recovers on the next reconciliation', () async {
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var attempts = 0;
+    var scheduled = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'initialize':
+          if (++attempts == 1) throw PlatformException(code: 'transient_init');
+          return true;
+        case 'areNotificationsEnabled':
+          return true;
+        case 'canScheduleExactNotifications':
+          return false;
+        case 'pendingNotificationRequests':
+        case 'getActiveNotifications':
+          return const <Map<String, Object?>>[];
+        case 'zonedSchedule':
+          scheduled++;
+      }
+      return null;
+    });
+    final service = LocalReminderService();
+    final item = ScheduleItem(
+      id: 'synthetic-restart',
+      title: 'Workshop',
+      kind: ScheduleKind.work,
+      startDate: const CivilDate(2096, 12, 28),
+      timeZoneId: 'UTC',
+      reminderMinutesBefore: 15,
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+    );
+    final now = DateTime.utc(2096, 12, 28, 8);
+    await expectLater(
+      service.reconcile([item], now: now),
+      throwsA(
+        isA<PlatformException>().having(
+          (e) => e.code,
+          'code',
+          'transient_init',
+        ),
+      ),
+    );
+    expect(attempts, 1);
+    expect(scheduled, 0);
+
+    await service.reconcile([item], now: now);
+    await service.initialize();
+    expect(attempts, 2);
+    expect(scheduled, 1);
+  });
+
   test(
     'day-before exam alert is optional, private and independently cancelled',
     () async {
