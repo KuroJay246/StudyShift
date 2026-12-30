@@ -8,9 +8,62 @@ import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/domain/academic_term.dart';
 import 'package:shift_study/domain/planner_personalization.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/academic_terms_page.dart';
 
 void main() {
+  testWidgets(
+    'academic term retry is reachable at double text in a short window',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 208));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var reads = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appPreferencesProvider.overrideWith(
+              (_) async => const AppPreferences(),
+            ),
+            academicTermsProvider.overrideWith(
+              (_) => ++reads == 1
+                  ? Stream.error(StateError('synthetic-terms-path'))
+                  : Stream.value(const <AcademicTerm>[]),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(2),
+                padding: const EdgeInsets.only(bottom: 24),
+              ),
+              child: child!,
+            ),
+            home: const AcademicTermsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('synthetic-terms-path'), findsNothing);
+      expect(
+        find.text('Your academic terms could not be loaded.'),
+        findsOneWidget,
+      );
+      final retry = find.widgetWithText(FilledButton, 'Try again');
+      await tester.ensureVisible(retry);
+      await tester.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(tester.getRect(retry).bottom, lessThanOrEqualTo(208 - 24));
+      expect(tester.getSize(retry).height, greaterThanOrEqualTo(48));
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+      expect(find.text('Add your academic term'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('study profile defaults new terms without changing saved terms', (
     tester,
   ) async {
