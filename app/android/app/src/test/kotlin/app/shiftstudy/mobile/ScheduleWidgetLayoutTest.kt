@@ -4,10 +4,49 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
+    @Test
+    fun todayKeepsTrackedWorkOutsideRosterWindows() {
+        val day = LocalDate.parse("2026-11-14")
+        val shift = ScheduleWidgetEvent(
+            id = "tracked", kind = "work", title = "Shift", localDate = day,
+            isDayOff = false,
+            intervals = listOf(ScheduleWidgetInterval(10, 20), ScheduleWidgetInterval(30, 40)),
+        )
+        val next = shift.copy(id = "next", intervals = listOf(ScheduleWidgetInterval(25, 50)))
+
+        fun visible(event: ScheduleWidgetEvent, now: Long, today: LocalDate = day) =
+            todayWidgetEvents(
+                listOf(next, event, event), today, now,
+                dayStartMillis = if (today == day) 0 else 60,
+                dayEndMillis = if (today == day) 60 else 120,
+                contentFilter = ScheduleWidgetConfigureActivity.CONTENT_WORK,
+            )
+
+        for (state in listOf("active", "paused")) {
+            val tracked = shift.copy(actualWork = WidgetActualWork(5, state, false))
+            for (now in listOf(41L, 40L, 20L, 5L)) {
+                val rows = visible(tracked, now)
+                assertEquals("state=$state at $now", listOf("tracked", "next"), rows.map { it.event.id })
+                assertEquals(null, rows.first().startMillis)
+                assertEquals(null, rows.first().endMillis)
+                assertEquals(state, rows.first().event.actualWork?.state)
+            }
+            assertEquals(tracked, visible(tracked, 61, day.plusDays(1)).single().event)
+        }
+
+        for (finished in listOf(shift, shift.copy(actualWork = WidgetActualWork(10, "completed", false)))) {
+            assertEquals(listOf(next), visible(finished, 41).map { it.event })
+        }
+        assertEquals(30L, visible(shift, 21).last().startMillis)
+    }
+
     @Test
     fun galaxyThreeByTwoSingleEventAndScaledPreview() {
         val size = ScheduleWidgetPreviewBounds(245.33f, 179.55f)
@@ -975,20 +1014,45 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun todayDoesNotShowUndatedCachedMinutesAsCurrent() {
+        val active = WidgetActualWork(95, "active", unscheduled = false)
+        assertEquals(
+            "Working · Ends 17:00",
+            widgetTodayLineDetail("Working · Ends 17:00", active, ongoing = true),
+        )
+        assertEquals("Working", widgetTodayLineDetail(null, active.copy(unscheduled = true), ongoing = false))
+    }
+
+    @Test
+    fun todayDatesActiveMinutesOnlyWhenSnapshotClockIsTrustworthy() {
+        val generated = Instant.parse("2026-11-14T03:50:00Z")
+        val zone = ZoneId.of("America/Barbados")
+        val clock = DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ROOT)
+        fun redraw(seconds: Long) = widgetSnapshotTime(generated, generated.plusSeconds(seconds), zone, clock)
+        assertEquals("23:50", redraw(0))
+        assertEquals("23:50", redraw(540))
+        assertEquals(null, redraw(600))
+        assertEquals(null, redraw(-1))
+        assertEquals(null, widgetSnapshotTime(null, generated, zone, clock))
+        val finished = WidgetActualWork(95, "completed", unscheduled = false)
+        assertEquals("Actual · 1h 35m · Finished", widgetTodayLineDetail(null, finished, false, redraw(540)))
+    }
+
+    @Test
     fun activeTodayShiftStatesProgressOnlyOnce() {
         val active = WidgetActualWork(213, "active", unscheduled = false)
         val paused = WidgetActualWork(213, "paused", unscheduled = false)
         assertEquals(
-            "In progress · ends 5:00 PM · Actual · 3h 33m",
-            widgetTodayLineDetail("In progress · ends 5:00 PM", active, ongoing = true),
+            "In progress · ends 5:00 PM · As of 3:45 PM · 3h 33m",
+            widgetTodayLineDetail("In progress · ends 5:00 PM", active, ongoing = true, snapshotTime = "3:45 PM"),
         )
         assertEquals(
             "In progress · ends 5:00 PM · Actual · 3h 33m · Paused",
-            widgetTodayLineDetail("In progress · ends 5:00 PM", paused, ongoing = true),
+            widgetTodayLineDetail("In progress · ends 5:00 PM", paused, ongoing = true, snapshotTime = "3:45 PM"),
         )
         assertEquals(
-            "Unscheduled · 3h 33m · In progress",
-            widgetTodayLineDetail(null, active.copy(unscheduled = true), ongoing = false),
+            "Working · As of 15:45 · 3h 33m",
+            widgetTodayLineDetail(null, active.copy(unscheduled = true), ongoing = false, snapshotTime = "15:45"),
         )
     }
 
@@ -1022,7 +1086,8 @@ class ScheduleWidgetLayoutTest {
         assertEquals("Unscheduled work", visible.event.title)
         assertEquals(null, visible.startMillis)
         assertEquals(null, visible.endMillis)
-        assertEquals("Unscheduled · 0m · In progress", widgetActualWorkDetail(actualWork))
+        assertEquals("Working", widgetActualWorkDetail(actualWork))
+        assertEquals("Working · As of 12:00 · 0m", widgetActualWorkDetail(actualWork, snapshotTime = "12:00"))
     }
 
     @Test

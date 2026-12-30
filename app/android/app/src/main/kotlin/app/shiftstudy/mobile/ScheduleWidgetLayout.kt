@@ -1,6 +1,9 @@
 package app.shiftstudy.mobile
 
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 internal enum class ScheduleWidgetLayout {
     COMPACT,
@@ -65,11 +68,20 @@ internal fun widgetOngoingLabel(kind: String, work: WidgetActualWork?): String =
         else -> "Scheduled now"
     }
 
-internal fun widgetActualWorkDetail(actualWork: WidgetActualWork?, includeState: Boolean = true): String? {
+internal fun widgetActualWorkDetail(
+    actualWork: WidgetActualWork?,
+    includeState: Boolean = true,
+    snapshotTime: String? = null,
+): String? {
     actualWork ?: return null
     val duration = formatWidgetTrackedDuration(actualWork.actualMinutes)
+    if (actualWork.state == "active") {
+        val state = if (includeState) widgetOngoingLabel("work", actualWork) else null
+        // Put the timestamp before the cached number even when space is tight.
+        val recorded = snapshotTime?.let { "As of $it · $duration" }
+        return listOfNotNull(state, recorded).joinToString(" · ").ifEmpty { null }
+    }
     val status = when (actualWork.state) {
-        "active" -> "In progress"
         "paused" -> "Paused"
         "completed" -> "Finished"
         else -> "Tracked"
@@ -78,15 +90,30 @@ internal fun widgetActualWorkDetail(actualWork: WidgetActualWork?, includeState:
     return if (includeState) "$prefix · $duration · $status" else "$prefix · $duration"
 }
 
+// Snapshots carry whole minutes, not the open interval's start. Never
+// extrapolate after a delayed redraw or attribute yesterday's time to today.
+internal fun widgetSnapshotTime(
+    generatedAt: Instant?,
+    now: Instant,
+    zone: ZoneId,
+    clock: DateTimeFormatter,
+): String? {
+    if (generatedAt == null || generatedAt > now) return null
+    val saved = generatedAt.atZone(zone)
+    return if (saved.toLocalDate() == now.atZone(zone).toLocalDate()) saved.format(clock) else null
+}
+
 internal fun widgetTodayLineDetail(
     scheduleDetail: String?,
     actualWork: WidgetActualWork?,
     ongoing: Boolean,
+    snapshotTime: String? = null,
 ): String = listOfNotNull(
     scheduleDetail,
     widgetActualWorkDetail(
         actualWork,
-        includeState = !(ongoing && actualWork?.state == "active"),
+        includeState = !(ongoing && scheduleDetail != null && actualWork?.state == "active"),
+        snapshotTime = snapshotTime,
     ),
 ).joinToString(" · ")
 
@@ -357,7 +384,10 @@ internal fun nextAllDayDeadline(
     }
     .minByOrNull { it.localDate }
 
-/** Picks unique schedule entries that still intersect the current local day. */
+private val ScheduleWidgetEvent.hasOpenSession: Boolean
+    get() = actualWork?.state == "active" || actualWork?.state == "paused"
+
+/** Shows open work first, then unique entries remaining in the current local day. */
 internal fun todayWidgetEvents(
     events: List<ScheduleWidgetEvent>,
     today: LocalDate,
@@ -384,7 +414,12 @@ internal fun todayWidgetEvents(
                 val interval = event.intervals
                     .filter { it.endMillis > nowMillis && it.startMillis < dayEndMillis && it.endMillis > dayStartMillis }
                     .minByOrNull { interval -> if (interval.startMillis <= nowMillis) nowMillis else interval.startMillis }
-                    ?: return@mapNotNull null
+                // An open session survives early starts, split breaks and a late finish.
+                // Keep the roster intact but never display a future or expired end as live.
+                if (event.hasOpenSession && (interval == null || interval.startMillis > nowMillis)) {
+                    return@mapNotNull ScheduleWidgetEventLine(event, null, null, false)
+                }
+                if (interval == null) return@mapNotNull null
                 ScheduleWidgetEventLine(
                     event = event,
                     startMillis = interval.startMillis,
@@ -394,7 +429,11 @@ internal fun todayWidgetEvents(
             }
         }
         .distinctBy { it.event.id to it.event.localDate }
-        .sortedWith(compareBy<ScheduleWidgetEventLine> { it.startMillis ?: Long.MAX_VALUE }.thenBy { it.event.id })
+        .sortedWith(
+            compareByDescending<ScheduleWidgetEventLine> { it.event.hasOpenSession }
+                .thenBy { it.startMillis ?: Long.MAX_VALUE }
+                .thenBy { it.event.id },
+        )
         .take(limit.coerceAtLeast(0))
         .toList()
 }

@@ -57,6 +57,81 @@ void main() {
     );
   });
 
+  test('midnight refresh retains open work without moving its occurrence', () {
+    final yesterday = CivilDate(2026, 11, 1); // Sunday
+    final now = DateTime.utc(2026, 11, 2, 0, 30);
+    final stopped = DateTime.utc(2026, 11, 2, 0, 10);
+    Map<String, dynamic> refresh({
+      required bool linked,
+      required String state,
+      int rosterEnd = 0,
+    }) {
+      final shift = ScheduleItem(
+        id: 'synthetic-late',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Late shift',
+        startDate: yesterday,
+        intervals: [
+          EventInterval.overnight(startMinute: 22 * 60, endMinute: rosterEnd),
+        ],
+      );
+      final session = WorkSession(
+        id: 'synthetic-open',
+        scheduleItemId: linked ? shift.id : null,
+        occurrenceDate: yesterday,
+        title: 'Private session title',
+        category: WorkCategory.shift,
+        intervals: [
+          WorkSessionInterval(
+            startedAt: DateTime.utc(2026, 11, 1, 23),
+            endedAt: state == 'active' ? null : stopped,
+          ),
+        ],
+        completedAt: state == 'completed' ? stopped : null,
+      );
+      final snapshot = WidgetSnapshot.forSchedule(
+        items: [if (linked) shift],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: now,
+        workSessions: [session],
+      );
+      return jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    }
+
+    for (final state in ['active', 'paused']) {
+      for (final linked in [true, false]) {
+        final data = refresh(linked: linked, state: state);
+        final rows = data['today'] as List;
+        final sessions = data['actualWorkSessions'] as List;
+        expect(data['upcoming'], isEmpty);
+        expect(data['week'], isEmpty);
+        expect(data['workSummary']['actualTrackedMinutes'], 0);
+        if (linked) {
+          expect(rows, hasLength(1));
+          expect(rows.single['id'], 'synthetic-late');
+          expect(rows.single['localDate'], '2026-11-01');
+        } else {
+          expect(rows, isEmpty);
+          expect(sessions, hasLength(1));
+        }
+        final actual = linked ? rows.single['actualWork'] : sessions.single;
+        expect(actual, {
+          'state': state,
+          'unscheduled': !linked,
+          'actualMinutes': state == 'active' ? 90 : 70,
+        });
+      }
+    }
+    for (final linked in [true, false]) {
+      final finished = refresh(linked: linked, state: 'completed');
+      expect(finished['today'], isEmpty);
+      expect(finished['actualWorkSessions'], isEmpty);
+    }
+    final overnight = refresh(linked: true, state: 'active', rosterEnd: 60);
+    expect(overnight['today'], hasLength(1));
+  });
+
   test('week widget projection includes the full local Monday to Sunday range', () {
     final monday = CivilDate(2026, 12, 7);
     final mondayShift = ScheduleItem(

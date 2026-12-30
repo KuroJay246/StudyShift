@@ -690,8 +690,14 @@ internal object ScheduleWidgetViews {
             isTodayScheduleWidgetType(widgetType) && todayEvents.isNotEmpty() -> {
                 val agenda = todayWidgetAgenda(todayEvents, layout)
                 if (todayEvents.size > 1) views.setTextViewText(R.id.widget_date, agenda.heading)
+                val snapshotTime = widgetSnapshotTime(
+                    generatedAt, Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault(), timeFormatter(context),
+                )
                 agenda.rows.forEachIndexed { index, event ->
-                    writeTodayEventLine(context, views, event, position = index, onLightSurface = onLightSurface, categoryOverrideColor = categoryOverrideColor)
+                    writeTodayEventLine(
+                        context, views, event, position = index, onLightSurface = onLightSurface,
+                        categoryOverrideColor = categoryOverrideColor, snapshotTime = snapshotTime,
+                    )
                 }
                 val moreCount = agenda.overflow
                 if (moreCount > 0) {
@@ -741,6 +747,7 @@ internal object ScheduleWidgetViews {
                         context = context,
                         views = views,
                         line = dayOff,
+                        snapshotTime = null,
                         position = 0,
                         onLightSurface = onLightSurface,
                         categoryOverrideColor = categoryOverrideColor,
@@ -1320,6 +1327,7 @@ internal object ScheduleWidgetViews {
         context: Context,
         views: RemoteViews,
         line: ScheduleWidgetEventLine,
+        snapshotTime: String?,
         position: Int,
         onLightSurface: Boolean,
         categoryOverrideColor: Int?,
@@ -1353,7 +1361,7 @@ internal object ScheduleWidgetViews {
             line.event.title.ifBlank { context.getString(R.string.schedule_widget_event) },
         )
         views.setViewVisibility(headingId, View.VISIBLE)
-        val scheduleDetail = if (line.event.actualWork?.unscheduled == true) {
+        val scheduleDetail = if (line.event.actualWork != null && line.startMillis == null) {
             null
         } else if (line.startMillis == null || line.endMillis == null) {
             context.getString(R.string.schedule_widget_all_day)
@@ -1373,7 +1381,7 @@ internal object ScheduleWidgetViews {
                 "${start.format(timeFormatter(context))} – ${end.format(dateFormatter)} ${end.format(timeFormatter(context))}"
             }
         }
-        val detail = widgetTodayLineDetail(scheduleDetail, line.event.actualWork, line.ongoing)
+        val detail = widgetTodayLineDetail(scheduleDetail, line.event.actualWork, line.ongoing, snapshotTime)
         views.setTextViewText(detailId, detail)
         views.setViewVisibility(detailId, View.VISIBLE)
     }

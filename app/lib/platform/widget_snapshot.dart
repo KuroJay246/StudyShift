@@ -154,7 +154,27 @@ class WidgetSnapshot {
         );
     final today = CivilDate.fromDateTime(now);
     final through = today.addDays(30);
-    final occurrences = queries.forDay(stableItems, today);
+    final occurrences = [...queries.forDay(stableItems, today)];
+    // A prior shift can still be tracked after its last roster interval.
+    // Keep its original occurrence and leave all period projections alone.
+    for (final session in workSessions) {
+      final id = session.scheduleItemId;
+      final date = session.occurrenceDate;
+      if (session.isCompleted ||
+          id == null ||
+          date.compareTo(today) >= 0 ||
+          occurrences.any((row) => row.item.id == id && row.date == date)) {
+        continue;
+      }
+      final source = stableItems.where(
+        (item) => item.id == id && item.kind == ScheduleKind.work,
+      );
+      occurrences.addAll(
+        queries
+            .forDay(source, date)
+            .where((row) => row.date == date && !isCompletedOccurrence(row)),
+      );
+    }
     final allDayDeadlines =
         queries
             .forRange(
@@ -294,10 +314,13 @@ class WidgetSnapshot {
         _occurrenceMap(today[index], todayResolutions[index]),
     ],
     'actualWorkSessions': [
-      for (final session in workSessions.where(
-        (session) =>
-            session.occurrenceDate == CivilDate.fromDateTime(generatedAt),
-      ))
+      for (final session in workSessions.where((session) {
+        final day = CivilDate.fromDateTime(generatedAt);
+        return session.occurrenceDate == day ||
+            (session.scheduleItemId == null &&
+                !session.isCompleted &&
+                session.occurrenceDate.compareTo(day) < 0);
+      }))
         _workSessionMap(session),
     ],
     'next': next == null ? null : _upcomingMap(next!),
