@@ -2094,6 +2094,8 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(selectedFile, 1);
+    await jumpToSmartImportListStart(tester);
+    expect(find.text('1 schedule item ready to review'), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, -800));
     await tester.pumpAndSettle();
     expect(find.text('Chemistry lecture'), findsOneWidget);
@@ -2103,6 +2105,8 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
     await tester.tap(addFile);
     await tester.pumpAndSettle();
     expect(selectedFile, 2);
+    await jumpToSmartImportListStart(tester);
+    expect(find.text('2 schedule items ready to review'), findsOneWidget);
     await openImportSection(tester, 'smart-import-group-study-calendar');
     await openImportSection(tester, 'smart-import-group-schedule');
     expect(find.text('Chemistry lecture'), findsOneWidget);
@@ -8038,8 +8042,8 @@ Synthetic Agent Golf,A1,A1,VA
     expect(await ScheduleRepository(database).getItems(), hasLength(2));
   });
 
-  testWidgets('document processing shows compact truthful stage progress', (
-    tester,
+  Future<(ScheduleDatabase, Completer<Map<String, Object?>>)> beginPendingOcr(
+    WidgetTester tester,
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
@@ -8092,6 +8096,34 @@ Synthetic Agent Golf,A1,A1,VA
     await ocrStarted.future;
     await tester.pump();
 
+    return (database, finishOcr);
+  }
+
+  testWidgets('Android Back cancels OCR and ignores the late result', (
+    tester,
+  ) async {
+    final (database, finishOcr) = await beginPendingOcr(tester);
+    expect(find.text('Reading your document'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('Stopping…'), findsOneWidget);
+    // A second Back while the native read is finishing is idempotent.
+    await tester.binding.handlePopRoute();
+    finishOcr.complete({'name': 'synthetic-roster.pdf', 'text': 'Roster'});
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a file'), findsOneWidget);
+    expect(find.text('Step 2 of 4 · Check document'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a file'), findsNothing);
+    expect(find.text('Smart Import'), findsOneWidget);
+  });
+
+  testWidgets('document processing shows compact truthful stage progress', (
+    tester,
+  ) async {
+    final (database, finishOcr) = await beginPendingOcr(tester);
     expect(find.text('Reading your document'), findsOneWidget);
     expect(find.text('Reading image regions'), findsOneWidget);
     expect(find.text('Opening file'), findsNothing);

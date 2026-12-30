@@ -986,49 +986,71 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
             : 'Enter an exam title.',
       ScheduleKind.personal => 'Enter an event title.',
     };
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final availableHeight =
+        MediaQuery.sizeOf(context).height -
+        MediaQuery.paddingOf(context).top -
+        keyboard -
+        StudyShiftSpacing.appBarHeight;
+    // Keep room for editing when a landscape keyboard covers most of the form.
+    final saveInToolbar =
+        keyboard > 0 && availableHeight < 4 * kMinInteractiveDimension;
+    const saveKey = ValueKey('event-save-button');
+    final saveLabel = _saving
+        ? 'Saving…'
+        : widget.existing == null
+        ? 'Save event'
+        : 'Save changes';
+    final saveIcon = _saving
+        ? const SizedBox.square(
+            dimension: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.check_rounded);
+    final onSave = _saving ? null : _save;
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Material(
-          color: Theme.of(context).colorScheme.surface,
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant,
-                ),
-              ),
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          if (saveInToolbar)
+            IconButton(
+              key: saveKey,
+              tooltip: saveLabel,
+              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+              onPressed: onSave,
+              icon: saveIcon,
             ),
-            padding: const EdgeInsets.fromLTRB(
-              StudyShiftSpacing.pageMargin,
-              StudyShiftSpacing.x2,
-              StudyShiftSpacing.pageMargin,
-              StudyShiftSpacing.x2,
-            ),
-            child: SizedBox(
-              height: 52,
-              child: FilledButton.icon(
-                key: const ValueKey('event-save-button'),
-                onPressed: _saving ? null : _save,
-                icon: _saving
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.check_rounded),
-                label: Text(
-                  _saving
-                      ? 'Saving…'
-                      : widget.existing == null
-                      ? 'Save event'
-                      : 'Save changes',
-                ),
-              ),
-            ),
-          ),
-        ),
+        ],
       ),
+      bottomNavigationBar: saveInToolbar
+          ? null
+          : SafeArea(
+              top: false,
+              minimum: EdgeInsets.only(bottom: keyboard),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                  border: Border(
+                    top: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: StudyShiftSpacing.pageMargin,
+                  vertical: StudyShiftSpacing.x2,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 52),
+                  child: FilledButton.icon(
+                    key: saveKey,
+                    onPressed: onSave,
+                    icon: saveIcon,
+                    label: Text(saveLabel),
+                  ),
+                ),
+              ),
+            ),
       body: SafeArea(
         child: Form(
           key: _formKey,
@@ -1276,13 +1298,10 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
                             ),
                             if (_starts.length > 1)
                               IconButton(
-                                tooltip: 'Remove interval',
-                                visualDensity: VisualDensity.compact,
-                                constraints: const BoxConstraints.tightFor(
-                                  width: 32,
-                                  height: 32,
+                                tooltip: 'Remove interval ${i + 1}',
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size.square(48),
                                 ),
-                                padding: EdgeInsets.zero,
                                 onPressed: () => setState(() {
                                   _starts.removeAt(i);
                                   _ends.removeAt(i);
@@ -2215,49 +2234,69 @@ Future<Color?> _showCalendarColorPicker(BuildContext context, Color initial) {
       content: SizedBox(
         width: 320,
         height: (choices.length / 2).ceil() * 48,
-        child: GridView.builder(
-          itemCount: choices.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisExtent: 48,
-            crossAxisSpacing: 8,
-          ),
-          itemBuilder: (context, index) {
-            final choice = choices[index];
-            final selected = choice.color.toARGB32() == initial.toARGB32();
-            return Semantics(
-              button: true,
-              selected: selected,
-              label: '${choice.name} calendar color',
-              child: ExcludeSemantics(
-                child: InkWell(
-                  key: ValueKey('calendar-color-${choice.name.toLowerCase()}'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => Navigator.pop(context, choice.color),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 12,
-                          backgroundColor: choice.color,
-                          child: selected
-                              ? Icon(
-                                  Icons.check_rounded,
-                                  size: 16,
-                                  color: choice.color.computeLuminance() > .45
-                                      ? Colors.black
-                                      : Colors.white,
-                                )
-                              : null,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(child: Text(choice.name)),
-                      ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            Widget buildColor(BuildContext context, int index) {
+              final choice = choices[index];
+              final selected = choice.color.toARGB32() == initial.toARGB32();
+              void select() => Navigator.pop(context, choice.color);
+              return Semantics(
+                button: true,
+                selected: selected,
+                label: '${choice.name} calendar color',
+                onTap: select,
+                excludeSemantics: true,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: InkWell(
+                    key: ValueKey(
+                      'calendar-color-${choice.name.toLowerCase()}',
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: select,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 12,
+                            backgroundColor: choice.color,
+                            child: selected
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    size: 16,
+                                    color: choice.color.computeLuminance() > .45
+                                        ? Colors.black
+                                        : Colors.white,
+                                  )
+                                : null,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(choice.name)),
+                        ],
+                      ),
                     ),
                   ),
                 ),
+              );
+            }
+
+            // Give longer names a whole row and allow the text to wrap.
+            if (constraints.maxWidth < 280 ||
+                MediaQuery.textScalerOf(context).scale(14) > 17) {
+              return ListView.builder(
+                itemCount: choices.length,
+                itemBuilder: buildColor,
+              );
+            }
+            return GridView.builder(
+              itemCount: choices.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisExtent: 48,
+                crossAxisSpacing: 8,
               ),
+              itemBuilder: buildColor,
             );
           },
         ),

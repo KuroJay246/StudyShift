@@ -864,6 +864,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   void _goBackOneStep() {
+    if (_loading && _processingStopwatch.isRunning) {
+      _requestProcessingCancel();
+      return;
+    }
     if (_loading || _saving) return;
     switch (_step) {
       case _SmartImportStep.review:
@@ -1128,6 +1132,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (!mounted || _draftRecoveryPending) return;
     }
     final previousError = _error;
+    final previousAppend = _appendIncoming;
+    final previousSupervisorIds = _directoryMatchedSavedSupervisorIds.toSet();
     final append = appendToBatch && _rows.isNotEmpty;
     setState(() {
       _loading = true;
@@ -1136,18 +1142,24 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     });
     try {
       await _loadSavedWorkplace();
+      if (!mounted) return;
       var selected = await _fileBridge.openImport();
       if (selected == null) {
         if (mounted) {
           setState(() {
-            _appendIncoming = false;
+            _appendIncoming = previousAppend;
             _error = previousError;
           });
         }
         return;
       }
+      if (!mounted) {
+        if (selected.requiresOcr || selected.name.toLowerCase().endsWith('.pdf')) {
+          await _fileBridge.discardSelectedOcr();
+        }
+        return;
+      }
       _beginProcessing('Reading the selected file');
-      if (!append) _directoryMatchedSavedSupervisorIds.clear();
       List<OcrTextToken> selectablePdfTokens = const [];
       var forceVisualVerification = false;
       if (selected.name.toLowerCase().endsWith('.pdf') &&
@@ -1187,9 +1199,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               );
       }
       if (selected.requiresOcr) {
-        if (!await _confirmLocalRecognition()) {
+        if (!await _confirmLocalRecognition() || !mounted) {
+          _processingCancelRequested = true;
           await _fileBridge.discardSelectedOcr();
-          if (mounted) setState(() => _appendIncoming = false);
           return;
         }
         _setProcessingStage('Checking scanned regions and page positions');
@@ -1213,10 +1225,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             visualVerificationIncomplete: true,
           );
         }
-        if (_processingCancelRequested) {
-          await _fileBridge.discardSelectedOcr();
-          return;
-        }
+        // Native extraction consumes its URI at start. A late response must
+        // neither merge text nor discard a subsequent picker's pending URI.
+        if (!mounted || _processingCancelRequested) return;
         if (ocrResult != null && selected.extractedText == null) {
           selected = ocrResult;
         } else if (ocrResult != null) {
@@ -1235,9 +1246,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
         }
       }
+      if (!mounted || _processingCancelRequested) return;
+      if (!append) _directoryMatchedSavedSupervisorIds.clear();
       _setProcessingStage('Finding tables, rows and date columns');
       final sourceName = _batchSourceName(selected.name, append: append);
-      if (!mounted || _processingCancelRequested) return;
       final fileName = selected.name.toLowerCase();
       if (selected.extractedText case final extractedText?) {
         final zone = await ref.read(deviceTimeZoneIdProvider.future);
@@ -1350,6 +1362,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           examTimetable:
               sourceType == ScheduleImportSourceType.examTimetableOcr,
         );
+        if (!mounted || _processingCancelRequested) return;
         final existingItems = await ref
             .read(scheduleRepositoryProvider)
             .getItems();
@@ -1545,9 +1558,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           'Choose an ICS, CSV, Excel (.xlsx), PDF, or supported image file.',
         );
       }
+      if (!mounted || _processingCancelRequested) return;
       final existingItems = await ref
           .read(scheduleRepositoryProvider)
           .getItems();
+      if (!mounted || _processingCancelRequested) return;
       final localLegends = await ref
           .read(workCodeLegendRepositoryProvider)
           .getItems();
@@ -1577,6 +1592,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         });
       }
     } finally {
+      // End processing only after restoring the staged draft. The next
+      // setState schedules its automatic save.
+      if (mounted && _processingCancelRequested) {
+        _appendIncoming = previousAppend;
+        _error = previousError;
+        _directoryMatchedSavedSupervisorIds
+          ..clear()
+          ..addAll(previousSupervisorIds);
+      }
       _endProcessing();
     }
   }
@@ -1713,6 +1737,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _processingTimer?.cancel();
     _processingTimer = null;
     _processingStopwatch.stop();
+    _processingCancelRequested = false;
     if (mounted) setState(() => _loading = false);
   }
 
@@ -6010,7 +6035,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _ => _buildReviewPage(),
     };
     return PopScope<void>(
-      canPop: _step == _SmartImportStep.chooseFile && !_hasStagedImport,
+      canPop:
+          !_loading &&
+          !_saving &&
+          _step == _SmartImportStep.chooseFile &&
+          !_hasStagedImport,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _goBackOneStep();
       },
@@ -6224,7 +6253,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             a.proposal.item.startDate.compareTo(b.proposal.item.startDate),
       );
     }
-    final scheduleItemNoun = scheduleRows.length == 1 ? 'item' : 'items';
     final relationshipOnlyCount = _rows.where((row) => row.coworkerOnly).length;
     final coworkerRows = _rows
         .where((row) => row.coworkerOnly || _coworkerNamesToAdd(row).isNotEmpty)
@@ -6260,6 +6288,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           return existing == null ||
               _importedScheduleChanges(existing, row.proposal.item).isNotEmpty;
         });
+    // Both sections lead to the same review. Link-only updates are separate.
+    final reviewCount = scheduleRows.length + studyRows.length;
+    final scheduleItemNoun = reviewCount == 1 ? 'item' : 'items';
     final studyOnly = scheduleRows.isEmpty && studyRows.isNotEmpty;
     final hasAmbiguousMatch = _rows.any((row) => row.ambiguousMatch);
     final pendingRosterReviewCount = _unresolvedRosterCells
@@ -6298,8 +6329,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ...rosterCounts,
         if (selectedDefinitions > 0)
           '$selectedDefinitions ${selectedDefinitions == 1 ? 'code' : 'codes'} for Work Directory',
-      ] else if (scheduleRows.isNotEmpty)
-        '${scheduleRows.length} schedule $scheduleItemNoun ready to review',
+        if (studyRows.isNotEmpty)
+          '${studyRows.length} study or calendar ${studyRows.length == 1 ? 'item' : 'items'}',
+      ] else if (reviewCount > 0)
+        '$reviewCount schedule $scheduleItemNoun ready to review',
       if (relationshipOnlyCount > 0)
         '$relationshipOnlyCount existing ${relationshipOnlyCount == 1 ? 'shift' : 'shifts'} with coworker updates',
     ];
