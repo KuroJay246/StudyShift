@@ -509,6 +509,11 @@ void main() {
     expect(find.text('Blocked in Android settings'), findsNothing);
     expect(find.text('Manage reminder notifications'), findsNothing);
     expect(find.textContaining('up to 60 reminders'), findsOneWidget);
+    expect(find.textContaining('in the background'), findsOneWidget);
+    expect(
+      find.textContaining('Android may delay background updates'),
+      findsOneWidget,
+    );
     expect(find.text('Notifications are on'), findsOneWidget);
     expect(find.text('Open notification settings'), findsOneWidget);
     final checkIns = find.text('Shift check-ins');

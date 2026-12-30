@@ -492,6 +492,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   final _rosterLegendParser = const RosterLegendImportParser();
   final _fileBridge = const ScheduleImportFileBridge();
   List<_ImportRow> _rows = const [];
+  bool _addShiftReminders = true;
   List<ScheduleImportNotice> _notices = const [];
   bool _visualVerificationIncomplete = false;
   String? _sourceName;
@@ -675,21 +676,24 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         final resume = await showDialog<bool>(
           context: context,
           barrierDismissible: false,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('Resume Smart Import?'),
-            content: const Text(
-              'A local review draft is available. Resume it to continue, or discard it and start a new import.',
+          builder: (dialogContext) => PopScope<bool>(
+            canPop: false,
+            child: AlertDialog(
+              title: const Text('Resume Smart Import?'),
+              content: const Text(
+                'A local review draft is available. Resume it to continue, or discard it and start a new import.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Discard draft'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Resume import'),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('Discard draft'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('Resume import'),
-              ),
-            ],
           ),
         );
         if (!mounted) return;
@@ -739,7 +743,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           } finally {
             _restoringDraft = false;
           }
-        } else {
+        } else if (resume == false) {
           _discardingDraft = true;
           await _clearDraft();
           _discardingDraft = false;
@@ -813,6 +817,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   void _clearStagedImportFields() {
     _step = _SmartImportStep.chooseFile;
     _rows = const [];
+    _addShiftReminders = true;
     _notices = const [];
     _visualVerificationIncomplete = false;
     _sourceName = null;
@@ -2832,7 +2837,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             : _takeMatchingSavedDayMarker(proposed, existingItems, matchedIds));
     if (existing != null) matchedIds.add(existing.id);
     final matchedProposal = existing == null
-        ? _withDefaultShiftReminder(proposal)
+        ? proposal
         : ScheduleImportProposal(
             item: _withItemId(proposed, existing),
             sourceText: proposal.sourceText,
@@ -2845,23 +2850,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
-  ScheduleImportProposal _withDefaultShiftReminder(
-    ScheduleImportProposal proposal,
-  ) {
-    final item = proposal.item;
-    if (item.kind != ScheduleKind.work ||
-        item.workCategory != WorkCategory.shift ||
-        item.hasNoTime ||
-        item.reminderMinutesBefore != null) {
-      return proposal;
-    }
-    return ScheduleImportProposal(
-      item: item.copyWith(reminderMinutesBefore: 30),
-      sourceText: proposal.sourceText,
-      studyShiftSeriesId: proposal.studyShiftSeriesId,
-      studyShiftExpandedThrough: proposal.studyShiftExpandedThrough,
-    );
-  }
+  // Keep supplied timings intact through review and draft recovery. Only
+  // synthesize a reminder for new timed shifts at the point of saving.
+  bool _newTimedShift(_ImportRow row) =>
+      row.existing == null &&
+      !row.coworkerOnly &&
+      row.proposal.item.kind == ScheduleKind.work &&
+      row.proposal.item.workCategory == WorkCategory.shift &&
+      !row.proposal.item.hasNoTime;
+
+  bool _canAddReminder(_ImportRow row) =>
+      _newTimedShift(row) && row.proposal.item.reminderMinutesBefore == null;
 
   _OcrMatchResult _takeMatchingSavedShift(
     ScheduleItem proposed,
@@ -4396,7 +4395,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final existing = match.item;
     if (existing != null) matchedOcrIds.add(existing.id);
     var matchedProposal = existing == null
-        ? _withDefaultShiftReminder(proposal)
+        ? proposal
         : ScheduleImportProposal(
             item: _withItemId(proposal.item, existing),
             sourceText: proposal.sourceText,
@@ -4853,24 +4852,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final coworkerEntriesUpdated = selected
           .where((row) => row.coworkerOnly)
           .length;
-      final eventItems = [
-        for (final row in selected)
-          if (!row.coworkerOnly)
-            row.existing == null
-                ? _withDefaultShiftReminder(row.proposal).item
-                : row.proposal.item,
-      ];
+      final eventItems = <ScheduleItem>[];
+      var hasNewShiftReminder = false;
+      for (final row in selected) {
+        if (row.coworkerOnly) continue;
+        final item = _addShiftReminders && _canAddReminder(row)
+            ? row.proposal.item.copyWith(reminderMinutesBefore: 30)
+            : row.proposal.item;
+        eventItems.add(item);
+        if (_newTimedShift(row) && item.reminderMinutesBefore != null) {
+          hasNewShiftReminder = true;
+        }
+      }
       final requestShiftReminderPermission =
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
-          selected.any((row) {
-            if (row.coworkerOnly || row.existing != null) return false;
-            final item = _withDefaultShiftReminder(row.proposal).item;
-            return item.kind == ScheduleKind.work &&
-                item.workCategory == WorkCategory.shift &&
-                !item.hasNoTime &&
-                item.reminderMinutesBefore != null;
-          });
+          hasNewShiftReminder;
       final savedSupervisorIds = {
         for (final profile
             in await ref.read(supervisorRepositoryProvider).getItems())
@@ -6455,6 +6452,24 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 summary: _reviewRowSummary(scheduleRows),
                 initiallyExpanded: scheduleRows.length <= 4,
                 children: [
+                  if (scheduleRows.any(_canAddReminder))
+                    SwitchListTile(
+                      key: const Key('import-shift-reminders'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Remind me 30 minutes before new shifts',
+                      ),
+                      subtitle: Text(
+                        _addShiftReminders
+                            ? 'Only for shifts without a reminder in this import.'
+                            : 'Reminders already in the file stay as they are.',
+                      ),
+                      value: _addShiftReminders,
+                      onChanged: _loading || _saving
+                          ? null
+                          : (value) =>
+                                setState(() => _addShiftReminders = value),
+                    ),
                   ..._proposalRows(scheduleRows),
                   if (hasScheduleMatches)
                     SwitchListTile(
@@ -7184,6 +7199,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   Map<String, Object?> _encodeDraftState() => {
     'step': _step.name,
+    'addShiftReminders': _addShiftReminders,
     'visualVerificationIncomplete': _visualVerificationIncomplete,
     'sourceName': _sourceName,
     'recognizedText': _recognizedText,
@@ -7284,6 +7300,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       throw const FormatException('Unsupported saved import step.');
     }
     _step = step;
+    _addShiftReminders = state['addShiftReminders'] != false;
     _visualVerificationIncomplete =
         state['visualVerificationIncomplete'] == true;
     _sourceName = _draftString(state['sourceName']);

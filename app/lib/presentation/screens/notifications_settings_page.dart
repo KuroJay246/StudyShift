@@ -167,9 +167,10 @@ class _NotificationsSettingsPageState
                   ? ''
                   : !allowed
                   ? 'Allow notifications for your event reminders.'
-                  : 'StudyShift schedules up to ${ReminderPlanner.maxPending} reminders '
-                        'through the next ${ReminderPlanner.horizonDays} days. '
-                        'Open the app regularly to refresh the list.',
+                  : 'StudyShift queues up to ${ReminderPlanner.maxPending} reminders '
+                        'for the next ${ReminderPlanner.horizonDays} days. '
+                        'The list refreshes in the background and when you open the app. '
+                        'Android may delay background updates.',
               enabled: !_loading && allowed,
             ),
             if (!_loading && channelBlocked) ...[

@@ -5662,6 +5662,33 @@ END:VCALENDAR''';
         ),
         isTrue,
       );
+      // A silent batch must not prompt again or change the previous shifts.
+      csv = '''date,title,category,start,end,time_zone
+2032-03-02,Quiet shift,shift,09:00,13:00,UTC
+2032-03-03,Another quiet shift,shift,09:00,13:00,UTC
+''';
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const Key('import-shift-reminders'));
+      expect(toggle, findsOneWidget);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final all = await ScheduleRepository(database).getItems();
+      expect(all, hasLength(4));
+      for (final item in all) {
+        expect(
+          item.reminderMinutesBefore,
+          item.startDate.year == 2032 ? null : 30,
+        );
+      }
+      expect(reminders.permissionRequests, 2);
       debugDefaultTargetPlatformOverride = previousPlatform;
     },
   );

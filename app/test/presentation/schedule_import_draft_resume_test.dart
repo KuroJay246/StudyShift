@@ -71,13 +71,7 @@ void main() {
       ..setMockMethodCallHandler(draftChannel, null);
   });
 
-  testWidgets('resumes a staged review without applying it to the schedule', (
-    tester,
-  ) async {
-    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-    addTearDown(database.close);
-
-    Widget app() => ProviderScope(
+  Widget draftApp(ScheduleDatabase database) => ProviderScope(
       overrides: [
         scheduleDatabaseProvider.overrideWithValue(database),
         deviceTimeZoneIdProvider.overrideWith(
@@ -87,11 +81,56 @@ void main() {
       child: const MaterialApp(home: ScheduleImportPage()),
     );
 
-    await tester.pumpWidget(app());
+  testWidgets('a quiet import stays quiet after resuming a draft', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'demo.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'date,title,category,start,end,time_zone\n'
+            '2032-03-02,Quiet shift,shift,09:00,13:00,UTC\n',
+          ),
+        ),
+        'sourceUri': null,
+      });
+    final toggle = find.byKey(const Key('import-shift-reminders'));
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('system Back keeps a staged review available to resume', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+
+    await tester.pumpWidget(draftApp(database));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Choose a file'));
     await tester.pumpAndSettle();
     expect(find.text('Chemistry lecture'), findsOneWidget);
+    expect(find.byKey(const Key('import-shift-reminders')), findsNothing);
     await tester.pump(const Duration(milliseconds: 600));
 
     expect(platformDraft[0], isNotNull);
@@ -101,14 +140,30 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
-    await tester.pumpWidget(app());
+    await tester.pumpWidget(draftApp(database));
     await tester.pumpAndSettle();
+    expect(find.text('Resume Smart Import?'), findsOneWidget);
+    final beforeBack = platformDraft[0];
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(platformDraft[0], beforeBack);
     expect(find.text('Resume Smart Import?'), findsOneWidget);
     await tester.tap(find.text('Resume import'));
     await tester.pumpAndSettle();
 
     expect(find.text('Chemistry lecture'), findsOneWidget);
     expect(find.text('Review before applying changes'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard draft'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft[0], isNull);
+    expect(find.text('Choose a file'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
