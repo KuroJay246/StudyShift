@@ -15,6 +15,7 @@ class WorkHoursPage extends StatelessWidget {
     required this.trainingMinutes,
     required this.dailySummary,
     this.overtimeMultiplier = 1.5,
+    this.pendingMinutes = 0,
     super.key,
   });
 
@@ -26,6 +27,7 @@ class WorkHoursPage extends StatelessWidget {
   final int trainingMinutes;
   final WorkHoursSummary? dailySummary;
   final double overtimeMultiplier;
+  final int pendingMinutes;
 
   @override
   Widget build(BuildContext context) {
@@ -117,7 +119,9 @@ class WorkHoursPage extends StatelessWidget {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Additional hours use the 20-minute credit rule. This preview includes pending entries.',
+                          pendingMinutes > 0
+                              ? 'Daily preview includes ${_formatHours(pendingMinutes)} awaiting confirmation. Additional hours use the 20-minute credit rule.'
+                              : 'Additional hours use the 20-minute credit rule.',
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: colors.onSurfaceVariant),
                         ),

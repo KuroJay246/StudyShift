@@ -138,3 +138,122 @@ class WorkSessionPeriodProjection {
     );
   }
 }
+
+/// Roster-based daily estimate, separate from the confirmed period report.
+/// Use the occurrence start date, even when queries include overnight carry-in.
+class DailyShiftPreview {
+  DailyShiftPreview._({
+    required this.shifts,
+    required this.summary,
+    required this.pendingMinutes,
+    required this.otherExtraMinutes,
+    required this.rosteredMinutes,
+    required this.trackedMinutes,
+    required this.trackedCount,
+    required this.editBaseMinutes,
+  });
+
+  final List<EventOccurrence> shifts;
+  final WorkHoursSummary summary;
+  final int pendingMinutes;
+  final int otherExtraMinutes;
+  final int rosteredMinutes;
+  final int trackedMinutes;
+  final int trackedCount;
+  final int editBaseMinutes;
+
+  /// Logged extra already credits the extension of a tracked shift.
+  static int creditBase({
+    required int roster,
+    required int extra,
+    required int worked,
+  }) => extra > 0 ? roster : worked;
+
+  factory DailyShiftPreview.forOccurrence({
+    required ScheduleItem item,
+    required CivilDate date,
+    required Iterable<EventOccurrence> rows,
+    required String? Function(ScheduleItem) employerFor,
+    required Iterable<WorkOvertimeAdjustment> adjustments,
+    required Iterable<WorkSession> sessions,
+    required int? threshold,
+    required DateTime now,
+  }) {
+    final employer = employerFor(item)?.trim().toLowerCase();
+    final byId = {
+      for (final adjustment in adjustments)
+        if (adjustment.occurrenceDate == date)
+          adjustment.shiftItemId: adjustment,
+    };
+    final daySessions = sessions
+        .where((session) => session.occurrenceDate == date)
+        .toList();
+    var rostered = 0;
+    var trackedMinutes = 0;
+    var trackedCount = 0;
+    var editBase = 0;
+    final shifts = <EventOccurrence>[];
+    var base = 0;
+    var pending = 0;
+    var extra = 0;
+    var otherExtra = 0;
+    for (final row in rows) {
+      final candidate = row.item;
+      if (row.date != date ||
+          candidate.kind != ScheduleKind.work ||
+          candidate.workCategory != WorkCategory.shift) {
+        continue;
+      }
+      if (employer == null || employer.isEmpty) {
+        if (candidate.id != item.id) continue;
+      } else if (employerFor(candidate)?.trim().toLowerCase() != employer) {
+        continue;
+      }
+      shifts.add(row);
+      final adjustment = byId[candidate.id];
+      final minutes = adjustment?.minutes ?? 0;
+      final roster = WorkHoursSummary.sumIntervalMinutes(candidate.intervals);
+      final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+        item: candidate,
+        occurrenceDate: date,
+        sessions: daySessions,
+        now: now,
+      );
+      if (actual != null) {
+        trackedCount++;
+        trackedMinutes += actual;
+      }
+      final duration = creditBase(
+        roster: roster,
+        extra: minutes,
+        worked: actual ?? roster,
+      );
+      rostered += roster;
+      base += duration;
+      // The editor replaces this occurrence's adjustment. Use the original
+      // roster for that block, retaining other shifts' independent actuals.
+      editBase += candidate.id == item.id ? roster : duration;
+      extra += minutes;
+      if (candidate.id != item.id) otherExtra += minutes;
+      if (!candidate.isCompleted &&
+          adjustment?.isCompleted != true &&
+          actual == null) {
+        pending += duration + minutes;
+      }
+    }
+    return DailyShiftPreview._(
+      shifts: List.unmodifiable(shifts),
+      summary: WorkHoursSummary.fromMinutes(
+        scheduledMinutes: base,
+        overtimeMinutes: extra,
+        standardDayMinutes: threshold,
+      ),
+      pendingMinutes: pending,
+      otherExtraMinutes: otherExtra,
+      rosteredMinutes: rostered,
+      trackedCount: trackedCount,
+      trackedMinutes: trackedMinutes,
+      editBaseMinutes: editBase,
+    );
+  }
+}

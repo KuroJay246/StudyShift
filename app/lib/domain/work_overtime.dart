@@ -162,6 +162,10 @@ class WorkOvertimeAdjustment {
   final WorkOvertimeSubmissionStatus submissionStatus;
   final String? notes;
 
+  /// Completing a shift alone does not create an overtime entry.
+  bool get hasOvertimeDetails =>
+      minutes > 0 || doubleDay || mealAllowanceReceived;
+
   @override
   bool operator ==(Object other) =>
       other is WorkOvertimeAdjustment &&

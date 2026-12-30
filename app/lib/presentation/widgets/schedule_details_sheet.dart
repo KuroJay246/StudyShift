@@ -878,80 +878,36 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final overtimeThreshold = preferences?.overtimeThresholdForEmployer(
       detailEmployer,
     );
-    final sameEmployerShifts = ref
-        .read(scheduleQueriesProvider)
-        .forRange(savedItems ?? const <ScheduleItem>[], detailDate, detailDate)
-        .where((entry) {
-          final candidate = entry.item;
-          return candidate.kind == ScheduleKind.work &&
-              candidate.workCategory == WorkCategory.shift &&
-              overtimeEmployerFor(candidate)?.toLowerCase() ==
-                  detailEmployer?.toLowerCase();
-        })
-        .toList();
-    final sameEmployerShiftIds = sameEmployerShifts
-        .map((entry) => entry.item.id)
-        .toSet();
-    final shiftsWithLoggedDailyExtra = overtimeAdjustments
-        .where(
-          (adjustment) =>
-              adjustment.occurrenceDate == detailDate &&
-              sameEmployerShiftIds.contains(adjustment.shiftItemId) &&
-              adjustment.minutes > 0,
-        )
-        .map((adjustment) => adjustment.shiftItemId)
-        .toSet();
-    final dailyRosteredMinutes = sameEmployerShifts.fold<int>(
-      0,
-      (total, entry) =>
-          total +
-          WorkHoursSummary.sumIntervalMinutes(
-            shiftsWithLoggedDailyExtra.contains(entry.item.id)
-                ? entry.item.intervals
-                : entry.item.actualIntervals ?? entry.item.intervals,
-          ),
-    );
-    final otherDailyOvertimeMinutes = overtimeAdjustments
-        .where(
-          (adjustment) =>
-              adjustment.occurrenceDate == detailDate &&
-              sameEmployerShiftIds.contains(adjustment.shiftItemId) &&
-              adjustment.shiftItemId != detailItem.id,
-        )
-        .fold<int>(0, (total, adjustment) => total + adjustment.minutes);
-    final dailyHoursSummary = overtimeThreshold == null
-        ? null
-        : WorkHoursSummary.fromMinutes(
-            scheduledMinutes: sameEmployerShifts.fold<int>(0, (total, entry) {
-              return total +
-                  WorkHoursSummary.sumIntervalMinutes(
-                    shiftsWithLoggedDailyExtra.contains(entry.item.id)
-                        ? entry.item.intervals
-                        : entry.item.actualIntervals ?? entry.item.intervals,
-                  );
-            }),
-            overtimeMinutes: overtimeAdjustments
-                .where(
-                  (adjustment) =>
-                      adjustment.occurrenceDate == detailDate &&
-                      sameEmployerShiftIds.contains(adjustment.shiftItemId),
-                )
-                .fold<int>(
-                  0,
-                  (total, adjustment) => total + adjustment.minutes,
-                ),
-            standardDayMinutes: overtimeThreshold,
-          );
     final occurrenceCompleted =
         detailItem.isCompleted ||
         overtimeAdjustment?.isCompleted == true ||
         workSession?.isCompleted == true;
+    final refreshWork =
+        detailItem.kind == ScheduleKind.work && !occurrenceCompleted;
+    final tick = refreshWork ? ref.watch(_detailClock) : DateTime.now();
+    final now = clock?.call() ?? tick;
+    final sameDateWork = ref
+        .read(scheduleQueriesProvider)
+        .forRange(savedItems ?? const <ScheduleItem>[], detailDate, detailDate);
+    final preview = DailyShiftPreview.forOccurrence(
+      item: detailItem,
+      date: detailDate,
+      rows: sameDateWork,
+      employerFor: overtimeEmployerFor,
+      adjustments: overtimeAdjustments,
+      sessions: workSessions,
+      threshold: overtimeThreshold,
+      now: now,
+    );
+    final dailyRosteredMinutes = preview.editBaseMinutes;
+    final otherDailyOvertimeMinutes = preview.otherExtraMinutes;
+    final dailyHoursSummary = overtimeThreshold == null ? null : preview.summary;
     final callOutActualMinutes =
         WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
           item: detailItem,
           occurrenceDate: detailDate,
           sessions: workSessions,
-          now: DateTime.now().toUtc(),
+          now: now.toUtc(),
         );
     final callOutHasTrackedTime = callOutActualMinutes != null;
     final pendingHours = !occurrenceCompleted && !callOutHasTrackedTime;
@@ -962,10 +918,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       scheduledMinutes: callOutScheduledMinutes,
       actualMinutes: callOutActualMinutes,
     );
-    final hasOvertimeDetails =
-        overtimeMinutes > 0 ||
-        overtimeAdjustment?.doubleDay == true ||
-        overtimeAdjustment?.mealAllowanceReceived == true;
+    final hasOvertimeDetails = overtimeAdjustment?.hasOvertimeDetails == true;
     final callOutHours = CallOutHours(
       doubleDay: overtimeAdjustment?.doubleDay == true,
       scheduledMinutes: callOutScheduledMinutes,
@@ -989,9 +942,6 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         : null;
     final workedMinutes = callOutActualMinutes ??
         (occurrenceCompleted ? callOutScheduledMinutes + overtimeMinutes : null);
-    final sameDateWork = ref
-        .read(scheduleQueriesProvider)
-        .forRange(savedItems ?? const <ScheduleItem>[], detailDate, detailDate);
     final trainingMinutes = sameDateWork
         .where((entry) {
           final item = entry.item;
@@ -1019,10 +969,6 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final timeIssues = timeResolution.issues
         .where((issue) => issue.kind != ScheduleTimeIssueKind.missingTimeZone)
         .toList(growable: false);
-    final refreshWork =
-        detailItem.kind == ScheduleKind.work && !occurrenceCompleted;
-    final tick = refreshWork ? ref.watch(_detailClock) : DateTime.now();
-    final now = clock?.call() ?? tick;
     final canFinishShift =
         occurrenceCompleted ||
         workSession?.isActive == true ||
@@ -2030,6 +1976,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                   totalMinutes: workedMinutes,
                                   trainingMinutes: trainingMinutes,
                                   dailySummary: dailyHoursSummary,
+                                  pendingMinutes: preview.pendingMinutes,
                                   overtimeMultiplier: overtimeMultiplier,
                                 ),
                               ),
@@ -2166,6 +2113,11 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     : 'Daily credit preview for this employer',
                                 style: Theme.of(context).textTheme.titleSmall,
                               ),
+                              if (dailyHoursSummary != null &&
+                                  preview.pendingMinutes > 0)
+                                Text(
+                                  'Daily preview includes ${_hoursText(preview.pendingMinutes)} awaiting confirmation',
+                                ),
                               _OvertimeDetailLine(
                                 label: 'Additional hours credited',
                                 value: _hoursText(

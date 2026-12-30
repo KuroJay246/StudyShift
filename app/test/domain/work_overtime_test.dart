@@ -107,9 +107,12 @@ void main() {
 
   test('credits additional hours after each 20-minute remainder', () {
     const cases = <(int, int)>[
+      (0, 0),
       (15, 0),
       (20, 60),
       (45, 60),
+      (59, 60),
+      (60, 60),
       (75, 60),
       (80, 120),
       (140, 180),

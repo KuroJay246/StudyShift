@@ -2095,7 +2095,7 @@ class _ScheduleCollectionPageState
         ),
         'Overtime' => (
           'No overtime entries yet',
-          'Overtime entries appear here when you record extra hours.',
+          'Record extra hours, Double days or meal allowances on a shift to see them here.',
         ),
         'Leave' => (
           'No leave scheduled',
@@ -2200,10 +2200,10 @@ class _ScheduleCollectionPageState
             '${adjustment.shiftItemId}|${adjustment.occurrenceDate}':
                 adjustment,
         };
+        WorkOvertimeAdjustment? adjustmentFor(EventOccurrence occurrence) =>
+            overtimeByOccurrence['${occurrence.item.id}|${occurrence.date}'];
         int overtimeFor(EventOccurrence occurrence) =>
-            overtimeByOccurrence['${occurrence.item.id}|${occurrence.date}']
-                ?.minutes ??
-            0;
+            adjustmentFor(occurrence)?.minutes ?? 0;
         final completedOccurrenceKeys = {
           for (final item in allItems)
             if (item.isCompleted) '${item.id}|${item.startDate}',
@@ -2225,82 +2225,44 @@ class _ScheduleCollectionPageState
 
         bool hasOvertime(EventOccurrence occurrence) =>
             occurrence.item.workCategory == WorkCategory.overtime ||
-            (isShift(occurrence) && overtimeFor(occurrence) > 0);
+            (isShift(occurrence) &&
+                adjustmentFor(occurrence)?.hasOvertimeDetails == true);
         final queries = ref.read(scheduleQueriesProvider);
         String? overtimeHoursLabel(EventOccurrence occurrence) {
           if (_selectedFilter != 'Overtime' ||
               occurrence.item.workCategory != WorkCategory.shift) {
             return null;
           }
-          final employer =
+          if (overtimeFor(occurrence) == 0) return null;
+          String? employerFor(ScheduleItem item) =>
               preferences?.overtimeEmployerFor(
-                employer: occurrence.item.employerName,
-                title: occurrence.item.title,
+                employer: item.employerName,
+                title: item.title,
               ) ??
-              occurrence.item.employerName?.trim();
-          final sameDayRows = queries.forRange(
-            allItems,
-            occurrence.date,
-            occurrence.date,
-          );
-          final dailyShifts = sameDayRows
-              .where((entry) {
-                if (entry.date != occurrence.date ||
-                    entry.item.kind != ScheduleKind.work ||
-                    entry.item.workCategory != WorkCategory.shift) {
-                  return false;
-                }
-                if (employer == null || employer.isEmpty) {
-                  return entry.item.id == occurrence.item.id;
-                }
-                final rowEmployer =
-                    preferences?.overtimeEmployerFor(
-                      employer: entry.item.employerName,
-                      title: entry.item.title,
-                    ) ??
-                    entry.item.employerName?.trim();
-                return rowEmployer?.toLowerCase() == employer.toLowerCase();
-              })
-              .toList(growable: false);
-          final extraMinutes = dailyShifts.fold<int>(
-            0,
-            (total, entry) => total + overtimeFor(entry),
-          );
-          if (extraMinutes <= 0) return null;
-          final rosteredMinutes = dailyShifts.fold<int>(
-            0,
-            (total, entry) =>
-                total +
-                WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
-          );
+              item.employerName?.trim();
+          final employer = employerFor(occurrence.item);
           final threshold = employer == null
               ? null
               : preferences?.overtimeThresholdForEmployer(employer);
           final overtimeMultiplier = employer == null
               ? 1.5
               : preferences?.overtimeMultiplierForEmployer(employer) ?? 1.5;
-          final overtimeSummary = WorkHoursSummary.fromMinutes(
-            scheduledMinutes: rosteredMinutes,
-            overtimeMinutes: extraMinutes,
-            standardDayMinutes: threshold,
+          final preview = DailyShiftPreview.forOccurrence(
+            item: occurrence.item,
+            date: occurrence.date,
+            rows: queries.forRange(allItems, occurrence.date, occurrence.date),
+            employerFor: employerFor,
+            adjustments: overtimeAdjustments,
+            sessions: workSessions,
+            threshold: threshold,
+            now: _now(),
           );
-          // A logged adjustment may already be part of a tracked session.
-          // A partial day's clock records are not a total for every block.
-          final asOf = _now();
-          var trackedMinutes = 0;
-          var trackedCount = 0;
-          for (final entry in dailyShifts) {
-            final actual = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
-              item: entry.item,
-              occurrenceDate: entry.date,
-              sessions: workSessions,
-              now: asOf,
-            );
-            if (actual != null) {
-              trackedMinutes += actual;
-              trackedCount++;
-            }
-          }
+          final dailyShifts = preview.shifts;
+          final overtimeSummary = preview.summary;
+          final extraMinutes = overtimeSummary.overtimeMinutes;
+          final rosteredMinutes = preview.rosteredMinutes;
+          final trackedCount = preview.trackedCount;
+          final trackedMinutes = preview.trackedMinutes;
           final worked = trackedCount == 0
               ? rosteredMinutes + extraMinutes
               : trackedMinutes;
@@ -2323,7 +2285,12 @@ class _ScheduleCollectionPageState
               : 'Additional credited: ${_hoursLabel(overtimeSummary.creditedAdditionalMinutes)} · '
                     'Standard-rate top-up: ${_hoursLabel(overtimeSummary.standardRateTopUpMinutes)} · '
                     '${overtimeRateName(overtimeMultiplier)}: ${_hoursLabel(overtimeSummary.premiumEligibleMinutes)}';
-          return '$totals\n$classification';
+          return [
+            totals,
+            if (preview.pendingMinutes > 0)
+              'Daily preview includes ${_hoursLabel(preview.pendingMinutes)} awaiting confirmation',
+            classification,
+          ].join('\n');
         }
 
         final now = _now();
@@ -2804,9 +2771,11 @@ class _ScheduleCollectionPageState
             );
             // A tracked finish can already include this shift's logged extra.
             // Keep actual time in worked totals, but credit the extra only once.
-            dailyMinutes[0] += loggedOvertime > 0
-                ? WorkHoursSummary.sumIntervalMinutes(entry.item.intervals)
-                : baseMinutes;
+            dailyMinutes[0] += DailyShiftPreview.creditBase(
+              roster: WorkHoursSummary.sumIntervalMinutes(entry.item.intervals),
+              extra: loggedOvertime,
+              worked: baseMinutes,
+            );
             dailyMinutes[1] += loggedOvertime;
             dailyEmployerNames[dailyKey] = employer;
           } else if (category == WorkCategory.callOut) {
@@ -3006,7 +2975,8 @@ class _ScheduleCollectionPageState
               : completedOccurrenceKeys.contains(key) ? 'Total' : 'Estimated';
           return [
             'Rostered: ${_hoursLabel(hours.scheduledMinutes)}',
-            'Extra recorded: ${_hoursLabel(overtimeFor(entry))}',
+            if (overtimeFor(entry) > 0)
+              'Extra recorded: ${_hoursLabel(overtimeFor(entry))}',
             if (hours.doubleDayMinutes > 0) ...[
               '$label: ${_hoursLabel(hours.totalMinutes)}',
               'Double day: ${_hoursLabel(hours.doubleDayMinutes)}',
@@ -3115,8 +3085,12 @@ class _ScheduleCollectionPageState
               if (activeFilter == 'Overtime') ...[
                 if (item.workCategory == WorkCategory.callOut) 'Call-out',
                 shiftStatus(entry),
+                if (adjustmentFor(entry)?.mealAllowanceReceived == true)
+                  'Meal allowance received',
                 if (item.workCategory == WorkCategory.callOut)
-                  callOutBreakdown(entry),
+                  callOutBreakdown(entry)
+                else if (adjustmentFor(entry)?.doubleDay == true)
+                  'Double day',
                 ?overtimeHoursLabel(entry),
               ] else if (isWork && past)
                 ?historyHoursLabel(entry, reviewTime),

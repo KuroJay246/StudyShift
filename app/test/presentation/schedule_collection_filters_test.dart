@@ -987,7 +987,7 @@ void main() {
 
       expect(find.text('No overtime entries yet'), findsOneWidget);
       expect(
-        find.text('Overtime entries appear here when you record extra hours.'),
+        find.text('Record extra hours, Double days or meal allowances on a shift to see them here.'),
         findsOneWidget,
       );
       expect(find.text('Your work roster starts here'), findsNothing);
