@@ -6,6 +6,9 @@ import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../motion.dart';
 
+const _indicatorHeight = 32.0;
+const _labelGap = 4.0;
+
 TextStyle _labelStyle(BuildContext context, bool selected) {
   final theme = Theme.of(context);
   final states = <WidgetState>{if (selected) WidgetState.selected};
@@ -42,19 +45,13 @@ class StudyShiftNavigationBar extends StatelessWidget {
     final theme = Theme.of(context);
     final barTheme = NavigationBarTheme.of(context);
     final colors = theme.colorScheme;
-    final height = barTheme.height ?? 80;
 
     return Material(
       color: barTheme.backgroundColor ?? colors.surface,
       elevation: barTheme.elevation ?? 3,
       shadowColor: barTheme.shadowColor ?? Colors.transparent,
       surfaceTintColor: barTheme.surfaceTintColor ?? Colors.transparent,
-      child: SafeArea(
-        child: SizedBox(
-          height: height,
-          child: LayoutBuilder(builder: _buildTabs),
-        ),
-      ),
+      child: SafeArea(child: LayoutBuilder(builder: _buildTabs)),
     );
   }
 
@@ -67,6 +64,7 @@ class StudyShiftNavigationBar extends StatelessWidget {
       maxLines: 1,
     );
     final widths = List.filled(destinations.length, kMinInteractiveDimension);
+    var labelHeight = 0.0;
     final bold = MediaQuery.boldTextOf(context);
     for (final selected in [false, true]) {
       final style = DefaultTextStyle.of(context).style
@@ -77,6 +75,7 @@ class StudyShiftNavigationBar extends StatelessWidget {
           style: bold ? style.copyWith(fontWeight: FontWeight.bold) : style,
         );
         painter.layout();
+        labelHeight = math.max(labelHeight, painter.height.ceilToDouble());
         widths[i] = math.max(widths[i], painter.width.ceilToDouble() + 4);
       }
     }
@@ -86,7 +85,8 @@ class StudyShiftNavigationBar extends StatelessWidget {
         constraints.maxWidth - widths.fold<double>(0, (a, b) => a + b);
     final selectedOnly = extra < 0;
     final redistribute = !selectedOnly && widths.any((width) => width > equal);
-    return Row(
+    final barTheme = NavigationBarTheme.of(context);
+    final tabs = Row(
       children: [
         for (var index = 0; index < destinations.length; index++)
           SizedBox(
@@ -99,11 +99,19 @@ class StudyShiftNavigationBar extends StatelessWidget {
               selectedLabelWidth: selectedOnly
                   ? constraints.maxWidth - 4
                   : null,
-              theme: NavigationBarTheme.of(context),
+              theme: barTheme,
               onTap: () => onDestinationSelected(index),
             ),
           ),
       ],
+    );
+    // Keep six logical pixels of breathing room above and below large labels.
+    return SizedBox(
+      height: math.max(
+        barTheme.height ?? 80.0,
+        _indicatorHeight + _labelGap + labelHeight + 12,
+      ),
+      child: tabs,
     );
   }
 }
@@ -172,10 +180,13 @@ class _StudyShiftNavigationDestination extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   AnimatedContainer(
-                    duration: AppMotion.duration(context, AppMotion.change),
+                    duration: AppMotion.duration(
+                      context,
+                      const Duration(milliseconds: 150),
+                    ),
                     curve: Curves.easeOutCubic,
-                    width: 56,
-                    height: 32,
+                    width: selected ? 64 : _indicatorHeight,
+                    height: _indicatorHeight,
                     alignment: Alignment.center,
                     decoration: ShapeDecoration(
                       shape: shape,
@@ -183,7 +194,7 @@ class _StudyShiftNavigationDestination extends StatelessWidget {
                     ),
                     child: IconTheme(data: iconTheme, child: icon),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: _labelGap),
                   if (selectedLabelWidth case final width?)
                     // Let the selected caption borrow the empty caption row.
                     // Bias edge labels inward and preserve icon positions.

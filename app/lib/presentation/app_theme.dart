@@ -257,7 +257,6 @@ class AppTheme {
           surfaceContainer: Color.alphaBlend(tint, _surfaceAlt),
           onSurface: _textPrimary,
           onSurfaceVariant: _textSecondary,
-          outline: _border,
           outlineVariant: _border,
         );
     return _theme(
@@ -299,7 +298,6 @@ class AppTheme {
           surfaceContainerHigh: const Color(0xFF292929),
           onSurface: _darkTextPrimary,
           onSurfaceVariant: _darkTextSecondary,
-          outline: _darkBorder,
           outlineVariant: _darkBorder,
         );
     return _theme(
@@ -308,7 +306,30 @@ class AppTheme {
     );
   }
 
-  static ThemeData _theme(ColorScheme scheme, SchedulePalette schedulePalette) {
+  static ThemeData _theme(ColorScheme colors, SchedulePalette schedulePalette) {
+    // Material uses outline for interactive boundaries (e.g. switches
+    // and outlined buttons). Reserve outlineVariant for subtle dividers.
+    final scheme = colors.copyWith(
+      outline: Color.alphaBlend(
+        colors.onSurfaceVariant.withValues(alpha: .76),
+        colors.surface,
+      ),
+    );
+    const actionShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(
+        Radius.circular(StudyShiftSpacing.buttonRadius),
+      ),
+    );
+    const fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.all(
+        Radius.circular(StudyShiftSpacing.buttonRadius),
+      ),
+    );
+    OutlineInputBorder fieldOutline(Color color, {double width = 1}) =>
+        fieldBorder.copyWith(
+          borderSide: BorderSide(color: color, width: width),
+        );
+
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
@@ -389,7 +410,9 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         dragHandleColor: scheme.onSurfaceVariant.withValues(alpha: .55),
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(StudyShiftSpacing.largeRadius),
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -398,7 +421,9 @@ class AppTheme {
         titleTextStyle: base.textTheme.headlineSmall?.copyWith(
           color: scheme.onSurface,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(StudyShiftSpacing.largeRadius),
+        ),
       ),
       listTileTheme: ListTileThemeData(
         titleTextStyle: base.textTheme.titleMedium?.copyWith(
@@ -417,23 +442,30 @@ class AppTheme {
           side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .4)),
         ),
       ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: scheme.primary,
+        selectionHandleColor: scheme.primary,
+        selectionColor: scheme.primary.withValues(
+          alpha: scheme.brightness == Brightness.dark ? .32 : .20,
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: scheme.surfaceContainerLow,
         constraints: const BoxConstraints(
           minHeight: StudyShiftSpacing.inputHeight,
         ),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 16,
-        ),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(
-            color: scheme.onSurfaceVariant.withValues(alpha: .68),
-          ),
-        ),
+        contentPadding: const EdgeInsets.all(StudyShiftSpacing.x4),
+        // Flutter otherwise ellipsizes soft wraps, including validation.
+        helperMaxLines: 6,
+        errorMaxLines: 8,
+        floatingLabelStyle: const TextStyle(fontWeight: FontWeight.w600),
+        border: fieldBorder,
+        enabledBorder: fieldOutline(scheme.outline),
+        focusedBorder: fieldOutline(scheme.primary, width: 2),
+        errorBorder: fieldOutline(scheme.error),
+        focusedErrorBorder: fieldOutline(scheme.error, width: 2),
+        disabledBorder: fieldOutline(scheme.outlineVariant),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: scheme.surface,
@@ -479,20 +511,19 @@ class AppTheme {
         foregroundColor: scheme.onPrimary,
         shape: const CircleBorder(),
       ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(shape: actionShape),
+      ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           minimumSize: Size.fromHeight(StudyShiftSpacing.buttonHeight),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(StudyShiftSpacing.buttonRadius),
-          ),
+          shape: actionShape,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           minimumSize: Size.fromHeight(StudyShiftSpacing.buttonHeight),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(StudyShiftSpacing.buttonRadius),
-          ),
+          shape: actionShape,
         ),
       ),
     );

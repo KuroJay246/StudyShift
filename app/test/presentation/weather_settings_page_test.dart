@@ -10,6 +10,7 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/open_meteo_weather_service.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/presentation/design/studyshift_spacing.dart';
 import 'package:shift_study/presentation/screens/weather_settings_page.dart';
 
 class _WeatherService extends OpenMeteoWeatherService {
@@ -233,6 +234,44 @@ void main() {
 
     expect(find.text('Approximate location'), findsOneWidget);
     expect(find.text('Place name unavailable'), findsNothing);
+  });
+
+  testWidgets('weather disclaimer clears the Android navigation bar', (
+    tester,
+  ) async {
+    const size = Size(360, 720);
+    const navigationBar = FakeViewPadding(bottom: 48);
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = size
+      ..viewPadding = navigationBar
+      ..padding = navigationBar;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appPreferencesProvider.overrideWith(
+            (ref) async => AppPreferences.decode({}),
+          ),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -2000));
+    await tester.pumpAndSettle();
+
+    final disclaimer = find.textContaining('Forecasts are informational');
+    final bottom = tester.getBottomLeft(disclaimer).dy;
+    expect(
+      bottom,
+      closeTo(
+        size.height - navigationBar.bottom - StudyShiftSpacing.pageMargin,
+        0.1,
+      ),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('saved weather places stay evenly spaced on a narrow screen', (

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/widgets/today_hero.dart';
 
 void main() {
@@ -63,6 +66,90 @@ void main() {
       final summary = tester.getRect(find.byKey(const ValueKey('temperature')));
       expect(summary.top, greaterThanOrEqualTo(title.bottom));
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('weather retry never splits the morning greeting on phones', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final inter = FontLoader('Inter')
+          ..addFont(rootBundle.load('assets/fonts/Inter.ttf'));
+        await inter.load();
+      });
+      const morning = 'Good Morning';
+      const error = 'Weather unavailable · Current area';
+      var retries = 0;
+      for (final width in [320.0, 360.0, 390.0, 720.0]) {
+        final compact = width == 720;
+        for (final scale in [1.0, 2.0]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: scale == 1 ? AppTheme.light() : AppTheme.dark(),
+              home: Scaffold(
+                body: MediaQuery(
+                  data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+                  child: SingleChildScrollView(
+                    child: SizedBox(
+                      width: width,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: TodayHero(
+                          greeting: morning,
+                          compact: compact,
+                          featuredContent: const SizedBox(
+                            key: ValueKey('featured'),
+                            height: 60,
+                            width: double.infinity,
+                          ),
+                          hour: 8,
+                          dateLabel: date,
+                          isToday: true,
+                          onChooseDay: () {},
+                          onToday: () {},
+                          weatherPageKey: 'test-area',
+                          weatherSummary: TextButton.icon(
+                            onPressed: () => retries++,
+                            icon: const Icon(Icons.cloud_off_outlined),
+                            label: const Text(error),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final title = find.text(morning);
+          final paragraph = tester.renderObject<RenderParagraph>(title);
+          final sky = tester.getRect(
+            find.byKey(const ValueKey('today-header-sky')),
+          );
+          final card = tester.getRect(find.byKey(const ValueKey('featured')));
+          expect(sky.overlaps(card), isFalse);
+          expect(sky.contains(tester.getCenter(title)), isTrue);
+          expect(sky.contains(tester.getCenter(find.text(error))), isTrue);
+          expect(sky.contains(tester.getCenter(find.text(date))), isTrue);
+          for (final word in RegExp(r'\S+').allMatches(morning)) {
+            expect(
+              paragraph.getBoxesForSelection(
+                TextSelection(baseOffset: word.start, extentOffset: word.end),
+              ),
+              hasLength(1),
+            );
+          }
+          expect(
+            tester.getRect(find.text(error)).top,
+            greaterThanOrEqualTo(tester.getRect(title).bottom),
+          );
+          final before = retries;
+          await tester.tap(find.text(error));
+          await tester.pumpAndSettle();
+          expect(retries, before + 1);
+          expect(tester.takeException(), isNull);
+        }
+      }
     });
 
     testWidgets('replacing the sky with weather stops its animation', (

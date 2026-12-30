@@ -37,6 +37,9 @@ void main() {
                         ScheduleEventTile(
                           item: item,
                           dateLabel: 'Monday, January 7, 2030',
+                          workHoursLabel: item.kind == ScheduleKind.work
+                              ? '5h 00m'
+                              : null,
                           use24Hour: false,
                           onTap: () {},
                         ),
@@ -50,6 +53,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      expect(
+        tester.widget<Text>(find.text('5h 00m')).style!.fontFeatures,
+        contains(const FontFeature.tabularFigures()),
+      );
       for (final label in [
         'Not completed',
         'Monday, January 7, 2030 · 8:00 AM – 1:00 PM',
@@ -71,6 +78,7 @@ void main() {
         id: 'class',
         title: 'Lab (cs101)',
         kind: ScheduleKind.classSession,
+        location: 'North campus, classroom 16',
         code: 'CS101',
         startDate: date,
         intervals: [
@@ -109,6 +117,8 @@ void main() {
                     ScheduleEventTile(
                       item: item,
                       use24Hour: true,
+                      dateLabel: item.id == 'class' ? '23 Dec' : null,
+                      countdownLabel: item.id == 'class' ? 'In 8 min' : null,
                       onTap: () {},
                     ),
                 ],
@@ -120,7 +130,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Course code: CS101'), findsOneWidget);
-    expect(find.text('08:00 – 09:00\n13:00 – 14:00'), findsOneWidget);
+    const time = '08:00 – 09:00\n13:00 – 14:00';
+    expect(find.text(time), findsOneWidget);
+    for (final label in [time, '23 Dec', 'In 8 min']) {
+      final style = tester.widget<Text>(find.text(label)).style!;
+      expect(style.fontFamily, 'Inter');
+      expect(style.fontFeatures, contains(const FontFeature.tabularFigures()));
+      if (label == time) expect(style.fontWeight, FontWeight.w600);
+    }
+    final location = tester.renderObject<RenderParagraph>(
+      find.text('North campus, classroom 16'),
+    );
+    expect(location.didExceedMaxLines, isFalse);
     expect(find.text('P1'), findsNothing);
     expect(find.text('Personal · all day'), findsOneWidget);
     expect(find.text('Personal'), findsNothing);

@@ -44,11 +44,12 @@ void main() {
       final text = tester.renderObject<RenderParagraph>(find.text(label));
       expect(text.didExceedMaxLines, isFalse, reason: label);
     }
-    for (final scale in [1.3, 2.0]) {
+    for (final scale in [1.3, 2.0, 3.0]) {
       List<Rect>? previous;
       for (final selected in [0, 1, 4]) {
         await show(320, scale, selected);
         final bar = tester.getRect(find.byType(StudyShiftNavigationBar));
+        expect(bar.height, scale == 3.0 ? greaterThan(80) : equals(80));
         final label = find.text(labels[selected]);
         expect(
           tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
@@ -126,6 +127,10 @@ void main() {
           ),
         );
         final color = (indicator.decoration! as ShapeDecoration).color!;
+        expect(
+          indicator.constraints!.maxWidth,
+          index == selectedIndex ? 64 : 32,
+        );
         expect(
           color,
           index == selectedIndex ? tint : tint.withValues(alpha: 0),

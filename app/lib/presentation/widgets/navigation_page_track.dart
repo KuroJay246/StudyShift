@@ -31,7 +31,10 @@ class NavigationPageTrack extends StatelessWidget {
                 excluding: index != selectedIndex,
                 child: IgnorePointer(
                   ignoring: index != selectedIndex,
-                  child: pages[index],
+                  child: ExcludeFocus(
+                    excluding: index != selectedIndex,
+                    child: pages[index],
+                  ),
                 ),
               ),
             ),
@@ -48,7 +51,12 @@ class NavigationPageTrack extends StatelessWidget {
                   (virtualIndex - pagePosition.value) * pageWidth,
                   0,
                 ),
-                child: child,
+                // Keep form state while preventing hidden destinations from
+                // painting. Both neighbors remain visible during a swipe.
+                child: Offstage(
+                  offstage: (virtualIndex - pagePosition.value).abs() >= 1,
+                  child: child,
+                ),
               );
             },
           ),

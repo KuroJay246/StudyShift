@@ -1,9 +1,141 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 
+double _contrast(Color a, Color b) {
+  final first = a.computeLuminance() + .05;
+  final second = b.computeLuminance() + .05;
+  return first > second ? first / second : second / first;
+}
+
 void main() {
+  test('interactive outlines stay distinct from dividers in every accent', () {
+    for (final accent in AccentTheme.values) {
+      for (final theme in [
+        AppTheme.light(accentTheme: accent),
+        AppTheme.dark(accentTheme: accent),
+      ]) {
+        final colors = theme.colorScheme;
+        final field = theme.inputDecorationTheme;
+        for (final surface in [
+          colors.surface,
+          colors.surfaceContainerLow,
+          colors.surfaceContainerHighest,
+        ]) {
+          expect(
+            _contrast(colors.outline, surface),
+            greaterThanOrEqualTo(3),
+            reason: '$accent ${theme.brightness} on $surface',
+          );
+        }
+        expect(colors.outline, isNot(colors.outlineVariant));
+        expect(
+          _contrast(field.enabledBorder!.borderSide.color, field.fillColor!),
+          greaterThanOrEqualTo(3),
+        );
+        expect(
+          _contrast(colors.error, colors.surface),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          _contrast(colors.primary, field.fillColor!),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+    }
+  });
+
+  group('compact forms', () {
+    setUpAll(() async {
+      final inter = FontLoader('Inter')
+        ..addFont(rootBundle.load('assets/fonts/Inter.ttf'));
+      await inter.load();
+    });
+    for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+      testWidgets('feedback wraps at 320dp and 200% in ${theme.brightness}', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(320, 750);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        const helper = 'Choose the type of work for this shift.';
+        const validation = 'Enter a title before saving this shift.';
+        String? selected;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    TextFormField(
+                      decoration: const InputDecoration(labelText: 'Title'),
+                      autovalidateMode: AutovalidateMode.always,
+                      validator: (value) =>
+                          value == null || value.isEmpty ? validation : null,
+                    ),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      initialValue: 'Shift',
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Work',
+                        helperText: helper,
+                      ),
+                      items: [
+                        for (final value in ['Shift', 'Training'])
+                          DropdownMenuItem(value: value, child: Text(value)),
+                      ],
+                      onChanged: (value) => selected = value,
+                    ),
+                    const SizedBox(height: 16),
+                    OutlinedButton(
+                      onPressed: () {},
+                      child: const Text('Cancel'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        for (final message in [validation, helper]) {
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(
+              of: find.text(message),
+              matching: find.byType(RichText),
+            ),
+          );
+          expect(paragraph.didExceedMaxLines, isFalse, reason: message);
+        }
+        await tester.enterText(find.byType(TextFormField), 'Training');
+        await tester.pumpAndSettle();
+        expect(find.text(validation), findsNothing);
+        await tester.tap(find.text('Shift'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Training').last);
+        await tester.pumpAndSettle();
+        expect(selected, 'Training');
+        expect(
+          tester.getSize(find.byType(OutlinedButton)).height,
+          greaterThanOrEqualTo(48),
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+  });
   test('offline typography and selected tab contrast across appearances', () {
     for (final accent in AccentTheme.values) {
       for (final theme in [

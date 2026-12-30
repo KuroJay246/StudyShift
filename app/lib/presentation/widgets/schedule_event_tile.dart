@@ -171,9 +171,14 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
             if (!splitWork) timeText,
           ].join(' · ')
         : null;
-    final timeStyle = theme.textTheme.bodyMedium?.copyWith(
+    const figures = [FontFeature.tabularFigures()];
+    final timeStyle = theme.textTheme.titleSmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
-      fontFeatures: const [FontFeature.tabularFigures()],
+      fontFeatures: figures,
+    );
+    final numericCaption = theme.textTheme.labelMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: figures,
     );
     final semanticsLabel = <String>[
       '${scheduleKindName(widget.item.kind)}: $displayTitle',
@@ -202,8 +207,11 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
         duration: AppMotion.duration(context, AppMotion.entrance),
         curve: Curves.easeOutCubic,
         child: AnimatedScale(
-          scale: _pressed && !MediaQuery.disableAnimationsOf(context) ? .97 : 1,
-          duration: Duration(milliseconds: _pressed ? 110 : 150),
+          scale: _pressed && !reduceMotion ? .985 : 1,
+          duration: AppMotion.duration(
+            context,
+            Duration(milliseconds: _pressed ? 110 : 150),
+          ),
           curve: Curves.easeOutCubic,
           child: Card(
             color: theme.colorScheme.surfaceContainerLow,
@@ -291,12 +299,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                     if (widget.countdownLabel != null)
                                       Text(
                                         widget.countdownLabel!,
-                                        style: theme.textTheme.labelMedium
-                                            ?.copyWith(
-                                              color: theme
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
-                                            ),
+                                        style: numericCaption,
                                       ),
                                   ],
                                 ),
@@ -364,8 +367,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   widget.workHoursLabel!,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
+                                  style: numericCaption?.copyWith(
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -376,7 +378,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   widget.item.location!,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.onSurfaceVariant,
@@ -388,7 +390,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   'Report: $reportingInstruction',
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.onSurfaceVariant,
@@ -400,7 +402,7 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 const SizedBox(height: StudyShiftSpacing.x1),
                                 Text(
                                   'Code assignment: $codeMeaning',
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.onSurfaceVariant,
@@ -408,13 +410,8 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 ),
                               ],
                               if (!compactWork && widget.dateLabel != null) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  widget.dateLabel!,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
+                                const SizedBox(height: StudyShiftSpacing.x1),
+                                Text(widget.dateLabel!, style: numericCaption),
                               ],
                             ],
                           ),

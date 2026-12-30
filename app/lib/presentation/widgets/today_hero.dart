@@ -45,8 +45,7 @@ class TodayHero extends StatefulWidget {
   static const double sunHaloRadius = 32;
   static const double sunDiscRadius = 18;
   static const double sunRayOuterRadius = 28;
-  // Anchor the sun/moon to the greeting header. The painter also covers the
-  // featured card, so a percentage of its full height can drift onto the date.
+  // Anchor the sun/moon to the greeting even when the date wraps.
   static const double celestialCenterY = 38;
 
   static List<Color> sunColorsForPalette(
@@ -128,7 +127,9 @@ class _TodayHeroState extends State<TodayHero>
       return LayoutBuilder(
         builder: (context, constraints) {
           final sideBySide =
-              constraints.maxWidth >= 640 && widget.featuredContent != null;
+              constraints.maxWidth >= 640 &&
+              MediaQuery.textScalerOf(context).scale(18) <= 24 &&
+              widget.featuredContent != null;
           final header = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -157,9 +158,7 @@ class _TodayHeroState extends State<TodayHero>
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            _weatherSwipeTarget(_weatherPageTransition(header)),
-                          ],
+                          children: [_header(context, header)],
                         ),
                       ),
                       const SizedBox(width: 16),
@@ -170,7 +169,7 @@ class _TodayHeroState extends State<TodayHero>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _weatherSwipeTarget(_weatherPageTransition(header)),
+                      _header(context, header),
                       if (widget.featuredContent != null) ...[
                         const SizedBox(height: 4),
                         widget.featuredContent!,
@@ -182,80 +181,117 @@ class _TodayHeroState extends State<TodayHero>
       );
     }
 
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _header(
+          context,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _greeting(context),
+              const SizedBox(
+                key: ValueKey('today-weather-swipe-gap'),
+                height: 4,
+              ),
+              _dateControls(context, compact: widget.weatherSummary != null),
+              if (widget.weatherCaption != null) ...[
+                const SizedBox(height: 4),
+                widget.weatherCaption!,
+              ],
+            ],
+          ),
+        ),
+        if (widget.featuredContent != null) ...[
+          const SizedBox(height: 8),
+          widget.featuredContent!,
+        ],
+      ],
+    );
+  }
+
+  Widget _header(BuildContext context, Widget content) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final night = TodayHero.isNightForHour(widget.hour);
     final scheme = Theme.of(context).colorScheme;
     final palette = Theme.of(context).extension<SchedulePalette>();
+    final illustration = AnimatedBuilder(
+      animation: _glow,
+      builder: (context, _) => Semantics(
+        label: _showCelestial
+            ? night
+                  ? 'Night sky with a softly glowing crescent moon'
+                  : 'Sky with a softly glowing sun'
+            : null,
+        child: CustomPaint(
+          painter: _TodaySkyPainter(
+            isDark: dark,
+            hour: widget.hour,
+            showCelestial: _showCelestial,
+            showHorizon: widget.weatherSummary == null
+                ? TodayHero.showsHorizonForTheme(isDark: dark)
+                : TodayHero.showsHorizonWithWeather(isDark: dark),
+            glow: _glow.value,
+            featuredStart: palette?.featuredStart ?? scheme.primary,
+            featuredEnd: palette?.featuredEnd ?? scheme.primary,
+            featuredWave: palette?.featuredWave ?? scheme.secondary,
+          ),
+        ),
+      ),
+    );
+    final light = switch (widget.hour) {
+      >= 6 && < 10 => const Color(0xFFFFBB69),
+      >= 10 && < 17 => palette?.featuredWave ?? scheme.secondary,
+      >= 17 && < 19 => const Color(0xFFFF875B),
+      _ => const Color(0xFF9896FF),
+    };
+    // Fade into the page before the agenda. Keep weather and the date on
+    // continuous color rather than drawing scenery through the controls.
+    final sky = Color.lerp(scheme.primary, light, .16)!;
     return Stack(
       clipBehavior: Clip.none,
       children: [
         Positioned.fill(
+          top: -22,
           left: -16,
           right: -16,
           child: IgnorePointer(
-            child: AnimatedBuilder(
-              animation: _glow,
-              builder: (context, _) => Semantics(
-                label: _showCelestial
-                    ? night
-                          ? 'Night sky with a softly glowing crescent moon'
-                          : 'Sky with a softly glowing sun'
-                    : null,
-                child: CustomPaint(
-                  painter: _TodaySkyPainter(
-                    isDark: dark,
-                    hour: widget.hour,
-                    showCelestial: _showCelestial,
-                    showHorizon: widget.weatherSummary == null
-                        ? TodayHero.showsHorizonForTheme(isDark: dark)
-                        : TodayHero.showsHorizonWithWeather(isDark: dark),
-                    glow: _glow.value,
-                    surface: scheme.surface,
-                    featuredStart: palette?.featuredStart ?? scheme.primary,
-                    featuredEnd: palette?.featuredEnd ?? scheme.primary,
-                    featuredWave: palette?.featuredWave ?? scheme.secondary,
+            child: DecoratedBox(
+              key: const ValueKey('today-header-sky'),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    sky.withValues(alpha: 0),
+                    sky.withValues(alpha: dark ? .24 : .07),
+                    sky.withValues(alpha: dark ? .13 : .04),
+                    sky.withValues(alpha: 0),
+                  ],
+                  stops: const [0, .29, .68, 1],
+                ),
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(.64, -.12),
+                    radius: .46,
+                    colors: [
+                      light.withValues(alpha: dark ? .15 : .10),
+                      light.withValues(alpha: 0),
+                    ],
                   ),
                 ),
+                child: illustration,
               ),
             ),
           ),
         ),
         Padding(
-          // The page already provides the horizontal agenda margin.
-          padding: const EdgeInsets.only(top: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _weatherSwipeTarget(
-                _weatherPageTransition(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _greeting(context),
-                      const SizedBox(
-                        key: ValueKey('today-weather-swipe-gap'),
-                        height: 4,
-                      ),
-                      _dateControls(
-                        context,
-                        compact: widget.weatherSummary != null,
-                      ),
-                      if (widget.weatherCaption != null) ...[
-                        const SizedBox(height: 4),
-                        widget.weatherCaption!,
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              if (widget.featuredContent != null) ...[
-                const SizedBox(height: 8),
-                widget.featuredContent!,
-              ],
-            ],
-          ),
+          padding: EdgeInsets.only(top: widget.compact ? 0 : 12),
+          child: _weatherSwipeTarget(_weatherPageTransition(content)),
         ),
       ],
     );
@@ -384,7 +420,6 @@ class _TodaySkyPainter extends CustomPainter {
     required this.showCelestial,
     required this.showHorizon,
     required this.glow,
-    required this.surface,
     required this.featuredStart,
     required this.featuredEnd,
     required this.featuredWave,
@@ -395,7 +430,6 @@ class _TodaySkyPainter extends CustomPainter {
   final bool showCelestial;
   final bool showHorizon;
   final double glow;
-  final Color surface;
   final Color featuredStart;
   final Color featuredEnd;
   final Color featuredWave;
@@ -483,6 +517,16 @@ class _TodaySkyPainter extends CustomPainter {
         }
       }
       if (isNight) {
+        // Cut through to the gradient, including the outline, instead of
+        // painting a flat disc in the page's surface color.
+        canvas.clipPath(
+          Path()
+            ..fillType = PathFillType.evenOdd
+            ..addRect(const Rect.fromLTRB(-48, -48, 48, 48))
+            ..addOval(
+              Rect.fromCircle(center: const Offset(12, -10), radius: 18),
+            ),
+        );
         canvas.drawCircle(
           Offset.zero,
           22,
@@ -516,9 +560,6 @@ class _TodaySkyPainter extends CustomPainter {
               ),
       );
       if (isNight) {
-        // A small offset cutout keeps a readable crescent instead of the
-        // oversized pale disc that the previous halo made look like a full moon.
-        canvas.drawCircle(const Offset(12, -10), 18, Paint()..color = surface);
         for (final star in const [
           Offset(-34, -16),
           Offset(32, 21),
@@ -636,7 +677,6 @@ class _TodaySkyPainter extends CustomPainter {
       oldDelegate.showCelestial != showCelestial ||
       oldDelegate.showHorizon != showHorizon ||
       oldDelegate.glow != glow ||
-      oldDelegate.surface != surface ||
       oldDelegate.featuredStart != featuredStart ||
       oldDelegate.featuredEnd != featuredEnd ||
       oldDelegate.featuredWave != featuredWave;

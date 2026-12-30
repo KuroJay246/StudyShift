@@ -73,7 +73,11 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       appBar: AppBar(title: const Text('Local weather')),
       body: ListView(
         controller: _pageController,
-        padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+        padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin).copyWith(
+          bottom:
+              StudyShiftSpacing.pageMargin +
+              MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           Text(
             'Set the area for today’s forecast',

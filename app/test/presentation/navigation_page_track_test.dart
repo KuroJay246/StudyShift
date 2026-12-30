@@ -20,6 +20,40 @@ class _BuildProbeState extends State<_BuildProbe> {
 }
 
 void main() {
+  testWidgets(
+    'only the visible tab accepts keyboard focus and hidden state survives',
+    (tester) async {
+      final position = ValueNotifier<double>(0);
+      final focus = FocusNode();
+      addTearDown(position.dispose);
+      addTearDown(focus.dispose);
+      Widget page(int selected) => MaterialApp(
+        home: NavigationPageTrack(
+          pagePosition: position,
+          pageWidth: 400,
+          selectedIndex: selected,
+          pages: [
+            const Text('Today'),
+            Material(child: TextField(focusNode: focus)),
+          ],
+        ),
+      );
+      await tester.pumpWidget(page(0));
+      expect(focus.canRequestFocus, isFalse);
+      expect(find.byType(TextField), findsNothing);
+      position.value = 1;
+      await tester.pumpWidget(page(1));
+      await tester.enterText(find.byType(TextField), 'draft');
+      position.value = 0;
+      await tester.pumpWidget(page(0));
+      await tester.pump();
+      expect(focus.hasFocus, isFalse);
+      position.value = 1;
+      await tester.pumpWidget(page(1));
+      expect(find.text('draft'), findsOneWidget);
+    },
+  );
+
   testWidgets('drag position updates transforms without rebuilding pages', (
     tester,
   ) async {
