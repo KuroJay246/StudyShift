@@ -30,6 +30,7 @@ class _ImportReminderService extends LocalReminderService {
   _ImportReminderService({required this.permissionGranted}) : super();
 
   bool permissionGranted;
+  bool failSetup = false;
   Completer<void>? permissionGate;
   int permissionRequests = 0;
   final reconciledItems = <List<ScheduleItem>>[];
@@ -43,6 +44,7 @@ class _ImportReminderService extends LocalReminderService {
 
   @override
   Future<void> reconcile(List<ScheduleItem> items, {DateTime? now}) async {
+    if (failSetup) throw StateError('Synthetic reminder setup failure');
     reconciledItems.add(List.unmodifiable(items));
   }
 }
@@ -5628,14 +5630,19 @@ END:VCALENDAR''';
       expect(saved.single.title, 'Sample imported shift');
       expect(saved.single.reminderMinutesBefore, 30);
       expect(reminders.permissionRequests, 1);
+      const counts = 'Added 1, replaced 0, skipped 0.';
       expect(
-        find.textContaining('Enable notifications'),
+        find.widgetWithText(
+          SnackBar,
+          '$counts\nEnable notifications to receive shift reminders.',
+        ),
         findsOneWidget,
-        reason: tester
-            .widgetList<Text>(find.byType(Text))
-            .map((widget) => widget.data)
-            .join(' | '),
       );
+      final messenger = ScaffoldMessenger.of(
+        tester.element(find.byType(SettingsPage)),
+      );
+      messenger.removeCurrentSnackBar();
+      await tester.pumpAndSettle();
 
       reminders.permissionGranted = true;
       csv = '''date,title,category,start,end,time_zone
@@ -5652,6 +5659,9 @@ END:VCALENDAR''';
         30,
       );
       expect(reminders.permissionRequests, 2);
+      expect(find.widgetWithText(SnackBar, counts), findsOneWidget);
+      messenger.removeCurrentSnackBar();
+      await tester.pumpAndSettle();
       expect(
         reminders.reconciledItems.any(
           (items) => items.any(
@@ -5689,6 +5699,23 @@ END:VCALENDAR''';
         );
       }
       expect(reminders.permissionRequests, 2);
+      messenger.removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+
+      // Permission was granted, so a setup error needs different guidance.
+      reminders.failSetup = true;
+      csv = '''date,title,category,start,end,time_zone
+2032-03-04,Fourth batch shift,shift,09:00,13:00,UTC
+''';
+      await importAndSave();
+      expect(await ScheduleRepository(database).getItems(), hasLength(5));
+      expect(
+        find.widgetWithText(
+          SnackBar,
+          '$counts\nShift reminders could not be set up.',
+        ),
+        findsOneWidget,
+      );
       debugDefaultTargetPlatformOverride = previousPlatform;
     },
   );

@@ -328,12 +328,18 @@ final reminderDestinationsProvider = StreamProvider<ReminderDestination>(
 final localReminderSyncProvider = Provider<void>((ref) {
   if (kIsWeb) return;
   final service = ref.watch(localReminderServiceProvider);
-  // Wait for all three sources before replacing Android's pending alarms.
+  // A recurring shift can be completed without starting a tracking session.
   final preferences = ref.watch(appPreferencesProvider).asData?.value;
   final sessions = ref.watch(workSessionsProvider).asData?.value;
+  final adjustments = ref.watch(workOvertimeAdjustmentsProvider).asData?.value;
   final items = ref.watch(scheduleItemsProvider).asData?.value;
-  if (preferences == null || sessions == null || items == null) return;
-  configureReminderService(service, preferences, sessions);
+  if (preferences == null ||
+      sessions == null ||
+      adjustments == null ||
+      items == null) {
+    return;
+  }
+  configureReminderService(service, preferences, sessions, adjustments);
   bindReminderRefill(() => service.reconcile(items));
   ref.onDispose(() => bindReminderRefill(null));
 

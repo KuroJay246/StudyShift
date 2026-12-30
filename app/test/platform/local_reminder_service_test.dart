@@ -4,10 +4,13 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/work_overtime.dart';
 import 'package:shift_study/domain/work_session.dart';
 import 'package:shift_study/platform/local_reminders.dart';
 import 'package:shift_study/platform/notification_settings_bridge.dart';
+import 'package:shift_study/platform/reminder_refill.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -211,6 +214,90 @@ void main() {
       ];
       await service.reconcile([item], now: finish);
       expect(pending, isEmpty);
+    },
+  );
+
+  test(
+    'untracked completion and undo affect only the chosen work date',
+    () async {
+      const day = CivilDate(2096, 12, 21);
+      final next = day.addDays(7);
+      final item = ScheduleItem(
+        id: 'weekly-split',
+        title: 'Weekly split',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        startDate: day,
+        timeZoneId: 'UTC',
+        reminderMinutesBefore: 15,
+        recurrence: WeeklyRecurrence(weekdays: {day.weekday}, until: next),
+        intervals: [
+          EventInterval.sameDay(startMinute: 540, endMinute: 720),
+          EventInterval.sameDay(startMinute: 900, endMinute: 1020),
+        ],
+      );
+      final pending = <int, Map<String, Object?>>{};
+      final issued = <int>[];
+      AndroidFlutterLocalNotificationsPlugin.registerWith();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'initialize':
+          case 'areNotificationsEnabled':
+          case 'canScheduleExactNotifications':
+            return true;
+          case 'pendingNotificationRequests':
+            return pending.values.toList();
+          case 'getActiveNotifications':
+            return const <Map<String, Object?>>[];
+          case 'zonedSchedule':
+            final args = call.arguments as Map;
+            final id = args['id'] as int;
+            issued.add(id);
+            pending[id] = {
+              for (final key in ['id', 'title', 'body', 'payload'])
+                key: args[key],
+            };
+          case 'cancel':
+            pending.remove(call.arguments['id']);
+        }
+        return null;
+      });
+      final service = LocalReminderService();
+      final before = DateTime.utc(2096, 12, 21, 8);
+      Future<void> sync(bool completed, {DateTime? now}) async {
+        configureReminderService(service, AppPreferences.decode({}), const [], [
+          WorkOvertimeAdjustment(
+            shiftItemId: item.id,
+            occurrenceDate: day,
+            minutes: 15,
+            isCompleted: completed,
+            completedAt: completed ? before : null,
+          ),
+        ]);
+        await service.reconcile([item], now: now ?? before);
+      }
+
+      await sync(false);
+      expect(pending, hasLength(2));
+      final first = issued.first;
+      final second = issued.last;
+      expect(
+        ReminderDestination.parse(pending[second]!['payload'] as String)
+            ?.occurrenceDate,
+        next,
+      );
+      await sync(true);
+      expect(pending.keys, [second]);
+      await sync(true);
+      expect(issued, [first, second]);
+      await sync(false);
+      expect(issued, [first, second, first]);
+      // A delayed, already due notification must also be removed on completion.
+      await sync(true, now: DateTime.utc(2096, 12, 21, 8, 46));
+      expect(pending.keys, [second]);
     },
   );
 

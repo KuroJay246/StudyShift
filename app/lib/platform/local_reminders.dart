@@ -320,6 +320,7 @@ class LocalReminderService {
   bool shiftCheckIns = false;
   bool studyDayBefore = false;
   List<WorkSession> sessions = const [];
+  Set<(String, CivilDate)> completedOccurrences = const {};
   final StreamController<ReminderDestination> _destinations =
       StreamController<ReminderDestination>.broadcast();
   Future<void>? _initialized;
@@ -485,7 +486,9 @@ class LocalReminderService {
 
     final instant = now ?? DateTime.now();
     const planner = ReminderPlanner(ScheduleEngine());
-    final started = <(String, CivilDate)>{
+    // Suppress the ordinary alert for this work date, never the whole series.
+    final suppressed = <(String, CivilDate)>{
+      ...completedOccurrences,
       for (final session in sessions)
         if (session.scheduleItemId case final String id)
           (id, session.occurrenceDate),
@@ -500,6 +503,7 @@ class LocalReminderService {
     for (final notification in ownedActive) {
       if (!_dueReminderIsCurrent(
         checkIns,
+        suppressed,
         items,
         instant,
         notification.tag,
@@ -513,7 +517,7 @@ class LocalReminderService {
     final window = planner.window(
       items,
       instant,
-      started: started,
+      started: suppressed,
       studyDayBefore: studyDayBefore,
       checkIns: checkIns.values,
     );
@@ -558,6 +562,7 @@ class LocalReminderService {
       if (!expectedPayloads.contains(request.payload) &&
           !_dueReminderIsCurrent(
             checkIns,
+            suppressed,
             items,
             instant,
             request.payload,
@@ -572,6 +577,7 @@ class LocalReminderService {
 
   bool _dueReminderIsCurrent(
     Map<String, PlannedReminder> checkIns,
+    Set<(String, CivilDate)> suppressed,
     List<ScheduleItem> items,
     DateTime now,
     String? tag,
@@ -608,13 +614,7 @@ class LocalReminderService {
     final dateValues = dateParts.map(int.tryParse).toList();
     if (dateValues.any((value) => value == null)) return false;
     final date = CivilDate(dateValues[0]!, dateValues[1]!, dateValues[2]!);
-    if (!date.isValid) return false;
-    if (sessions.any(
-      (session) =>
-          session.scheduleItemId == item.id && session.occurrenceDate == date,
-    )) {
-      return false;
-    }
+    if (!date.isValid || suppressed.contains((item.id, date))) return false;
     final occurrence = const ScheduleEngine().expand([item], date, date);
     if (occurrence.isEmpty) return false;
     final resolution = const ScheduleEngine().resolveOccurrence(

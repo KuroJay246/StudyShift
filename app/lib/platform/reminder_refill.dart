@@ -5,7 +5,9 @@ import 'package:flutter/widgets.dart';
 import '../data/preferences_repository.dart';
 import '../data/schedule_database.dart';
 import '../data/schedule_repository.dart';
+import '../data/work_overtime_repository.dart';
 import '../data/work_session_repository.dart';
+import '../domain/work_overtime.dart';
 import '../domain/work_session.dart';
 import 'local_reminders.dart';
 
@@ -32,6 +34,7 @@ void configureReminderService(
   LocalReminderService service,
   AppPreferences preferences,
   List<WorkSession> sessions,
+  List<WorkOvertimeAdjustment> adjustments,
 ) {
   service.hideSensitiveContent =
       preferences.hideSensitiveNotificationContent ?? false;
@@ -39,6 +42,11 @@ void configureReminderService(
   service.shiftCheckIns = preferences.shiftCheckIns;
   service.studyDayBefore = preferences.studyDayBefore;
   service.sessions = sessions;
+  service.completedOccurrences = {
+    for (final adjustment in adjustments)
+      if (adjustment.isCompleted)
+        (adjustment.shiftItemId, adjustment.occurrenceDate),
+  };
   service.defaultEmployerName = preferences.personalization.work.workplace;
 }
 
@@ -61,6 +69,7 @@ Future<void> runReminderRefill() async {
           service,
           await PreferencesRepository(database).load(),
           await WorkSessionRepository(database).getAll(),
+          await WorkOvertimeRepository(database).getAll(),
         );
         return ScheduleRepository(database).getItems();
       });

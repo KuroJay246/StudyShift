@@ -4918,7 +4918,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               importedAt: DateTime.now().toUtc(),
             ),
           );
-      var reminderPermissionUnavailable = false;
+      String? reminderWarning;
       if (requestShiftReminderPermission && result.inserted > 0) {
         final reminders = ref.read(localReminderServiceProvider);
         try {
@@ -4928,12 +4928,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               await ref.read(scheduleRepositoryProvider).getItems(),
             );
           } else {
-            reminderPermissionUnavailable = true;
+            reminderWarning = 'Enable notifications to receive shift reminders.';
           }
         } on Object catch (_) {
           // Import data is already saved. Notification setup is a separate,
           // recoverable integration and must never roll back the import.
-          reminderPermissionUnavailable = true;
+          reminderWarning = 'Shift reminders could not be set up.';
         }
       }
       _discardingDraft = true;
@@ -4945,17 +4945,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         Navigator.pop(context);
         messenger.showSnackBar(
           SnackBar(
-            content: reminderPermissionUnavailable
-                ? const Text(
-                    'Import saved. Enable notifications to receive shift reminders.',
-                  )
-                : Text(
-                    'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped + skippedBeforeSave}.'
-                    '${result.codeDefinitionsSaved == 0 ? '' : ' Saved ${result.codeDefinitionsSaved} shift ${result.codeDefinitionsSaved == 1 ? 'code' : 'codes'}.'}'
-                    '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept newer times for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
-                    '${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}'
-                    '${coworkerEntriesUpdated == 0 ? '' : ' Updated coworkers for $coworkerEntriesUpdated ${coworkerEntriesUpdated == 1 ? 'saved shift entry' : 'saved shift entries'}.'}',
-                  ),
+            duration: Duration(seconds: reminderWarning == null ? 4 : 8),
+            content: Text(
+              'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped + skippedBeforeSave}.'
+              '${result.codeDefinitionsSaved == 0 ? '' : ' Saved ${result.codeDefinitionsSaved} shift ${result.codeDefinitionsSaved == 1 ? 'code' : 'codes'}.'}'
+              '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept newer times for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
+              '${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}'
+              '${coworkerEntriesUpdated == 0 ? '' : ' Updated coworkers for $coworkerEntriesUpdated ${coworkerEntriesUpdated == 1 ? 'saved shift entry' : 'saved shift entries'}.'}'
+              '${reminderWarning == null ? '' : '\n$reminderWarning'}',
+            ),
           ),
         );
       }
