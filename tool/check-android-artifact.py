@@ -22,7 +22,12 @@ PAGE = 16384
 MANIFEST = ("android.permission.REQUEST_INSTALL_PACKAGES",
             "UpdateDownloadService", "UpdateInstallStatusReceiver")
 METHODS = ("installVerifiedApk", "downloadUpdate")
-FORBIDDEN = MANIFEST + METHODS + ("StudyShiftUpdateInstaller",)
+# Diagnostics shares the app_updates channel for its device profile. Check
+# installer dispatch and the dedicated download worker independently.
+FORBIDDEN = MANIFEST + METHODS + (
+    "StudyShiftUpdateInstaller", "requestInstallPermission", "canInstallPackages",
+    "app.shiftstudy/update_worker", "downloadStudyShiftUpdate",
+)
 
 
 def require(ok, reason):
@@ -107,14 +112,21 @@ def verify_splits(ids, actual, expected):
     require(actual == expected, "Split libraries missing, unexpected or changed from bundle")
 
 
-def scan_payload(z, prefix, libraries, markers):
+def scan_payload(z, prefix, libraries, markers, *, compare_dex=False):
     names = z.namelist()
     require(len(names) == len(set(names)), "Duplicate archive entries")
+    dex = {}
+    dex_dir = prefix + "dex/" if prefix else ""
     for name in names:
         if not name.endswith((".so", ".dex")):
             continue
         raw = z.read(name)
         markers.update(key for key in FORBIDDEN if key.encode() in raw)
+        if compare_dex and name.endswith(".dex"):
+            key = name.removeprefix(dex_dir)
+            require(name.startswith(dex_dir) and re.fullmatch(r"classes[0-9]*\.dex", key),
+                    "Unexpected DEX location in single-module artifact")
+            dex[key] = hashlib.sha256(raw).digest()
         if name.endswith(".so"):
             require(name.startswith(prefix + "lib/"), "Unexpected native library location")
             key = name[len(prefix + "lib/"):]
@@ -123,6 +135,7 @@ def scan_payload(z, prefix, libraries, markers):
             if check_elf(raw, abi) < PAGE:
                 print("32-bit alignment advisory", key)
             libraries[key] = hashlib.sha256(raw).digest()
+    return dex
 
 
 def check_abis(libraries):
@@ -153,7 +166,7 @@ def audit_bundle(args):
         require([n for n in z.namelist() if n.endswith("/manifest/AndroidManifest.xml")]
                 == ["base/manifest/AndroidManifest.xml"] and "base/dex/classes.dex" in z.namelist(),
                 "Only single base-module Flutter bundles are supported")
-        scan_payload(z, "base/", expected, markers)
+        expected_dex = scan_payload(z, "base/", expected, markers, compare_dex=True)
     check_abis(expected)
     if int(version[0]) <= args.previous_code:
         print("Version must advance past", args.previous_code)
@@ -176,10 +189,14 @@ def audit_bundle(args):
         with zipfile.ZipFile(apk) as z:
             if not split_id:
                 require("classes.dex" in z.namelist(), "Missing base DEX")
-            scan_payload(z, "", actual, markers)
+            split_dex = scan_payload(z, "", actual, markers, compare_dex=True)
         check_channel("play", manifest, markers)
+        if split_id:
+            require(not split_dex, "Unexpected DEX in configuration split")
+        else:
+            require(split_dex == expected_dex, "Base DEX missing, unexpected or changed from bundle")
     verify_splits(ids, actual, expected)
-    print(len(ids), "APK manifests and native contents passed. Signer and runtime unverified.")
+    print(len(ids), "APK manifests, DEX and native contents passed. Signer and runtime unverified.")
 
 
 def sdk_command(tools):

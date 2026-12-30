@@ -37,6 +37,18 @@ class Preflight(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_channel(*args)
 
+    def test_play_rejects_an_orphaned_updater_dispatch(self):
+        for marker in ("requestInstallPermission", "canInstallPackages",
+                       "app.shiftstudy/update_worker", "downloadStudyShiftUpdate"):
+            with self.subTest(marker=marker), io.BytesIO() as payload:
+                with zipfile.ZipFile(payload, "w") as archive:
+                    archive.writestr("classes.dex", marker.encode())
+                markers = set()
+                with zipfile.ZipFile(payload) as archive:
+                    audit["scan_payload"](archive, "", {}, markers)
+                with self.assertRaisesRegex(ValueError, "Play blocked"):
+                    check_channel("play", CLEAN, markers)
+
     def test_load(self):
         self.assertEqual(check_elf(arm64(), "arm64-v8a"), 16384)
         for buf in [arm64(align=4096), arm64()[:65], bytes(176)]:
@@ -120,14 +132,29 @@ class BundlePreflight(unittest.TestCase):
                     zipfile.ZipFile(files / "native.apk", "w") as split:
                 bundle.writestr("base/manifest/AndroidManifest.xml", b"")
                 bundle.writestr("base/dex/classes.dex", b"synthetic")
+                bundle.writestr("base/dex/classes2.dex", b"second")
                 for abi, elf in zip(audit["ABIS"], [arm64(), x64, arm32]):
                     for lib in ("libapp.so", "libflutter.so"):
                         key = f"lib/{abi}/{lib}"
                         bundle.writestr("base/" + key, elf)
                         split.writestr(key, elf)
-            with zipfile.ZipFile(files / "base.apk", "w") as base:
-                base.writestr("classes.dex", b"synthetic")
+            def write_base(first=b"synthetic", second=b"second"):
+                with zipfile.ZipFile(files / "base.apk", "w") as base:
+                    base.writestr("classes.dex", first)
+                    if second:
+                        base.writestr("classes2.dex", second)
+
+            write_base()
             audit["audit_bundle"](args)
+            for mismatch in (dict(first=b"other"), dict(second=None), dict(second=b"changed")):
+                with self.subTest(mismatch=mismatch), self.assertRaisesRegex(ValueError, "DEX"):
+                    write_base(**mismatch)
+                    audit["audit_bundle"](args)
+            write_base()
+            with zipfile.ZipFile(files / "native.apk", "a") as split:
+                split.writestr("classes2.dex", b"second")
+            with self.assertRaisesRegex(ValueError, "DEX"):
+                audit["audit_bundle"](args)
             with zipfile.ZipFile(files / "native.apk", "a") as split:
                 split.writestr("classes.dex", b"installVerifiedApk")
             with self.assertRaisesRegex(ValueError, "Play blocked"):
