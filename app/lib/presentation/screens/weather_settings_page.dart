@@ -35,6 +35,18 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     super.dispose();
   }
 
+  String? _locationGuidance(Object? error) {
+    if (error is! PlatformException) return null;
+    return switch (error.code) {
+      'location_permission_denied' => 'Allow approximate location for StudyShift in Android settings, then refresh.',
+      'location_timeout' || 'location_unavailable' =>
+        'Check that Location is on, then refresh or choose a place.',
+      'location_request_in_progress' =>
+        'Wait for the current location check to finish, then refresh.',
+      _ => null,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final preferences = ref.watch(appPreferencesProvider).value;
@@ -48,6 +60,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     final location = following
         ? reading?.asData?.value?.place
         : _decodeSavedLocation(locationJson);
+    final forecast = reading?.isLoading == true ? null : reading?.asData?.value;
+    final checkingArea = following && reading?.isLoading == true;
+    final locationGuidance = following && !checkingArea
+        ? _locationGuidance(reading?.error)
+        : null;
+    final areaUnavailable = following
+        ? locationGuidance != null
+        : location == null;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Local weather')),
@@ -79,8 +99,13 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           if (enabled && reading != null) ...[
             const SizedBox(height: 8),
             reading.when(
+              skipLoadingOnRefresh: false,
               loading: () => const _WeatherPreviewLoading(),
-              error: (_, _) => const _WeatherPreviewUnavailable(),
+              error: (_, _) => _WeatherPreviewUnavailable(
+                message:
+                    locationGuidance ??
+                    'Check your connection, then refresh the forecast.',
+              ),
               data: (value) => value == null
                   ? const _WeatherPreviewUnavailable()
                   : _WeatherTodayPreview(
@@ -96,7 +121,9 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
             margin: EdgeInsets.zero,
             child: ListTile(
               leading: Icon(
-                location == null
+                checkingArea
+                    ? Icons.location_searching_rounded
+                    : areaUnavailable
                     ? Icons.location_off_outlined
                     : Icons.location_on_outlined,
               ),
@@ -108,18 +135,15 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                       onPressed: _saving || reading.isLoading
                           ? null
                           : () => ref.invalidate(weatherReadingProvider),
-                      icon: reading.isLoading
-                          ? const SizedBox.square(
-                              dimension: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.refresh_rounded),
+                      icon: const Icon(Icons.refresh_rounded),
                     ),
               subtitle: following
                   ? Text(
-                      reading?.hasError == true
+                      checkingArea
+                          ? 'Checking your area…'
+                          : areaUnavailable
                           ? 'Current area unavailable'
-                          : location?.label ?? 'Checking your area…',
+                          : location?.label ?? 'Forecast unavailable',
                     )
                   : location == null
                   ? const Text('No area selected')
@@ -132,24 +156,13 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                     ),
             ),
           ),
-          if (reading != null) ...[
+          if (forecast case final value?) ...[
             const SizedBox(height: 12),
-            reading.when(
-              loading: () => const LinearProgressIndicator(),
-              error: (_, _) => Text(
-                following
-                    ? 'Check location access and your connection, then refresh or select a saved place.'
-                    : 'Weather could not be refreshed. Your saved schedule is unaffected.',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-              data: (value) => value == null
-                  ? const SizedBox.shrink()
-                  : Text(
-                      '${value.isCached ? 'Saved forecast' : 'Updated'} · '
-                      '${MaterialLocalizations.of(context).formatShortDate(value.fetchedAt.toLocal())} · '
-                      '${TimeOfDay.fromDateTime(value.fetchedAt.toLocal()).format(context)}',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
+            Text(
+              '${value.isCached ? 'Saved forecast' : 'Updated'} · '
+              '${MaterialLocalizations.of(context).formatShortDate(value.fetchedAt.toLocal())} · '
+              '${TimeOfDay.fromDateTime(value.fetchedAt.toLocal()).format(context)}',
+              style: Theme.of(context).textTheme.bodyMedium,
             ),
           ],
           const SizedBox(height: 8),
@@ -902,14 +915,18 @@ class _WeatherPreviewLoading extends StatelessWidget {
 }
 
 class _WeatherPreviewUnavailable extends StatelessWidget {
-  const _WeatherPreviewUnavailable();
+  const _WeatherPreviewUnavailable({
+    this.message = 'Weather is unavailable. Try refreshing later.',
+  });
+
+  final String message;
 
   @override
   Widget build(BuildContext context) => Card(
     child: ListTile(
       leading: const Icon(Icons.cloud_off_outlined),
       title: const Text('Today preview'),
-      subtitle: const Text('Weather is unavailable. Try refreshing later.'),
+      subtitle: Semantics(liveRegion: true, child: Text(message)),
       subtitleTextStyle: TextStyle(
         color: Theme.of(context).colorScheme.onSurfaceVariant,
       ),

@@ -1545,6 +1545,8 @@ void main() {
         latitude: 13.1,
         longitude: -59.6,
       );
+      final retry = Completer<WeatherReading?>();
+      var requests = 0;
       final container = ProviderContainer(
         overrides: [
           scheduleDatabaseProvider.overrideWith((ref) {
@@ -1559,7 +1561,8 @@ void main() {
             ),
           ),
           weatherReadingProvider.overrideWith((ref) async {
-            throw StateError('offline');
+            if (++requests == 1) throw StateError('offline');
+            return retry.future;
           }),
         ],
       );
@@ -1582,6 +1585,15 @@ void main() {
 
       expect(find.text('Weather unavailable · Bridgetown'), findsOneWidget);
       expect(find.text('Set up weather'), findsNothing);
+      await tester.tap(find.textContaining('Weather unavailable'));
+      await tester.pumpAndSettle();
+      expect(requests, 2);
+      expect(find.text('Loading weather'), findsOneWidget);
+      expect(find.textContaining('Weather unavailable'), findsNothing);
+      retry.complete(_weatherReading(now));
+      await tester.pumpAndSettle();
+      expect(find.text('Loading weather'), findsNothing);
+      expect(find.textContaining('Weather unavailable'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

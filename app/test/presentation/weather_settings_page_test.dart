@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
@@ -14,6 +15,7 @@ import 'package:shift_study/presentation/screens/weather_settings_page.dart';
 class _WeatherService extends OpenMeteoWeatherService {
   var searches = 0;
   var forecasts = 0;
+  var failForecast = false;
 
   @override
   Future<List<WeatherPlace>> searchPlaces(String query) async {
@@ -31,6 +33,7 @@ class _WeatherService extends OpenMeteoWeatherService {
   @override
   Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
     forecasts++;
+    if (failForecast) throw StateError('Forecast unavailable');
     return WeatherSnapshot(
       observedAt: DateTime(2026, 11, 14, 12),
       temperatureC: 29.8,
@@ -343,6 +346,92 @@ void main() {
     ]);
     expect(service.forecasts, 1);
     expect(find.text('Current area unavailable'), findsOneWidget);
+  });
+
+  testWidgets('retry clears the previous location error while following', (
+    tester,
+  ) async {
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final retry = Completer<Map<String, Object?>>();
+    var requests = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getForegroundLocation');
+      if (++requests == 1) {
+        throw PlatformException(code: 'location_permission_denied');
+      }
+      if (requests == 2) return retry.future;
+      return {'latitude': 12.5, 'longitude': -58.5, 'areaName': 'North'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final preferences = PreferencesRepository(database);
+    const saved =
+        '[{"name":"West","label":"West","latitude":13,"longitude":-59}]';
+    await preferences.setWeatherLocations(saved);
+    await preferences.setWeatherEnabled(true);
+    await preferences.setWeatherFollowLocation(true);
+    final service = _WeatherService();
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        openMeteoWeatherServiceProvider.overrideWith((ref) => service),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Current area unavailable'), findsOneWidget);
+    expect(find.textContaining('Try refreshing later'), findsNothing);
+    expect(find.textContaining('Android settings'), findsOneWidget);
+
+    final refresh = find.byTooltip('Refresh forecast');
+    await tester.tap(refresh);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(requests, 2);
+    expect(find.text('Current area unavailable'), findsNothing);
+    expect(find.textContaining('Weather is unavailable'), findsNothing);
+    expect(find.textContaining('Check location access'), findsNothing);
+    expect(find.textContaining('Android settings'), findsNothing);
+    expect(find.text('Checking your area…'), findsOneWidget);
+    expect(find.text('Loading your local forecast…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(service.forecasts, 0);
+
+    retry.completeError(PlatformException(code: 'location_timeout'));
+    await tester.pumpAndSettle();
+    expect(find.text('Current area unavailable'), findsOneWidget);
+    expect(find.textContaining('Location is on'), findsOneWidget);
+    service.failForecast = true;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(requests, 3);
+    expect(service.forecasts, 1);
+    expect(find.text('Forecast unavailable'), findsOneWidget);
+    expect(find.text('Current area unavailable'), findsNothing);
+    expect(find.textContaining('Location is on'), findsNothing);
+    service.failForecast = false;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(requests, 4);
+    expect(service.forecasts, 2);
+    expect(find.text('North'), findsWidgets);
+    expect(find.text('Current area unavailable'), findsNothing);
+    final current = await preferences.load();
+    expect(current.weatherFollowLocation, isTrue);
+    expect(current.weatherLocationsJson, saved);
+    expect(current.weatherLocationJson, isNull);
   });
 
   testWidgets('location is requested only after consent and then saved', (

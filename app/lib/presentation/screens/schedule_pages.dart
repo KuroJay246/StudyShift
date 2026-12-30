@@ -433,8 +433,11 @@ class _TodayPageState extends ConsumerState<TodayPage>
               _pendingWeatherPlace = null;
               _weatherPlaceUnavailable = false;
             });
-          } else if (pendingPlace != null && next.hasError) {
-            setState(() => _weatherPlaceUnavailable = true);
+          } else if (pendingPlace != null) {
+            final unavailable = next.hasError && !next.isLoading;
+            if (_weatherPlaceUnavailable != unavailable) {
+              setState(() => _weatherPlaceUnavailable = unavailable);
+            }
           }
         });
         final pendingPlace = _pendingWeatherPlace;
@@ -497,6 +500,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       unavailable: _weatherPlaceUnavailable,
                     )
                   : weatherReading.when(
+                      // Keep usable data visible, but retire a failed attempt
+                      // as soon as the user starts a new one.
+                      skipLoadingOnRefresh: !weatherReading.hasError,
                       loading: () => const _WeatherLoadingSummary(),
                       error: (_, _) => activeWeatherPlace == null && !following
                           ? _WeatherSetupSummary(

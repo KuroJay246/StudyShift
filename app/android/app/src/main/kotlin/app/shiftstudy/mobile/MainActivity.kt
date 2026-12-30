@@ -1040,22 +1040,37 @@ class MainActivity : FlutterActivity() {
             add(LocationManager.GPS_PROVIDER)
             add(LocationManager.PASSIVE_PROVIDER)
         }
-        val provider = providers.firstOrNull(manager::isProviderEnabled)
+        val provider = try {
+            providers.firstOrNull(manager::isProviderEnabled)
+        } catch (_: SecurityException) {
+            result.error("location_permission_denied", "Approximate location permission was denied.", null)
+            return
+        } catch (_: IllegalArgumentException) {
+            null
+        }
         if (provider == null) {
             result.error("location_unavailable", "Turn on device location or choose a place manually.", null)
             return
         }
 
-        var completed = false
-        fun respond(location: Location?) {
-            if (completed) return
-            completed = true
+        val request = WeatherFixRequest { code ->
             if (following) cancelForegroundFix = null
+            val message = when (code) {
+                "location_permission_denied" -> "Approximate location permission was denied."
+                "location_timeout" -> "Could not get a location fix. Choose a place manually."
+                else -> "A location fix is unavailable. Choose a place manually."
+            }
+            result.error(code, message, null)
+        }
+        if (following) cancelForegroundFix = { request.fail() }
+
+        fun respond(location: Location?) {
+            if (!request.takeFix()) return
             if (location == null || !isFreshWeatherFix(
                     location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
                 )
             ) {
-                result.error("location_unavailable", "A location fix is unavailable. Choose a place manually.", null)
+                request.fail()
             } else {
                 resolveApproximateAreaName(location) { areaName ->
                     val response = mutableMapOf<String, Any>(
@@ -1067,59 +1082,43 @@ class MainActivity : FlutterActivity() {
                         response["areaName"] = areaName.name
                         response["areaLabel"] = areaName.label
                     }
-                    result.success(response)
+                    request.finish {
+                        if (following) cancelForegroundFix = null
+                        result.success(response)
+                    }
                 }
             }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val signal = android.os.CancellationSignal()
-            val timeout = Runnable {
-                if (!completed) {
-                    completed = true
-                    if (following) cancelForegroundFix = null
-                    signal.cancel()
-                    result.error(
-                        "location_timeout",
-                        "Could not get a location fix. Choose a place manually.",
-                        null,
-                    )
-                }
-            }
-            locationHandler.postDelayed(timeout, 12_000)
-            if (following) cancelForegroundFix = {
+            val timeout = Runnable { request.fail("location_timeout") }
+            request.start(stop = {
                 locationHandler.removeCallbacks(timeout)
                 signal.cancel()
-                respond(null)
-            }
-            manager.getCurrentLocation(provider, signal, mainExecutor) { location ->
-                locationHandler.removeCallbacks(timeout)
-                respond(location)
+            }) {
+                locationHandler.postDelayed(timeout, 12_000)
+                manager.getCurrentLocation(provider, signal, mainExecutor) { respond(it) }
             }
             return
         }
 
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                locationHandler.removeCallbacksAndMessages(this)
-                manager.removeUpdates(this)
                 respond(location)
             }
         }
-        if (following) cancelForegroundFix = {
+        request.start(stop = {
             locationHandler.removeCallbacksAndMessages(listener)
             manager.removeUpdates(listener)
-            respond(null)
+        }) {
+            locationHandler.postAtTime(
+                { request.fail() },
+                listener,
+                android.os.SystemClock.uptimeMillis() + 10_000,
+            )
+            manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
         }
-        manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
-        locationHandler.postAtTime(
-            {
-                manager.removeUpdates(listener)
-                respond(null)
-            },
-            listener,
-            android.os.SystemClock.uptimeMillis() + 10_000,
-        )
     }
 
     private fun resolveApproximateAreaName(
