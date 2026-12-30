@@ -90,6 +90,63 @@ void main() {
     },
   );
 
+  test('dense PDF rows stay selectable when scan noise looks like prose', () {
+    OcrTextToken token(String text, double x, double y, {bool scan = false}) =>
+        OcrTextToken(
+          text: text,
+          left: x,
+          right: x + .03,
+          top: y,
+          bottom: y + .01,
+          source: scan
+              ? RecognitionSource.fullPageOcr
+              : RecognitionSource.pdfText,
+          geometryOrigin: scan
+              ? RecognitionGeometryOrigin.ocrElementBounds
+              : RecognitionGeometryOrigin.pdfCharacterBounds,
+        );
+    final rows = [
+      for (var i = 0; i < 5; i++) token('${i + 1}', .3 + i * .12, .09),
+      for (var j = 0; j < 3; j++) ...[
+        token('Example', .02, .14 + .02 * j),
+        token('Person$j', .08, .14 + .02 * j),
+        token('blurry repeated text', .02, .14 + .02 * j, scan: true),
+        for (var i = 0; i < 5; i++) ...[
+          token('R$i', .3 + i * .12, .14 + .02 * j),
+          token('other text!', .3 + i * .12, .14 + .02 * j, scan: true),
+        ],
+      ],
+    ];
+    const parser = RosterGridImportParser();
+    final table = parser.detect(rows).candidates.single;
+    expect(table.rows.map((r) => r.label), [
+      'Example Person0',
+      'Example Person1',
+      'Example Person2',
+    ]);
+    expect(table.unmatchedTextRows, isEmpty);
+    for (final row in table.rows) {
+      expect(row.labelNeedsReview, isTrue);
+      expect(row.nameObservations, hasLength(3));
+      expect(row.cells, hasLength(5));
+      for (final cell in row.cells) {
+        expect(cell.resolvedReading, isNull);
+        expect(cell.observations, hasLength(2));
+        expect(cell.alternatives, hasLength(2));
+      }
+    }
+    final withAdjacentLine = [
+      ...rows,
+      for (var i = 0; i < 5; i++) token('K$i', .3 + i * .12, .197),
+    ];
+    final last = parser.detect(withAdjacentLine).candidates.single.rows.last;
+    expect(last.label, 'Example Person2');
+    expect(last.labelNeedsReview, isTrue);
+    expect(last.cells.every((cell) => cell.resolvedReading == null), isTrue);
+    final partial = withAdjacentLine.where((t) => t.text != 'R4').toList();
+    expect(parser.detect(partial).candidates, isEmpty);
+  });
+
   test('a side legend cannot split one staff name across two rows', () {
     final tokens = _gridWithMissedHeaders({})
       ..removeWhere((word) => word.text.startsWith('Synthetic Staff'));

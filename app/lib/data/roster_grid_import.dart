@@ -2347,9 +2347,20 @@ class RosterGridImportParser {
       }
       final hasNamedBlankScheduleRow =
           label.trim().length >= 2 && !looksLikeHeaderLabel;
-      if (_isNarrativeNonScheduleRow(label, rowCells)) {
+      final narrative = _isNarrativeNonScheduleRow(label, rowCells);
+      final printedLabel = narrative || labelNeedsReview
+          ? _printedStaffLabel(nameTokens, rowCells, cells)
+          : null;
+      if (narrative && printedLabel == null) {
         final line = [
-          label,
+          // Narrative text is not a staff name. Do not strip roster markers
+          // from the middle of a structured note (for example, "is").
+          if (nameTokens.length == 1 &&
+              nameTokens.single.geometryOrigin ==
+                  RecognitionGeometryOrigin.structuredCell)
+            nameTokens.single.text.trim()
+          else
+            label,
           for (final cell in rowCells)
             if (cell.text.trim().isNotEmpty) cell.text.trim(),
         ].where((part) => part.isNotEmpty).join(' ');
@@ -2373,23 +2384,70 @@ class RosterGridImportParser {
           RosterGridRow(
             label: label.length < 2
                 ? 'Unclear staff row $unclearRowNumber'
-                : label,
+                : printedLabel ?? label,
             rowId: _physicalRowId(row),
             cells: List.unmodifiable(rowCells),
             markers: List.unmodifiable(markers),
-            labelNeedsReview: labelNeedsReview,
+            labelNeedsReview: labelNeedsReview || printedLabel != null,
             nameObservations: immutableNameObservations,
             nameConflicts: nameConflicts,
             nameEvidenceRevision: rosterNameEvidenceRevision(
               immutableNameObservations,
             ),
-            detectedLabel: label,
+            detectedLabel: printedLabel ?? label,
           ),
         );
       }
     }
     unmatchedTextRows?.addAll(detectedUnmatchedTextRows);
     return result;
+  }
+
+  // A merged scan can make short codes look like sentences. Only recover
+  // the searchable label when every column has independent PDF character
+  // bounds on this baseline. The original observations, conflicting readings
+  // and colour flags remain in the review model. Never auto-confirm a name.
+  String? _printedStaffLabel(
+    List<OcrTextToken> names,
+    List<RosterGridCell> row,
+    List<(double, double)> bounds,
+  ) {
+    bool printed(OcrTextToken token) =>
+        token.source == RecognitionSource.pdfText &&
+        token.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds;
+    if (row.length < 5) return null;
+    final original = names.where(printed).toList();
+    if (original.isEmpty ||
+        (original.length == names.length &&
+            !row.any((cell) => cell.observations.any((t) => !printed(t))))) {
+      return null;
+    }
+    final label = _rowLabel(original);
+    if (label.length < 2 ||
+        _isRosterReferenceSection(label) ||
+        _isStaffColumnHeading(label) ||
+        _hasRepeatedNameComponent(original) ||
+        _hasAmbiguousNameReading(original)) {
+      return null;
+    }
+    final baseline = original.first;
+    bool sameLine(OcrTextToken token) =>
+        token.top < baseline.bottom && token.bottom > baseline.top;
+    if (!original.every(sameLine)) return null;
+    for (final (i, cell) in row.indexed) {
+      // A nearby unlabelled line may have been associated for review.
+      // It cannot supply missing evidence for this printed name.
+      final codes = cell.observations.where(printed).where(sameLine);
+      if (codes.length != 1) return null;
+      final code = codes.single;
+      if (code.left < bounds[i].$1 ||
+          code.right > bounds[i].$2 ||
+          !_isCompactCellReading(code.text) ||
+          _isWeekdayHeaderCell(code.text)) {
+        return null;
+      }
+    }
+    return label;
   }
 
   bool _isNarrativeNonScheduleRow(String label, List<RosterGridCell> cells) {

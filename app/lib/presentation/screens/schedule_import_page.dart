@@ -5802,6 +5802,56 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     });
   }
 
+  Widget _rosterUnmatchedText(List<String> lines) {
+    // Unmatched OCR may contain a whole page, even as a single long line.
+    // Keep the search and selection controls reachable without losing evidence.
+    const title = 'Other text found in the document';
+    final summary =
+        '${lines.length} ${lines.length == 1 ? 'line' : 'lines'} for review, separate from staff rows.';
+    if (lines.length <= 3 && lines.join().length <= 180) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(summary),
+              for (final line in lines) ...[
+                const SizedBox(height: 8),
+                Text(line),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return Card(
+      child: ExpansionTile(
+        key: ObjectKey(lines),
+        shape: const Border(),
+        collapsedShape: const Border(),
+        title: const Text(title),
+        subtitle: Text(summary),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: ListView.separated(
+              primary: false,
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: lines.length,
+              itemBuilder: (_, index) => Text(lines[index]),
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRosterStaffPage(RosterGridDetection detection) {
     final table = detection.candidates[_selectedRosterTable];
     final selectedRowNeedsReview =
@@ -5838,30 +5888,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             ],
             if (table.unmatchedTextRows.isNotEmpty) ...[
               const SizedBox(height: 14),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Other text found in the document',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'These lines were kept for review and were not treated as staff rows.',
-                      ),
-                      const SizedBox(height: 8),
-                      for (final line in table.unmatchedTextRows)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(line),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
+              _rosterUnmatchedText(table.unmatchedTextRows),
             ],
             const SizedBox(height: 14),
             TextField(

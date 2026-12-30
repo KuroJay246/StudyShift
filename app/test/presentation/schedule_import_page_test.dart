@@ -762,6 +762,76 @@ END:VCALENDAR''';
     expect(beforeReview.single.coworkers, isEmpty);
   });
 
+  for (final count in [1, 12]) {
+    testWidgets('staff search keeps $count unmatched lines available', (
+      tester,
+    ) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final notes = List.generate(
+        count,
+        (i) => 'Synthetic fixture only. Section$i is informational.',
+      );
+      final csv = [
+        'Employee,Jul 7 2031,Jul 8 2031,Jul 9 2031',
+        'Example Worker,Q7,Q7,Q7',
+        for (final note in notes) '$note,,,',
+      ].join('\n');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(fileChannel, (call) async {
+        expect(call.method, 'openImport');
+        return {
+          'name': 'example-roster.csv',
+          'bytes': Uint8List.fromList(utf8.encode(csv)),
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+          ],
+          child: const MaterialApp(home: ScheduleImportPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      final title = find.text('Other text found in the document');
+      final search = find.byKey(const ValueKey('roster-staff-search'));
+      final next = find.widgetWithText(FilledButton, 'Continue');
+      expect(title, findsOneWidget);
+      expect(search.hitTestable(), findsOneWidget);
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      if (count > 1) {
+        expect(find.textContaining('$count lines for review'), findsOneWidget);
+        expect(find.text(notes.first), findsNothing);
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        expect(find.text(notes.first), findsOneWidget);
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        expect(find.text(notes.first), findsNothing);
+      } else {
+        expect(find.textContaining('1 line for review'), findsOneWidget);
+        expect(find.text(notes.first), findsOneWidget);
+      }
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      await tester.enterText(search, 'Example');
+      await tester.pumpAndSettle();
+      final worker = find.byKey(const ValueKey('roster-staff-option-0'));
+      await tester.ensureVisible(worker);
+      await tester.tap(worker);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    });
+  }
+
   testWidgets('roster draft errors remain visible on staff selection', (
     tester,
   ) async {
