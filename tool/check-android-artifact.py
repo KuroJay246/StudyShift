@@ -1,10 +1,12 @@
-"""Offline preflight for StudyShift universal release APKs, not AAB or runtime QA.
+"""Offline preflight for StudyShift universal APKs or Play AAB with extracted splits.
 
 Complement app/tool/verify_merged_release_manifest.ps1. Read only local build
 artifacts. Never install, sign, extract or upload. See docs/DECISIONS.md.
 """
 import argparse
 import hashlib
+import json
+import xml.etree.ElementTree as ET
 import os
 import re
 import struct
@@ -76,11 +78,120 @@ def check_elf(raw, abi):
     return minimum
 
 
-def audit(apk, channel, tools):
+def bundle_metadata(config, manifest):
+    options = json.loads(config).get("optimizations", {}).get("uncompressNativeLibraries", {})
+    require(options.get("enabled") is True and options.get("alignment") == "PAGE_ALIGNMENT_16K",
+            "Bundle must explicitly request 16 KiB native library alignment")
+    root = ET.fromstring(manifest)
+    ns = "{http://schemas.android.com/apk/res/android}"
+    require(root.tag == "manifest" and root.get("package") == PACKAGE
+            and root.find("application") is not None, "Unexpected bundle manifest")
+    sdk = root.find("uses-sdk")
+    require(sdk is not None and sdk.get(ns + "minSdkVersion") == "26"
+            and sdk.get(ns + "targetSdkVersion") == "36", "Unexpected bundle SDK")
+    code, version = root.get(ns + "versionCode", ""), root.get(ns + "versionName")
+    require(code.isdecimal() and version, "Missing bundle version")
+    return code, version
+
+
+def split_metadata(badging, version):
+    line = next((s for s in badging.splitlines() if s.startswith("package: ")), "")
+    fields = dict(re.findall(r"(\w+)='([^']*)'", line))
+    require(fields.get("name") == PACKAGE and fields.get("versionCode") == version[0]
+            and fields.get("versionName", version[1]) == version[1], "Split identity mismatch")
+    return fields.get("split", "")
+
+
+def verify_splits(ids, actual, expected):
+    require("" in ids and len(ids) > 1, "Need base plus configuration splits")
+    require(actual == expected, "Split libraries missing, unexpected or changed from bundle")
+
+
+def scan_payload(z, prefix, libraries, markers):
+    names = z.namelist()
+    require(len(names) == len(set(names)), "Duplicate archive entries")
+    for name in names:
+        if not name.endswith((".so", ".dex")):
+            continue
+        raw = z.read(name)
+        markers.update(key for key in FORBIDDEN if key.encode() in raw)
+        if name.endswith(".so"):
+            require(name.startswith(prefix + "lib/"), "Unexpected native library location")
+            key = name[len(prefix + "lib/"):]
+            abi, _ = key.split("/")
+            require(abi in ABIS and key not in libraries, "Unknown ABI or duplicate native library")
+            if check_elf(raw, abi) < PAGE:
+                print("32-bit alignment advisory", key)
+            libraries[key] = hashlib.sha256(raw).digest()
+
+
+def check_abis(libraries):
+    for abi in ABIS:
+        require(all(f"{abi}/{lib}" in libraries for lib in ("libapp.so", "libflutter.so")),
+                f"Missing Flutter release ABI: {abi}")
+        print(abi, sum(key.startswith(f"{abi}/") for key in libraries), "ELF libraries")
+
+
+def audit_bundle(args):
+    path = args.apk
+    require(args.channel == "play" and args.java and args.bundletool and args.previous_code,
+            "AAB requires --channel play --java --bundletool --previous-code")
+    require(args.previous_code > 0, "Expected a positive previous version code")
+
+    def bundle(*command):
+        return subprocess.run([args.java, "-jar", args.bundletool, *command, f"--bundle={path}"],
+                              check=True, capture_output=True, encoding="utf-8").stdout
+
+    with path.open("rb") as fp:
+        print("AAB SHA256", hashlib.file_digest(fp, "sha256").hexdigest())
+    bundle("validate")
+    manifest = bundle("dump", "manifest", "--module=base")
+    version = bundle_metadata(bundle("dump", "config"), manifest)
+    print(f"{PACKAGE} {version[1]}+{version[0]} SDK 26/36 PAGE_ALIGNMENT_16K")
+    expected, markers = {}, {key for key in FORBIDDEN if key in manifest}
+    with zipfile.ZipFile(path) as z:
+        require([n for n in z.namelist() if n.endswith("/manifest/AndroidManifest.xml")]
+                == ["base/manifest/AndroidManifest.xml"] and "base/dex/classes.dex" in z.namelist(),
+                "Only single base-module Flutter bundles are supported")
+        scan_payload(z, "base/", expected, markers)
+    check_abis(expected)
+    if int(version[0]) <= args.previous_code:
+        print("Version must advance past", args.previous_code)
+    require(not markers, f"Bundle contains direct updater markers: {sorted(markers)}")
+    require(int(version[0]) > args.previous_code, "Version code did not advance")
+    require(args.splits and args.splits.is_dir(), "Missing directory of extracted split APKs")
+    ids, actual = set(), {}
+    run = sdk_command(args.build_tools)
+    for apk in sorted(args.splits.glob("*.apk")):
+        badge = run("aapt", "dump", "badging", apk)
+        split_id = split_metadata(badge, version)
+        if not split_id:
+            require("sdkVersion:'26'" in badge and "targetSdkVersion:'36'" in badge,
+                    "Unexpected base APK SDK")
+        require(split_id not in ids, "Duplicate split ID")
+        ids.add(split_id)
+        manifest = run("aapt", "dump", "xmltree", apk, "AndroidManifest.xml")
+        require("Verification successful" in run("zipalign", "-c", "-P", "16", "-v", "4", apk),
+                "Split ZIP alignment not confirmed")
+        with zipfile.ZipFile(apk) as z:
+            if not split_id:
+                require("classes.dex" in z.namelist(), "Missing base DEX")
+            scan_payload(z, "", actual, markers)
+        check_channel("play", manifest, markers)
+    verify_splits(ids, actual, expected)
+    print(len(ids), "APK manifests and native contents passed. Signer and runtime unverified.")
+
+
+def sdk_command(tools):
     def run(name, *args):
         program = tools / (name + (".exe" if os.name == "nt" else ""))
         return subprocess.run([program, *args], check=True, capture_output=True,
                               encoding="utf-8", errors="replace").stdout
+    return run
+
+
+def audit(apk, channel, tools):
+    run = sdk_command(tools)
 
     with apk.open("rb") as fp:
         print("SHA256", hashlib.file_digest(fp, "sha256").hexdigest())
@@ -95,28 +206,13 @@ def audit(apk, channel, tools):
     require("Verification successful" in run("zipalign", "-c", "-P", "16", "-v", "4", apk),
             "ZIP alignment not confirmed")
     markers = set()
-    libraries = {abi: set() for abi in ABIS}
-    compressed = 0
+    libraries = {}
     with zipfile.ZipFile(apk) as z:
-        names = z.namelist()
-        require(len(names) == len(set(names)) and "classes.dex" in names, "Invalid APK contents")
-        for entry in z.infolist():
-            name = entry.filename
-            if not name.endswith((".dex", ".so")):
-                continue
-            raw = z.read(entry)
-            markers.update(key for key in FORBIDDEN if key.encode() in raw)
-            if name.endswith(".so"):
-                root, abi, lib = name.split("/")
-                require(root == "lib" and abi in ABIS, "Unexpected native library path")
-                minimum = check_elf(raw, abi)
-                if minimum < PAGE:
-                    print("32-bit alignment advisory", name, minimum)
-                compressed += int(entry.compress_type != zipfile.ZIP_STORED)
-                libraries[abi].add(lib)
-    for abi, libs in libraries.items():
-        require({"libapp.so", "libflutter.so"} <= libs, f"Missing Flutter release ABI: {abi}")
-        print(abi, len(libs), "ELF libraries")
+        require("classes.dex" in z.namelist(), "Missing base DEX")
+        scan_payload(z, "", libraries, markers)
+        compressed = sum(entry.compress_type != zipfile.ZIP_STORED for entry in z.infolist()
+                         if entry.filename.endswith(".so"))
+    check_abis(libraries)
     print(compressed, "compressed native libraries. ZIP alignment verified.")
     check_channel(channel, manifest, markers)
     print("Static checks passed. Signer, code paths, splits and runtime require separate evidence.")
@@ -124,12 +220,22 @@ def audit(apk, channel, tools):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("apk", type=Path)
+    parser.add_argument("apk", type=Path, metavar="APK_OR_AAB")
     parser.add_argument("--channel", choices=("direct", "play"), required=True)
     parser.add_argument("--build-tools", type=Path, required=True)
+    parser.add_argument("--java", type=Path)
+    parser.add_argument("--bundletool", type=Path)
+    parser.add_argument("--previous-code", type=int)
+    parser.add_argument("--splits", type=Path)
     args = parser.parse_args()
     try:
-        audit(args.apk, args.channel, args.build_tools)
+        if args.apk.suffix.lower() == ".aab":
+            audit_bundle(args)
+        else:
+            require(args.apk.suffix.lower() == ".apk" and not any(
+                x is not None for x in (args.java, args.bundletool, args.previous_code, args.splits)),
+                "Expected a universal APK or Play AAB with bundle options")
+            audit(args.apk, args.channel, args.build_tools)
     except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile,
-            struct.error, ValueError) as error:
+            struct.error, ET.ParseError, ValueError) as error:
         sys.exit(f"FAIL: {error}")
