@@ -1463,10 +1463,13 @@ class _WeekPageState extends ConsumerState<WeekPage> {
                 DateTime(focusDate.year, focusDate.month),
               )
             : formatWeekRange(localizations, weekStart);
-        final compactRange =
-            !_monthView &&
+        final compactHeading =
             MediaQuery.sizeOf(context).width <
-                MediaQuery.textScalerOf(context).scale(16) * 14;
+            MediaQuery.textScalerOf(context).scale(16) * 14;
+        final compactRange = !_monthView && compactHeading;
+        // Leave the full month intact at large text sizes. The navigation
+        // buttons already provide their own horizontal inset.
+        final headerInset = _monthView && compactHeading ? 0.0 : 16.0;
         final weekHeaderUsesIconToday =
             MediaQuery.sizeOf(context).width < 360 ||
             MediaQuery.textScalerOf(context).scale(16) > 20;
@@ -1474,9 +1477,9 @@ class _WeekPageState extends ConsumerState<WeekPage> {
           children: [
             Padding(
               padding: EdgeInsets.fromLTRB(
-                16,
+                headerInset,
                 compactHeight ? 2 : 6,
-                16,
+                headerInset,
                 compactHeight ? 2 : 8,
               ),
               child: Row(
@@ -1514,7 +1517,7 @@ class _WeekPageState extends ConsumerState<WeekPage> {
                           softWrap: true,
                           overflow: TextOverflow.ellipsis,
                           style:
-                              (compactRange
+                              (compactHeading
                                       ? Theme.of(context).textTheme.titleSmall
                                       : Theme.of(context).textTheme.titleMedium)
                                   ?.copyWith(fontWeight: FontWeight.w700),
@@ -1749,9 +1752,8 @@ class _MonthCalendar extends StatelessWidget {
     final compactHeight = MediaQuery.sizeOf(context).height < 750 ||
         MediaQuery.sizeOf(context).width >= 550 ||
         MediaQuery.textScalerOf(context).scale(16) > 20;
-    final monthContents = <Widget>[
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+    final calendar = <Widget>[
+      ExcludeSemantics(
         child: Row(
           children: [
             for (final weekday in weekdays)
@@ -1771,7 +1773,7 @@ class _MonthCalendar extends StatelessWidget {
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         mainAxisExtent: MediaQuery.textScalerOf(context).scale(22) + 26,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        padding: const EdgeInsets.symmetric(vertical: 2),
         children: [
           for (var index = 0; index < cellCount; index++)
             Builder(
@@ -1783,6 +1785,8 @@ class _MonthCalendar extends StatelessWidget {
                 return Semantics(
                   button: true,
                   selected: day == focusDate,
+                  excludeSemantics: true,
+                  onTap: () => onSelectDate(day),
                   label:
                       '${localizations.formatFullDate(DateTime(day.year, day.month, day.day))}, ${events.length} events'
                       '${day == today ? ', Today' : ''}'
@@ -1836,6 +1840,12 @@ class _MonthCalendar extends StatelessWidget {
               },
             ),
         ],
+      ),
+    ];
+    final monthContents = <Widget>[
+      _MonthGridViewport(
+        focusDate: focusDate,
+        child: Column(children: calendar),
       ),
       Padding(
         key: const Key('month-workload-summary'),
@@ -1917,6 +1927,96 @@ class _MonthCalendar extends StatelessWidget {
         ...monthContents,
         Expanded(child: agenda),
       ],
+    );
+  }
+}
+
+/// Keep weekday labels and dates aligned when seven tap targets cannot fit.
+class _MonthGridViewport extends StatefulWidget {
+  const _MonthGridViewport({required this.focusDate, required this.child});
+
+  final CivilDate focusDate;
+  final Widget child;
+
+  @override
+  State<_MonthGridViewport> createState() => _MonthGridViewportState();
+}
+
+class _MonthGridViewportState extends State<_MonthGridViewport> {
+  final _controller = ScrollController(keepScrollOffset: false);
+  (CivilDate, double, int)? _layout;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final numberWidth = TextPainter.computeWidth(
+      text: TextSpan(
+        text: '28',
+        style: Theme.of(context).textTheme.bodyMedium
+            ?.copyWith(fontWeight: FontWeight.w700),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    // Include the day margin and today's outline around two-digit dates.
+    final minimum = (numberWidth + 8).clamp(
+      kMinInteractiveDimension,
+      double.infinity,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final slots = (width ~/ minimum).clamp(1, 7);
+        if (slots == 7) {
+          _layout = null;
+          return Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: ((width - minimum * 7) / 2).clamp(0.0, 8.0),
+            ),
+            child: widget.child,
+          );
+        }
+
+        // Only reposition after navigation or resize, never on a data refresh.
+        final layout = (widget.focusDate, width, slots);
+        final cell = width / slots;
+        if (_layout != layout) {
+          _layout = layout;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _layout != layout || !_controller.hasClients) {
+              return;
+            }
+            final column = widget.focusDate.weekday - 1;
+            final first = (_controller.offset / cell)
+                .round()
+                .clamp(column - slots + 1, column)
+                .clamp(0, 7 - slots);
+            _controller.jumpTo(first * cell);
+          });
+        }
+        // This viewport sits inside the page. A system inset here would
+        // draw the horizontal thumb across the last row of dates.
+        return MediaQuery.removePadding(
+          context: context,
+          removeBottom: true,
+          child: Scrollbar(
+            controller: _controller,
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              key: const Key('month-grid-horizontal'),
+              scrollDirection: Axis.horizontal,
+              controller: _controller,
+              padding: const EdgeInsets.only(bottom: 8),
+              child: SizedBox(width: cell * 7, child: widget.child),
+            ),
+          ),
+        );
+      },
     );
   }
 }
