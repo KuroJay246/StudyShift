@@ -15,14 +15,28 @@ import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.pathprovider.PathProviderPlugin
 
-/** One persisted wakeup, no event details in JobScheduler. Main thread only. */
+/** One persisted wakeup and an optional recovery pass. Engine state is main thread only. */
 class ReminderRefillJob : JobService() {
     companion object {
         private const val CHANNEL = "app.shiftstudy/reminder_refill"
         private const val FIRST = 62201
         private const val SECOND = 62202
+        private const val RECOVERY = 62203
         private var ui: FlutterEngine? = null
         private var active: ReminderRefillJob? = null
+
+        // Called on the receiver's serial executor. Never displace a persisted
+        // refill until the normal planner has successfully reconciled alarms.
+        internal fun requestRecovery(context: Context) {
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            if (scheduler.getPendingJob(RECOVERY) != null) return
+            val job = JobInfo.Builder(RECOVERY, ComponentName(context, ReminderRefillJob::class.java))
+                .setMinimumLatency(10_000L)
+                .build()
+            check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS) {
+                "Reminder recovery could not be scheduled."
+            }
+        }
 
         fun attach(context: Context, engine: FlutterEngine) {
             // UI initialization supersedes an in-flight headless snapshot.
@@ -70,7 +84,7 @@ class ReminderRefillJob : JobService() {
 
     override fun onStartJob(job: JobParameters): Boolean {
         if (active != null) {
-            handler.post { jobFinished(job, true) }
+            handler.post { jobFinished(job, job.jobId != RECOVERY) }
             return true
         }
         active = this
@@ -125,13 +139,13 @@ class ReminderRefillJob : JobService() {
 
     override fun onStopJob(job: JobParameters): Boolean {
         if (params?.jobId == job.jobId) release()
-        return true
+        return job.jobId != RECOVERY
     }
 
     private fun finish(retry: Boolean) {
         val job = params ?: return
         release()
-        jobFinished(job, retry)
+        jobFinished(job, retry && job.jobId != RECOVERY)
     }
 
     private fun release() {

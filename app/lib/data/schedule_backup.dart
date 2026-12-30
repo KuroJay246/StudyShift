@@ -71,6 +71,9 @@ class ScheduleBackupCodec {
 
   static const maxBytes = 10 * 1024 * 1024;
   static const maxItems = 10000;
+  // Tracked sessions retain the shift title and code as they were at start.
+  // A later edit to the parent must not make that snapshot unreadable.
+  static const _maxShiftText = 16384;
   static const _iterations = 600000;
   static const _saltBytes = 16;
   static const _format = 'shift-study-encrypted-backup';
@@ -130,7 +133,7 @@ class ScheduleBackupCodec {
         'This backup contains too many roster codes.',
       );
     }
-    _checkUniqueIds(items);
+    _checkItems(items);
     _checkTermReferences(items, academicTerms);
     _checkOvertimeReferences(items, overtimeAdjustments);
     _checkFinishTimeCorrectionReferences(items, finishTimeCorrections);
@@ -161,7 +164,13 @@ class ScheduleBackupCodec {
         throw const FormatException('Supervisor contacts are invalid.');
       }
     }
+    final legendIds = <String>{};
     for (final entry in workCodeLegends) {
+      if (!legendIds.add(entry.id)) {
+        throw const FormatException(
+          'Backup roster codes contain duplicate IDs.',
+        );
+      }
       entry.validateAssignmentRole();
       final windows = entry.timeWindows;
       if (entry.id.trim().isEmpty ||
@@ -261,13 +270,14 @@ class ScheduleBackupCodec {
               'employerName': entry.employerName,
               'coworkers': entry.coworkers,
               if (entry.historical) 'historical': true,
-              if (entry.associations.isNotEmpty) ...{
+              if (entry.historical || entry.associations.isNotEmpty) ...{
                 'originalRosterCode': entry.originalRosterCode,
                 'originalEmployerName': entry.originalEmployerName,
+              },
+              if (entry.associations.isNotEmpty)
                 'associations': [
                   for (final row in entry.associations) row.toJson(),
                 ],
-              },
             },
         ],
         'workSessions': [
@@ -499,7 +509,7 @@ class ScheduleBackupCodec {
       for (final raw in rawItems) {
         items.add(_decodeItem(_readObject(raw, 'Backup event is invalid.')));
       }
-      _checkUniqueIds(items);
+      _checkItems(items);
     } on FormatException {
       rethrow;
     } on Object {
@@ -966,9 +976,16 @@ class ScheduleBackupCodec {
     }
   }
 
-  static void _checkUniqueIds(List<ScheduleItem> items) {
+  static void _checkItems(List<ScheduleItem> items) {
     final ids = <String>{};
     for (final item in items) {
+      if (item.id.length > 256 ||
+          item.title.length > _maxShiftText ||
+          (item.code?.length ?? 0) > _maxShiftText) {
+        throw const FormatException(
+          'An event ID, title or code exceeds the backup limit.',
+        );
+      }
       if (!ids.add(item.id)) {
         throw const FormatException('The backup contains duplicate event IDs.');
       }
@@ -1115,7 +1132,22 @@ class ScheduleBackupCodec {
     final byId = {for (final item in items) item.id: item};
     final ids = <String>{};
     final scheduledKeys = <String>{};
+    var hasActiveSession = false;
     for (final session in sessions) {
+      if (session.isActive) {
+        if (hasActiveSession) {
+          throw const FormatException(
+            'A backup cannot restore more than one active work session.',
+          );
+        }
+        hasActiveSession = true;
+      }
+      if (session.title.length > _maxShiftText ||
+          (session.code?.length ?? 0) > _maxShiftText) {
+        throw const FormatException(
+          'A work session title or code exceeds the backup limit.',
+        );
+      }
       if (!ids.add(session.id) || session.id.length > 256) {
         throw const FormatException(
           'Backup work session identities are invalid.',
@@ -1200,14 +1232,14 @@ class ScheduleBackupCodec {
       id: _requiredString(json, 'id', 256),
       scheduleItemId: _optionalString(json, 'scheduleItemId', 256),
       occurrenceDate: _readDateValue(json['occurrenceDate']),
-      title: _requiredString(json, 'title', 512),
+      title: _requiredString(json, 'title', _maxShiftText),
       category: _requiredEnum(
         WorkCategory.values,
         json['category'],
         'category',
       ),
       employerName: _optionalString(json, 'employerName', 512),
-      code: _optionalString(json, 'code', 256),
+      code: _optionalString(json, 'code', _maxShiftText),
       timeZoneId: _optionalString(json, 'timeZoneId', 256),
       supervisorName: _optionalString(json, 'supervisorName', 512),
       coworkers: _readCoworkers(json['coworkers']),
@@ -1422,10 +1454,10 @@ class ScheduleBackupCodec {
     return ScheduleItem(
       id: _requiredString(json, 'id', 256),
       kind: kind,
-      title: _requiredString(json, 'title', 16384),
+      title: _requiredString(json, 'title', _maxShiftText),
       startDate: _readDateValue(json['startDate']),
       timeZoneId: _optionalString(json, 'timeZoneId', 128),
-      code: _optionalString(json, 'code', 16384),
+      code: _optionalString(json, 'code', _maxShiftText),
       academicTermId: _optionalString(json, 'academicTermId', 256),
       employerName: _optionalString(json, 'employerName', 512),
       departmentName: _optionalString(json, 'departmentName', 512),

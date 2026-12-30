@@ -7,6 +7,45 @@ import java.util.concurrent.Executor
 
 class ScheduledNotificationRecoveryTest {
     @Test
+    fun requestsReplanningAfterSilentExactAlarmLossOnlyWhenNotificationsAreEnabled() {
+        fun recover(exactAllowed: Boolean, enabled: Boolean): List<String> {
+            val calls = mutableListOf<String>()
+            dispatchReminderReschedule(
+                executor = Executor { it.run() },
+                reschedule = {
+                    calls += "restore"
+                    // Plugin 21 silently removes denied exact entries while restoring the rest.
+                    if (exactAllowed) calls += "exact"
+                },
+                exactAllowed = { exactAllowed },
+                notificationsEnabled = { enabled },
+                requestRefill = { calls += "refill" },
+                finish = { calls += "finish" },
+            )
+            return calls
+        }
+
+        assertEquals(listOf("restore", "refill", "finish"), recover(false, true))
+        assertEquals(listOf("restore", "finish"), recover(false, false))
+        assertEquals(listOf("restore", "exact", "finish"), recover(true, true))
+    }
+
+    @Test
+    fun finishesOnceWhenTheRecoverySchedulerRejectsTheOneOffWakeup() {
+        val calls = mutableListOf<String>()
+        dispatchReminderReschedule(
+            executor = Executor { it.run() },
+            reschedule = { calls += "restore" },
+            exactAllowed = { false },
+            notificationsEnabled = { true },
+            requestRefill = { throw IllegalStateException("synthetic rejection") },
+            onError = { calls += "error" },
+            finish = { calls += "finish" },
+        )
+        assertEquals(listOf("restore", "error", "finish"), calls)
+    }
+
+    @Test
     fun recognizesEveryNotificationRescheduleBroadcast() {
         assertEquals(true, shouldRescheduleScheduledNotifications(Intent.ACTION_BOOT_COMPLETED))
         assertEquals(true, shouldRescheduleScheduledNotifications(Intent.ACTION_MY_PACKAGE_REPLACED))

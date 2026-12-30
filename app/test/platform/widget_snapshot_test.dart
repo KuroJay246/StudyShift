@@ -321,6 +321,46 @@ void main() {
     expect(days.last, isNull);
   });
 
+  test('widget rollover: keep Sunday carryover out of Monday totals', () {
+    const sunday = CivilDate(2027, 1, 31);
+    final overnight = ScheduleItem(
+      id: 'previous-week',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Overnight shift',
+      startDate: sunday,
+      intervals: [
+        EventInterval.overnight(startMinute: 22 * 60, endMinute: 2 * 60),
+      ],
+      isCompleted: true,
+    );
+    final monday = ScheduleItem(
+      id: 'this-week',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      title: 'Morning shift',
+      startDate: sunday.addDays(1),
+      intervals: [
+        EventInterval.sameDay(startMinute: 8 * 60, endMinute: 11 * 60),
+      ],
+      isCompleted: true,
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [overnight, monday],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime.utc(2027, 2, 1, 12),
+    );
+
+    // The timeline still has both rows. Only Monday started this week.
+    expect(snapshot.today.map((row) => row.item.id), contains(overnight.id));
+    expect(
+      snapshot.week.map((row) => row.occurrence.item.id),
+      unorderedEquals([overnight.id, monday.id]),
+    );
+    expect(snapshot.workSummary.recordedMinutes, 180);
+    expect(snapshot.workSummary.workedShiftCount, 1);
+  });
+
   test('weekly work widget projection reuses WorkHoursSummary rules', () {
     final monday = CivilDate(2026, 11, 2);
     final completedShift = ScheduleItem(
@@ -734,6 +774,27 @@ void main() {
       expect((filteredNext['study'] as Map)['id'], 'far-class');
     },
   );
+
+  test('widget rollover: completed deadline cannot mask a later one', () {
+    const today = CivilDate(2027, 2, 1);
+    ScheduleItem deadline(String id, int offset, bool done) => ScheduleItem(
+      id: id,
+      kind: ScheduleKind.deadline,
+      deadlineType: DeadlineType.assignment,
+      title: 'Assignment',
+      startDate: today.addDays(offset),
+      intervals: const [],
+      isCompleted: done,
+    );
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: [deadline('done', 0, true), deadline('open', 40, false)],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime.utc(2027, 2, 1, 12),
+    );
+    final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    expect(json['upcoming'], isEmpty);
+    expect(json['nextAllDayByFilter']['deadline']['id'], 'open');
+  });
 
   test('snapshot exposes the next date-only deadline beyond 30 days', () {
     final today = CivilDate(2026, 11, 5);

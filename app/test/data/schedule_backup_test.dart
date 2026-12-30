@@ -8,6 +8,7 @@ import 'package:shift_study/data/schedule_backup.dart';
 import 'package:shift_study/data/schedule_backup_restore_service.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/work_code_legend_repository.dart';
+import 'package:shift_study/data/work_session_repository.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/domain/academic_term.dart';
@@ -970,6 +971,137 @@ void main() {
       expect(restored.items.single.intervals, shift.intervals);
     },
   );
+
+  group('backup restore parity', () {
+    test('linked work retains the original shift title and code', () async {
+      var db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(() => db.close());
+      const service = ScheduleBackupRestoreService();
+      final shift = ScheduleItem(
+        id: 'synthetic-long-shift',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic shift'.padRight(513, 'x'),
+        code: 'REF'.padRight(257, 'y'),
+        startDate: const CivilDate(2031, 6, 5),
+        intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 720)],
+      );
+      await ScheduleRepository(db).save(shift);
+      final sessions = WorkSessionRepository(db);
+      final earlier = await sessions.startUnscheduled(
+        title: 'Synthetic earlier task',
+        category: WorkCategory.shift,
+        occurrenceDate: shift.startDate,
+        startedAt: DateTime.utc(2031, 6, 5, 7),
+      );
+      final paused = await sessions.pause(
+        earlier.id,
+        pausedAt: DateTime.utc(2031, 6, 5, 7, 30),
+      );
+      final session = await sessions.startScheduled(
+        shift,
+        shift.startDate,
+        startedAt: DateTime.utc(2031, 6, 5, 8),
+      );
+      await ScheduleRepository(db)
+          .save(shift.copyWith(title: 'Revised title', code: 'Y'));
+      final bytes = await service.createBackup(db, passphrase: passphrase);
+      await db.close();
+      db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final backup = await codec.decode(bytes, passphrase: passphrase);
+      await service.restore(db, backup, replaceExisting: true);
+      final item = (await ScheduleRepository(db).getItems()).single;
+      expect(item.id, shift.id);
+      expect(item.title, 'Revised title');
+      expect(item.code, 'Y');
+      expect(
+        await WorkSessionRepository(db).getAll(),
+        unorderedEquals([paused, session]),
+      );
+    });
+
+    test('historical names retain their original assignment scope', () async {
+      final shift = ScheduleItem(
+        id: 'synthetic-historical-parent',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic duty',
+        code: 'NEW',
+        employerName: 'Employer B',
+        startDate: const CivilDate(2031, 6, 5),
+        intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 720)],
+      );
+      final bytes = await codec.encode(
+        [shift],
+        passphrase: passphrase,
+        occurrenceCoworkers: [
+          WorkOccurrenceCoworkers(
+            shiftItemId: shift.id,
+            occurrenceDate: shift.startDate,
+            historical: true,
+            rosterCode: shift.code!,
+            employerName: shift.employerName,
+            originalRosterCode: 'OLD',
+            originalEmployerName: 'Employer A',
+            coworkers: const ['Synthetic worker'],
+          ),
+        ],
+      );
+      final backup = await codec.decode(bytes, passphrase: passphrase);
+      final entry = backup.occurrenceCoworkers.single;
+      expect(entry.historical, isTrue);
+      expect(entry.associations, isEmpty);
+      expect(entry.originalRosterCode, 'OLD');
+      expect(entry.originalEmployerName, 'Employer A');
+      expect(entry.matchesCurrentScope, isFalse);
+    });
+
+    test('oversized tracked text cannot create an unreadable file', () async {
+      final session = WorkSession(
+        id: 'synthetic-long-title',
+        occurrenceDate: const CivilDate(2031, 6, 5),
+        title: 'Synthetic'.padRight(16385, 'x'),
+        category: WorkCategory.shift,
+        intervals: [WorkSessionInterval(startedAt: DateTime.utc(2031, 6, 5))],
+      );
+      await expectLater(
+        codec.encode(const [], passphrase: passphrase, workSessions: [session]),
+        throwsFormatException,
+      );
+    });
+
+    test('duplicate roster definition IDs fail before file creation', () async {
+      await expectLater(
+        codec.encode(
+          const [],
+          passphrase: passphrase,
+          workCodeLegends: const [
+            WorkCodeLegend(id: 'synthetic-duplicate', code: 'X'),
+            WorkCodeLegend(id: 'synthetic-duplicate', code: 'Y'),
+          ],
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('two running timers fail before file creation', () async {
+      WorkSession active(String id) => WorkSession(
+        id: id,
+        occurrenceDate: const CivilDate(2031, 6, 5),
+        title: 'Synthetic task',
+        category: WorkCategory.shift,
+        intervals: [WorkSessionInterval(startedAt: DateTime.utc(2031, 6, 5))],
+      );
+      await expectLater(
+        codec.encode(
+          const [],
+          passphrase: passphrase,
+          workSessions: [active('synthetic-a'), active('synthetic-b')],
+        ),
+        throwsFormatException,
+      );
+    });
+  });
 
   test('decode rejects malformed finish-time correction timestamps', () async {
     final shift = ScheduleItem(

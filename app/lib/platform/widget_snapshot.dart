@@ -185,7 +185,8 @@ class WidgetSnapshot {
               today.addDays(366),
             )
             .where((occurrence) {
-              return queries.resolveOccurrence(occurrence).intervals.isEmpty;
+              return !isCompletedOccurrence(occurrence) &&
+                  queries.resolveOccurrence(occurrence).intervals.isEmpty;
             })
             .toList(growable: false)
           ..sort((left, right) {
@@ -482,6 +483,9 @@ WidgetWorkSummary _workSummaryForWeek({
     weekEnd,
   );
   for (final occurrence in occurrences) {
+    // Keep overnight carryovers on the agenda, but attribute this report
+    // to the rostered start date, just like Work and the tracked total.
+    if (occurrence.date.compareTo(weekStart) < 0) continue;
     final item = occurrence.item;
     final key = '${item.id}|${occurrence.date}';
     final adjustment = adjustmentByOccurrence[key];

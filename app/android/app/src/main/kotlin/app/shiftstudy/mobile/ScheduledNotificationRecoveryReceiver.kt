@@ -1,8 +1,11 @@
 package app.shiftstudy.mobile
 
+import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver
 import java.util.concurrent.Executor
@@ -35,11 +38,17 @@ internal fun dispatchReminderReschedule(
     reschedule: () -> Unit,
     finish: () -> Unit,
     onError: (Exception) -> Unit = {},
+    exactAllowed: () -> Boolean = { true },
+    notificationsEnabled: () -> Boolean = { false },
+    requestRefill: () -> Unit = {},
 ) {
     try {
         executor.execute {
             try {
                 reschedule()
+                // Plugin 21 drops denied exact alarms from its cache without throwing.
+                // Let the normal planner restore them inexactly from the saved schedule.
+                if (!exactAllowed() && notificationsEnabled()) requestRefill()
             } catch (error: Exception) {
                 onError(error)
             } finally {
@@ -64,14 +73,23 @@ class ScheduledNotificationRecoveryReceiver : BroadcastReceiver() {
             return
         }
         val recoveryIntent = Intent(recoveryAction)
+        val app = context.applicationContext
         dispatchReminderReschedule(
             executor = recoveryExecutor,
             reschedule = {
                 ScheduledNotificationBootReceiver().onReceive(
-                    context.applicationContext,
+                    app,
                     recoveryIntent,
                 )
             },
+            exactAllowed = {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    app.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+            },
+            notificationsEnabled = {
+                app.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+            },
+            requestRefill = { ReminderRefillJob.requestRecovery(app) },
             finish = { pendingResult.finish() },
             onError = { error ->
                 Log.e("StudyShiftReminders", "Could not restore scheduled reminders.", error)
