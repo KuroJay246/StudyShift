@@ -227,8 +227,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
     final preferences = ref.watch(appPreferencesProvider).value;
     return items.when(
       loading: () => const _PageLoading(),
-      error: (error, _) => _PageError(
-        message: error.toString(),
+      error: (_, _) => _PageError(
         onRetry: () => ref.invalidate(scheduleItemsProvider),
       ),
       data: (allItems) {
@@ -1460,8 +1459,7 @@ class _WeekPageState extends ConsumerState<WeekPage> {
     final preferences = ref.watch(appPreferencesProvider).value;
     return items.when(
       loading: () => const _PageLoading(),
-      error: (error, _) => _PageError(
-        message: error.toString(),
+      error: (_, _) => _PageError(
         onRetry: () => ref.invalidate(scheduleItemsProvider),
       ),
       data: (allItems) {
@@ -2131,6 +2129,7 @@ class _ScheduleCollectionPage extends ConsumerStatefulWidget {
     required this.emptyDetail,
     this.kinds,
     this.clock,
+    this.heading,
     this.afterWorkSummary,
   });
   final ScheduleKind kind;
@@ -2138,6 +2137,7 @@ class _ScheduleCollectionPage extends ConsumerStatefulWidget {
   final String emptyTitle;
   final String emptyDetail;
   final DateTime Function()? clock;
+  final Widget? heading;
   final Widget? afterWorkSummary;
 
   @override
@@ -2348,8 +2348,8 @@ class _ScheduleCollectionPageState
     final studyClassFilter = studyClassTermPluralLabel(studyProfile.classTerm);
     return items.when(
       loading: () => const _PageLoading(),
-      error: (error, _) => _PageError(
-        message: error.toString(),
+      error: (_, _) => _PageError(
+        heading: widget.heading,
         onRetry: () => ref.invalidate(scheduleItemsProvider),
       ),
       data: (allItems) {
@@ -3509,6 +3509,10 @@ class _ScheduleCollectionPageState
             112,
           ),
           children: [
+            if (widget.heading case final heading?) ...[
+              heading,
+              const SizedBox(height: StudyShiftSpacing.x2),
+            ],
             if (widget.kind == ScheduleKind.work) ...[
               Row(
                 children: [
@@ -3598,8 +3602,12 @@ class _ScheduleCollectionPageState
                             rows: [
                               ('Hours worked', _hoursLabel(totalWorkMinutes)),
                               if (estimatedShiftMinutes > 0)
-                                ('Includes estimated time without tracking',
-                                  _hoursLabel(estimatedShiftMinutes)),
+                                (
+                                  'Includes estimated time without tracking',
+                                  estimatedShiftMinutes == totalWorkMinutes
+                                      ? 'All hours'
+                                      : _hoursLabel(estimatedShiftMinutes),
+                                ),
                               if (missingEmployerCount > 0)
                                 ('Shifts without a saved employer',
                                   '$missingEmployerCount'),
@@ -4365,37 +4373,30 @@ class StudyPage extends ConsumerWidget {
   const StudyPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Column(
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-        child: Card(
-          child: ListTile(
-            leading: const Icon(Icons.school_outlined),
-            title: const Text('Academic terms'),
-            subtitle: Text(
-              ref.watch(academicTermsProvider).asData?.value.isEmpty == true
-                  ? 'No term set. Terms are optional.'
-                  : 'Institutions and semester dates',
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const AcademicTermsPage(),
-              ),
-            ),
+  Widget build(BuildContext context, WidgetRef ref) => _ScheduleCollectionPage(
+    kind: ScheduleKind.classSession,
+    kinds: const {ScheduleKind.classSession, ScheduleKind.deadline},
+    emptyTitle: 'Your timetable starts here',
+    emptyDetail: 'Add a class, assignment or examination.',
+    heading: Card(
+      child: ListTile(
+        leading: MediaQuery.textScalerOf(context).scale(16) > 20
+            ? null
+            : const Icon(Icons.school_outlined),
+        title: const Text('Academic terms'),
+        subtitle: Text(
+          ref.watch(academicTermsProvider).asData?.value.isEmpty == true
+              ? 'No term set. Terms are optional.'
+              : 'Institutions and semester dates',
+        ),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const AcademicTermsPage(),
           ),
         ),
       ),
-      const Expanded(
-        child: _ScheduleCollectionPage(
-          kind: ScheduleKind.classSession,
-          kinds: {ScheduleKind.classSession, ScheduleKind.deadline},
-          emptyTitle: 'Your timetable starts here',
-          emptyDetail: 'Add a class, assignment or examination.',
-        ),
-      ),
-    ],
+    ),
   );
 }
 
@@ -4505,16 +4506,12 @@ class _EmptyPanel extends StatelessWidget {
                       children: [
                         Text(
                           title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.titleSmall
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           detail,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -4524,7 +4521,7 @@ class _EmptyPanel extends StatelessWidget {
               ),
               if (actionLabel != null && onAction != null)
                 Align(
-                  alignment: Alignment.centerRight,
+                  alignment: AlignmentDirectional.centerEnd,
                   child: TextButton(
                     onPressed: onAction,
                     child: Text(actionLabel!),
@@ -4664,32 +4661,51 @@ class _PageLoading extends StatelessWidget {
 }
 
 class _PageError extends StatelessWidget {
-  const _PageError({required this.message, required this.onRetry});
-  final String message;
+  const _PageError({required this.onRetry, this.heading});
+  final Widget? heading;
   final VoidCallback onRetry;
   @override
   Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(
+        horizontal: StudyShiftSpacing.pageMargin,
+        vertical: StudyShiftSpacing.x6,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.cloud_off_outlined, size: 36),
-          const SizedBox(height: 12),
-          Text(
-            'Couldn’t load saved events',
-            style: Theme.of(context).textTheme.titleMedium,
+          if (heading case final title?) ...[
+            title,
+            const SizedBox(height: StudyShiftSpacing.x6),
+          ],
+          Icon(
+            Icons.event_busy_outlined,
+            size: 36,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
-          const SizedBox(height: 6),
-          const Text('Your local data has not been changed. Try again.'),
-          const SizedBox(height: 12),
+          const SizedBox(height: StudyShiftSpacing.x3),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              'Couldn’t load saved events',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          const SizedBox(height: StudyShiftSpacing.x2),
+          Text(
+            'Your schedule loads from this device. No internet needed.',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: StudyShiftSpacing.x4),
           FilledButton.icon(
             onPressed: onRetry,
             icon: const Icon(Icons.refresh),
             label: const Text('Try again'),
           ),
-          if (!const bool.fromEnvironment('dart.vm.product'))
-            Text(message, style: Theme.of(context).textTheme.bodySmall),
         ],
       ),
     ),

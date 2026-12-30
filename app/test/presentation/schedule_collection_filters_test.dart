@@ -532,6 +532,10 @@ void main() {
       );
       expect(valueInRow('Shift hours counted', '12h'), findsOneWidget);
       expect(valueInRow('Call-out hours worked', '7h'), findsOneWidget);
+      expect(
+        valueInRow('Includes estimated time without tracking', '17h'),
+        findsOneWidget,
+      );
       expect(find.text('Pay equivalent'), findsNothing);
       expect(find.textContaining('Call-out pay equivalent'), findsNothing);
       expect(find.text('Call-out extra time included'), findsNothing);
@@ -697,6 +701,17 @@ void main() {
     expect(find.text('Extra time counted'), findsOneWidget);
     expect(find.text('20m'), findsOneWidget);
     expect(find.text('7h 20m'), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byKey(
+          const ValueKey(
+            'work-summary-row-Includes estimated time without tracking',
+          ),
+        ),
+        matching: find.text('All hours'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('0.3h'), findsNothing);
     expect(find.text('7.3h'), findsNothing);
     expect(tester.takeException(), isNull);

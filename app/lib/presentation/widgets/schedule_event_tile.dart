@@ -224,34 +224,38 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                 onTapDown: (_) => setState(() => _pressed = true),
                 onTapUp: (_) => setState(() => _pressed = false),
                 onTapCancel: () => setState(() => _pressed = false),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: BorderDirectional(
-                      start: BorderSide(
-                        color: categoryColor,
-                        width: widget.isNext ? 6 : 4,
+                // The card already describes the occurrence. Keep InkWell's
+                // focus and tap actions without announcing every line again.
+                child: ExcludeSemantics(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: BorderDirectional(
+                        start: BorderSide(
+                          color: categoryColor,
+                          width: widget.isNext ? 6 : 4,
+                        ),
                       ),
                     ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsetsDirectional.fromSTEB(
-                      StudyShiftSpacing.x3,
-                      StudyShiftSpacing.x4,
-                      StudyShiftSpacing.x3,
-                      StudyShiftSpacing.x4,
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        IconTheme(
-                          data: IconThemeData(color: categoryInk),
-                          child: ShiftIcon(
-                            scheduleKindIconAsset(widget.item.kind),
-                          ),
-                        ),
-                        const SizedBox(width: StudyShiftSpacing.x2),
-                        Expanded(
-                          child: Column(
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.fromSTEB(
+                        StudyShiftSpacing.x3,
+                        StudyShiftSpacing.x4,
+                        StudyShiftSpacing.x3,
+                        StudyShiftSpacing.x4,
+                      ),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          // Leave ten em for the title after the category,
+                          // chevron and optional warning plus their gaps.
+                          final sides =
+                              24 + 8 + 4 + 20 + (widget.conflict ? 8 + 24 : 0);
+                          final size =
+                              theme.textTheme.titleMedium?.fontSize ?? 16;
+                          final stacked =
+                              constraints.maxWidth - sides <
+                              10 * MediaQuery.textScalerOf(context).scale(size);
+                          final inlineType = !stacked && !widget.item.hasNoTime;
+                          final content = Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
@@ -265,12 +269,11 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                           ),
                                     ),
                                   ),
-                                  if (widget.conflict) ...[
+                                  if (widget.conflict && !stacked) ...[
                                     const SizedBox(width: 8),
                                     Icon(
                                       Icons.warning_amber_rounded,
                                       color: theme.colorScheme.error,
-                                      semanticLabel: 'Schedule conflict',
                                     ),
                                   ],
                                 ],
@@ -280,6 +283,28 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 Text(workSummary, style: timeStyle),
                               if (!compactWork || splitWork)
                                 Text(timeText, style: timeStyle),
+                              if (widget.conflict && stacked) ...[
+                                const SizedBox(height: StudyShiftSpacing.x1),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      size: 20,
+                                      color: theme.colorScheme.error,
+                                    ),
+                                    const SizedBox(width: StudyShiftSpacing.x1),
+                                    Flexible(
+                                      child: Text(
+                                        'Schedule conflict',
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: theme.colorScheme.error,
+                                            ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                               if (statusLabel != null ||
                                   widget.countdownLabel != null) ...[
                                 const SizedBox(height: StudyShiftSpacing.x1),
@@ -337,14 +362,13 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 ),
                               ],
                               if (!compactWork &&
-                                  (codeDisplay != null ||
-                                      !widget.item.hasNoTime)) ...[
+                                  (codeDisplay != null || inlineType)) ...[
                                 const SizedBox(height: StudyShiftSpacing.x1),
                                 Wrap(
                                   spacing: StudyShiftSpacing.x2,
                                   runSpacing: StudyShiftSpacing.x1,
                                   children: [
-                                    if (!widget.item.hasNoTime)
+                                    if (inlineType)
                                       Text(
                                         contextLabel,
                                         style: theme.textTheme.labelMedium
@@ -414,15 +438,47 @@ class _ScheduleEventTileState extends State<ScheduleEventTile> {
                                 Text(widget.dateLabel!, style: numericCaption),
                               ],
                             ],
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          color: theme.colorScheme.onSurfaceVariant,
-                          size: 20,
-                        ),
-                      ],
+                          );
+                          final row = Row(
+                            crossAxisAlignment: stacked
+                                ? CrossAxisAlignment.center
+                                : CrossAxisAlignment.start,
+                            children: [
+                              IconTheme(
+                                data: IconThemeData(color: categoryInk),
+                                child: ShiftIcon(
+                                  scheduleKindIconAsset(widget.item.kind),
+                                ),
+                              ),
+                              const SizedBox(width: StudyShiftSpacing.x2),
+                              Expanded(
+                                child: stacked
+                                    ? Text(
+                                        contextLabel,
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(color: categoryInk),
+                                      )
+                                    : content,
+                              ),
+                              const SizedBox(width: StudyShiftSpacing.x1),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                color: theme.colorScheme.onSurfaceVariant,
+                                size: 20,
+                              ),
+                            ],
+                          );
+                          if (!stacked) return row;
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              row,
+                              const SizedBox(height: StudyShiftSpacing.x2),
+                              content,
+                            ],
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
