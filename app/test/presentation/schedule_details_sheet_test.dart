@@ -1073,14 +1073,24 @@ void main() {
     expect(find.text('Call-out this extra time is for'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, '5');
     await tester.pumpAndSettle();
-    expect(find.text('9h'), findsNWidgets(2));
+    expect(find.text('9h'), findsOneWidget);
     expect(find.textContaining('No top-up applies'), findsOneWidget);
+    final originalSize = tester.view.physicalSize;
+    tester.view.physicalSize = Size(originalSize.width, 300 * tester.view.devicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = originalSize;
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '25');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('up to 24 hours'), findsOneWidget);
+    expect(find.text('Total hours'), findsNothing);
     await tester.enterText(find.byType(TextField).first, '1');
     await tester.pumpAndSettle();
     expect(find.text('Scheduled call-out hours'), findsOneWidget);
     expect(find.text('Extra time logged'), findsOneWidget);
     expect(find.textContaining('credited'), findsNothing);
-    expect(find.text('Call-out at 1.5\u00d7'), findsOneWidget);
+    expect(find.textContaining('Call-out at 1.5\u00d7'), findsOneWidget);
     expect(find.text('Total hours'), findsOneWidget);
     expect(find.text('Estimated call-out credit'), findsNothing);
     await tester.tap(find.text('Save overtime'));
@@ -1089,7 +1099,8 @@ void main() {
       (await overtime.getForOccurrence(callOut.id, callOut.startDate))?.minutes,
       60,
     );
-    expect(find.textContaining('4h · 1h extra logged'), findsOneWidget);
+    expect(find.text('Time worked'), findsOneWidget);
+    expect(find.text('5h'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 

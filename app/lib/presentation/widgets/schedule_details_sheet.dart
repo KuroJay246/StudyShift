@@ -973,7 +973,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       actualMinutes: callOutActualMinutes,
     );
     final callOutWorkedMinutes = callOutHours.totalMinutes;
-    final callOutHoursLabel = callOutHasTrackedTime
+    final callOutHoursLabel = !pendingHours
         ? _hoursText(callOutWorkedMinutes)
         : overtimeMinutes > 0
         ? '${_hoursText(callOutScheduledMinutes)} · ${_hoursText(overtimeMinutes)} extra logged'
@@ -1803,7 +1803,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 callOutWorkedMinutes > 0)
                               _DetailRow(
                                 icon: Icons.timelapse_rounded,
-                                text: callOutHasTrackedTime
+                                text: !pendingHours
                                     ? 'Time worked'
                                     : 'Scheduled time',
                                 secondaryText: callOutHoursLabel,
@@ -3421,17 +3421,18 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
     );
   }
 
-  void _save() {
-    final emptyDuration = [
+  bool get _emptyDuration => [
       _hoursController.text,
       _minutesController.text,
     ].every((text) => RegExp(r'^0*$').hasMatch(text.trim()));
+
+  void _save() {
     final allowZero =
         _doubleDay ||
         _mealAllowanceReceived ||
         widget.current?.doubleDay == true ||
         widget.current?.mealAllowanceReceived == true;
-    final minutes = emptyDuration && allowZero ? 0 : _actualExtraMinutes;
+    final minutes = _emptyDuration && allowZero ? 0 : _actualExtraMinutes;
     if (minutes == null) {
       setState(() => _error = 'Enter a duration from 1 minute to 24 hours.');
       return;
@@ -3489,13 +3490,11 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
     final isCallOut = widget.shift.workCategory == WorkCategory.callOut;
-    final maxContentHeight =
-        (mediaQuery.size.height - mediaQuery.viewInsets.bottom - 190)
-            .clamp(180.0, mediaQuery.size.height * .58)
-            .toDouble();
+    final compact = mediaQuery.size.height - mediaQuery.viewInsets.bottom < 400;
     final parsedMinutes = _actualExtraMinutes;
     final scheduledMinutes = widget.dailyScheduledMinutes;
-    final callOut = isCallOut
+    final invalidDuration = parsedMinutes == null && !_emptyDuration;
+    final callOut = isCallOut && !invalidDuration
         ? CallOutHours(
             scheduledMinutes: scheduledMinutes,
             loggedExtraMinutes: parsedMinutes ?? 0,
@@ -3517,13 +3516,20 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
     );
 
     return AlertDialog(
+      scrollable: compact,
+      insetPadding: compact
+          ? const EdgeInsets.all(8)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
       title: Text(
         isCallOut
             ? 'Log extra call-out time'
             : ((widget.current?.minutes ?? 0) > 0 ? 'Edit overtime' : 'Log overtime'),
       ),
       content: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 400, maxHeight: maxContentHeight),
+        constraints: BoxConstraints(
+          maxWidth: 400,
+          maxHeight: compact ? double.infinity : mediaQuery.size.height * .58,
+        ),
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3624,7 +3630,9 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Enter any extra time that is not already in your tracked work time.',
+                        invalidDuration
+                            ? 'Use 0–59 minutes and a total of up to 24 hours.'
+                            : 'Enter any extra time that is not already in your tracked work time.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
@@ -3676,12 +3684,13 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                           value: _hoursText(callOut.totalMinutes),
                           emphasized: true,
                         ),
-                        if (callOut.atCallOutRate > 0)
+                        if (callOut.doubleDayMinutes > 0 && callOut.atCallOutRate > 0)
                           _OvertimeSummaryRow(
                             label: callOutRateLabel(widget.overtimeMultiplier),
                             value: _hoursText(callOut.atCallOutRate),
                           ),
-                        const Text('Call-outs skip the regular daily threshold. No top-up applies.'),
+                        if (callOut.doubleDayMinutes == 0)
+                          Text('${callOutRateLabel(widget.overtimeMultiplier)} from the first hour. No top-up applies.'),
                       ] else if (preview != null) ...[
                         _OvertimeSummaryRow(
                           label: 'Daily extra credit preview',
