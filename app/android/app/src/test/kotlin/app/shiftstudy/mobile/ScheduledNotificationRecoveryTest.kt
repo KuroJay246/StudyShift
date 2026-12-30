@@ -7,6 +7,31 @@ import java.util.concurrent.Executor
 
 class ScheduledNotificationRecoveryTest {
     @Test
+    fun clockChangesReplanTheHorizonEvenWhenExactAlarmsAreAllowed() {
+        fun recover(action: String, enabled: Boolean, exact: Boolean = true): List<String> {
+            val calls = mutableListOf<String>()
+            dispatchReminderReschedule(
+                executor = Executor { it.run() },
+                sourceAction = action,
+                reschedule = { calls += "restore" },
+                exactAllowed = { exact },
+                notificationsEnabled = { enabled },
+                requestRefill = { calls += "refill" },
+                finish = { calls += "finish" },
+            )
+            return calls
+        }
+
+        for (action in listOf(Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) {
+            assertEquals(listOf("restore", "refill", "finish"), recover(action, true))
+            assertEquals(listOf("restore", "refill", "finish"), recover(action, true, exact = false))
+            assertEquals(listOf("restore", "finish"), recover(action, false))
+        }
+        // Restoring cached alarms on a routine package upgrade needs no extra work.
+        assertEquals(listOf("restore", "finish"), recover(Intent.ACTION_MY_PACKAGE_REPLACED, true))
+    }
+
+    @Test
     fun requestsReplanningAfterSilentExactAlarmLossOnlyWhenNotificationsAreEnabled() {
         fun recover(exactAllowed: Boolean, enabled: Boolean): List<String> {
             val calls = mutableListOf<String>()

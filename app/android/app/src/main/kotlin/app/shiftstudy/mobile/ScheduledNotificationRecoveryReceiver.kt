@@ -41,6 +41,7 @@ internal fun dispatchReminderReschedule(
     exactAllowed: () -> Boolean = { true },
     notificationsEnabled: () -> Boolean = { false },
     requestRefill: () -> Unit = {},
+    sourceAction: String? = null,
 ) {
     try {
         executor.execute {
@@ -48,7 +49,12 @@ internal fun dispatchReminderReschedule(
                 reschedule()
                 // Plugin 21 drops denied exact alarms from its cache without throwing.
                 // Let the normal planner restore them inexactly from the saved schedule.
-                if (!exactAllowed() && notificationsEnabled()) requestRefill()
+                // Restoring the plugin cache cannot add an event that just entered
+                // the planning window. A persisted minimum latency still measures
+                // elapsed time from before a wall-clock or local-date change.
+                val clockChanged = sourceAction == Intent.ACTION_TIME_CHANGED ||
+                    sourceAction == Intent.ACTION_TIMEZONE_CHANGED
+                if ((clockChanged || !exactAllowed()) && notificationsEnabled()) requestRefill()
             } catch (error: Exception) {
                 onError(error)
             } finally {
@@ -76,6 +82,7 @@ class ScheduledNotificationRecoveryReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         dispatchReminderReschedule(
             executor = recoveryExecutor,
+            sourceAction = intent.action,
             reschedule = {
                 ScheduledNotificationBootReceiver().onReceive(
                     app,
