@@ -1777,7 +1777,6 @@ class MainActivity : FlutterActivity() {
         private const val SAVE_CALENDAR_REQUEST = 5314
         private const val OPEN_OCR_IMPORT_REQUEST = 5315
         private const val OPEN_ROSTER_TABLE_REQUEST = 5316
-        private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
         private const val MAX_CALENDAR_BYTES = 5 * 1024 * 1024
         private const val MAX_OCR_FILE_BYTES = 10 * 1024 * 1024
     }

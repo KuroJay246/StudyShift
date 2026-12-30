@@ -13,6 +13,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PendingBackupSaveStoreTest {
+    @Test
+    fun olderPendingSaveSurvivesUpgradeButEmptyPayloadIsRejected() {
+        val directory = Files.createTempDirectory("studyshift-pending-backup").toFile()
+        try {
+            File(directory, "studyshift_pending_backup.properties")
+                .writeText("state=pending\nfileName=legacy.ssbackup\n")
+            val file = File(directory, "studyshift_pending_backup.enc")
+            val original = byteArrayOf(1, 2, 3)
+            file.writeBytes(original)
+            val store = PendingBackupSaveStore(directory)
+            assertArrayEquals(original, store.readPending()?.bytes)
+            file.writeBytes(byteArrayOf())
+            assertThrows(IOException::class.java) { store.readPending() }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun interruptedSaveRejectsDamagedCiphertextBeforeOpeningTheDestination() {
+        val directory = Files.createTempDirectory("studyshift-pending-backup").toFile()
+        try {
+            val original = byteArrayOf(1, 2, 3)
+            for (damaged in listOf(byteArrayOf(1), byteArrayOf(1, 2, 4))) {
+                PendingBackupSaveStore(directory).begin(original, "test.ssbackup")
+                File(directory, "studyshift_pending_backup.enc").writeBytes(damaged)
+                val reopened = PendingBackupSaveStore(directory)
+                assertThrows(IOException::class.java) { reopened.readPending() }
+                reopened.finish("failed")
+                assertEquals("failed", reopened.consumeOutcome())
+                assertNull(reopened.consumeOutcome())
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     private fun reply() = object : MethodChannel.Result {
         override fun success(result: Any?) = Unit
         override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit

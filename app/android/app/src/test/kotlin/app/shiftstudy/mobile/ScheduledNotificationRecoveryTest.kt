@@ -7,6 +7,26 @@ import java.util.concurrent.Executor
 
 class ScheduledNotificationRecoveryTest {
     @Test
+    fun failedCacheRestoreReplansOnceFromSavedFactsOnlyWithPermission() {
+        for (action in listOf(Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED)) {
+            for (enabled in listOf(true, false)) {
+                val calls = mutableListOf<String>()
+                dispatchReminderReschedule(
+                    executor = Executor { it.run() },
+                    sourceAction = action,
+                    reschedule = { throw IllegalStateException("synthetic restore failure") },
+                    notificationsEnabled = { enabled },
+                    requestRefill = { calls += "refill" },
+                    onError = { calls += "error" },
+                    finish = { calls += "finish" },
+                )
+                val expected = if (enabled) listOf("error", "refill", "finish") else listOf("error", "finish")
+                assertEquals(expected, calls)
+            }
+        }
+    }
+
+    @Test
     fun clockChangesReplanTheHorizonEvenWhenExactAlarmsAreAllowed() {
         fun recover(action: String, enabled: Boolean, exact: Boolean = true): List<String> {
             val calls = mutableListOf<String>()

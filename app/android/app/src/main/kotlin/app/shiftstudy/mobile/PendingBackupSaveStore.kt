@@ -4,6 +4,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Properties
+import java.util.zip.CRC32
+
+internal const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
 
 internal data class PendingBackupSave(
     val fileName: String,
@@ -13,7 +16,7 @@ internal data class PendingBackupSave(
 /** Keeps only the already-encrypted backup payload while Android's picker is open. */
 internal class PendingBackupSaveStore(private val directory: File) {
     fun begin(bytes: ByteArray, fileName: String) {
-        require(bytes.isNotEmpty()) { "Backup payload must not be empty." }
+        require(bytes.size in 1..MAX_BACKUP_BYTES) { "Backup payload size is invalid." }
         require(fileName.isNotBlank() && fileName.length <= MAX_FILE_NAME_LENGTH) {
             "Backup file name is invalid."
         }
@@ -25,6 +28,7 @@ internal class PendingBackupSaveStore(private val directory: File) {
                 Properties().apply {
                     setProperty(KEY_STATE, STATE_PENDING)
                     setProperty(KEY_FILE_NAME, fileName)
+                    setProperty(KEY_PAYLOAD_CHECK, payloadCheck(bytes))
                 },
             )
         } catch (error: Exception) {
@@ -39,8 +43,21 @@ internal class PendingBackupSaveStore(private val directory: File) {
         val fileName = metadata.getProperty(KEY_FILE_NAME)?.takeIf(String::isNotBlank)
             ?: throw IOException("Pending backup file name is unavailable.")
         if (!payloadFile.isFile) throw IOException("Pending encrypted backup is unavailable.")
-        return PendingBackupSave(fileName, payloadFile.readBytes())
+        if (payloadFile.length() !in 1L..MAX_BACKUP_BYTES.toLong()) {
+            throw IOException("Pending encrypted backup size is invalid.")
+        }
+        val bytes = payloadFile.readBytes()
+        // Older pending operations predate this local corruption check. The
+        // exported encrypted format and its authentication remain unchanged.
+        val expected = metadata.getProperty(KEY_PAYLOAD_CHECK)
+        if (expected != null && expected != payloadCheck(bytes)) {
+            throw IOException("Pending encrypted backup is damaged.")
+        }
+        return PendingBackupSave(fileName, bytes)
     }
+
+    private fun payloadCheck(bytes: ByteArray): String =
+        "${bytes.size}:${CRC32().apply { update(bytes) }.value}"
 
     fun finish(outcome: String) {
         require(outcome in ALLOWED_OUTCOMES) { "Backup outcome is invalid." }
@@ -126,6 +143,7 @@ internal class PendingBackupSaveStore(private val directory: File) {
         const val METADATA_FILE = "studyshift_pending_backup.properties"
         const val KEY_STATE = "state"
         const val KEY_FILE_NAME = "fileName"
+        const val KEY_PAYLOAD_CHECK = "payloadCheck"
         const val STATE_PENDING = "pending"
         const val MAX_FILE_NAME_LENGTH = 255
         val ALLOWED_OUTCOMES = setOf("saved", "cancelled", "failed")

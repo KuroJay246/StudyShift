@@ -46,7 +46,15 @@ internal fun dispatchReminderReschedule(
     try {
         executor.execute {
             try {
-                reschedule()
+                // A failed plugin restore can leave part or all of the alarm cache
+                // unscheduled. Give the normal, serialized planner one recovery pass.
+                val restoreFailed = try {
+                    reschedule()
+                    false
+                } catch (error: Exception) {
+                    onError(error)
+                    true
+                }
                 // Plugin 21 drops denied exact alarms from its cache without throwing.
                 // Let the normal planner restore them inexactly from the saved schedule.
                 // Restoring the plugin cache cannot add an event that just entered
@@ -54,7 +62,9 @@ internal fun dispatchReminderReschedule(
                 // elapsed time from before a wall-clock or local-date change.
                 val clockChanged = sourceAction == Intent.ACTION_TIME_CHANGED ||
                     sourceAction == Intent.ACTION_TIMEZONE_CHANGED
-                if ((clockChanged || !exactAllowed()) && notificationsEnabled()) requestRefill()
+                if ((restoreFailed || clockChanged || !exactAllowed()) && notificationsEnabled()) {
+                    requestRefill()
+                }
             } catch (error: Exception) {
                 onError(error)
             } finally {
@@ -99,7 +109,8 @@ class ScheduledNotificationRecoveryReceiver : BroadcastReceiver() {
             requestRefill = { ReminderRefillJob.requestRecovery(app) },
             finish = { pendingResult.finish() },
             onError = { error ->
-                Log.e("StudyShiftReminders", "Could not restore scheduled reminders.", error)
+                // Plugin exceptions can contain serialized notification content.
+                Log.e("StudyShiftReminders", "Reminder recovery failed (${error.javaClass.simpleName}).")
             },
         )
     }
