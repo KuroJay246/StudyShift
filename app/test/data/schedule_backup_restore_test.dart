@@ -1,7 +1,11 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart'
+    show CouldNotRollBackException, DriftWrappedException;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/common.dart' show SqlError;
+import 'package:shift_study/data/pay_profile_repository.dart';
 import 'package:shift_study/data/schedule_backup.dart';
 import 'package:shift_study/data/schedule_backup_restore_service.dart';
 import 'package:shift_study/data/schedule_database.dart';
@@ -14,6 +18,9 @@ import 'package:shift_study/data/work_occurrence_coworker_repository.dart';
 import 'package:shift_study/data/work_overtime_repository.dart';
 import 'package:shift_study/data/work_session_repository.dart';
 import 'package:shift_study/domain/academic_term.dart';
+import 'package:shift_study/domain/hour_evidence.dart'
+    show occurrenceLink, sessionLink;
+import 'package:shift_study/domain/pay_profile.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/supervisor_profile.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
@@ -820,6 +827,233 @@ void main() {
       expect(restoredCoworkers.single.shiftItemId, shift.id);
       expect(restoredCoworkers.single.occurrenceDate, shift.startDate);
       expect(restoredCoworkers.single.coworkers, ['Synthetic coworker']);
+    },
+  );
+
+  test(
+    'legacy Replace cannot attach a retained pay assignment to different work',
+    () async {
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      const service = ScheduleBackupRestoreService();
+      const codec = ScheduleBackupCodec();
+      const day = CivilDate(2031, 6, 4);
+      final now = DateTime.utc(2031, 6, 4, 7);
+      const employer = 'Example workshop';
+      final original = ScheduleItem(
+        id: 'same-id',
+        kind: ScheduleKind.work,
+        title: 'Workshop',
+        employerName: employer,
+        startDate: day,
+        intervals: [EventInterval.sameDay(startMinute: 420, endMinute: 840)],
+      );
+      final schedules = ScheduleRepository(db);
+      await schedules.save(original);
+      final pay = PayProfileRepository(db, clock: () => now);
+      final draft = PayProfile(
+        id: 'contract',
+        revision: 1,
+        state: ProfileState.draft,
+        employer: employer,
+        contract: 'Workshop duty',
+        currency: 'EUR',
+        zone: 'UTC',
+        effective: day,
+        createdAt: now,
+        evidence: const {PayRule.hourly: RuleConfidence.reported},
+        hourly: '18',
+      );
+      await pay.save(draft);
+      await pay.save(draft.transition(ProfileState.active, now));
+      final pin = PayAssignment(
+        link: occurrenceLink(original.id, day),
+        date: day,
+        employer: employer,
+        profileId: draft.id,
+        profileRevision: 2,
+        revision: 1,
+      );
+      await pay.assign(pin);
+      final sessions = WorkSessionRepository(db);
+      final finish = now.add(const Duration(hours: 2));
+      final session = WorkSession(
+        id: 'separate',
+        occurrenceDate: day,
+        employerName: employer,
+        category: WorkCategory.callOut,
+        title: 'Independent task',
+        intervals: [WorkSessionInterval(startedAt: now, endedAt: finish)],
+        completedAt: finish,
+      );
+      await sessions.restoreItems([session], replaceExisting: false);
+      final sessionPin = PayAssignment(
+        link: sessionLink(session.id),
+        date: day,
+        employer: employer,
+        profileId: draft.id,
+        profileRevision: 2,
+        revision: 1,
+      );
+      await pay.assign(sessionPin);
+      final before = (await pay.assignments()).map((a) => a.toJson()).toList();
+      Future<ScheduleBackup> legacy(ScheduleItem item) async {
+        const passphrase = 'synthetic-legacy-work';
+        final bytes = await codec.encode(
+          [item],
+          passphrase: passphrase,
+          workSessions: [session],
+        );
+        return codec.decode(bytes, passphrase: passphrase);
+      }
+
+      // A pre-profile backup with identical work can keep the local assignment.
+      final identical = await legacy(original);
+      await service.restore(db, identical, replaceExisting: true);
+      expect((await pay.assignments()).map((a) => a.toJson()), before);
+      expect((await sessions.getAll()).single, session);
+
+      // The same date, employer and ID would otherwise activate the workshop
+      // profile for a different task and different hours without consent.
+      final other = ScheduleItem(
+        id: original.id,
+        kind: ScheduleKind.work,
+        title: 'Dispatch',
+        employerName: employer,
+        startDate: day,
+        intervals: [EventInterval.sameDay(startMinute: 900, endMinute: 1140)],
+      );
+      final changedShift = await legacy(other);
+      final changedSession = ScheduleBackup(
+        createdAt: now,
+        items: [original],
+        workSessions: [session.copyWith(title: 'Unrelated task')],
+      );
+      for (final collision in [changedShift, changedSession]) {
+        await expectLater(
+          service.restore(db, collision, replaceExisting: true),
+          throwsFormatException,
+        );
+        expect(
+          ScheduleBackupCodec.eventContentsMatch(
+            (await schedules.getItems()).single,
+            original,
+          ),
+          isTrue,
+        );
+        expect((await sessions.getAll()).single, session);
+        expect((await pay.assignments()).map((a) => a.toJson()), before);
+      }
+
+      // Merge keeps the existing event on an ID collision. It must not
+      // silently attach an orphaned local assignment after the event is gone.
+      final merge = await service.restore(
+        db,
+        changedShift,
+        replaceExisting: false,
+      );
+      expect(merge.skipped, 1);
+      await schedules.delete(original.id);
+      await expectLater(
+        service.restore(db, changedShift, replaceExisting: false),
+        throwsFormatException,
+      );
+      expect(await schedules.getItems(), isEmpty);
+      expect((await pay.assignments()).map((a) => a.toJson()), before);
+    },
+  );
+
+  test(
+    'disk-full Replace preserves linked data and retries after reopen',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('full-restore-');
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/synthetic.sqlite');
+      ScheduleDatabase open() =>
+          ScheduleDatabase.forTesting(NativeDatabase(file));
+      const service = ScheduleBackupRestoreService();
+      const day = CivilDate(2031, 6, 4);
+      ScheduleItem shift(String id, {String? notes}) => ScheduleItem(
+        id: id,
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic shift',
+        startDate: day,
+        intervals: [EventInterval.sameDay(startMinute: 420, endMinute: 840)],
+        notes: notes,
+      );
+      final original = shift('keep');
+      final note = 'x' * 12000;
+      final backup = ScheduleBackup(
+        createdAt: DateTime.utc(2031, 6, 5),
+        items: [
+          shift('first'),
+          for (var i = 0; i < 8; i++) shift('incoming-$i', notes: note),
+        ],
+      );
+
+      // SQLite can automatically roll back on SQLITE_FULL. Drift may wrap
+      // the first error if a nested rollback then finds no active savepoint.
+      bool diskFull(Object? error) => switch (error) {
+        CouldNotRollBackException(:final cause) => diskFull(cause),
+        DriftWrappedException(:final cause) => diskFull(cause),
+        SqliteException(:final resultCode) =>
+          resultCode == SqlError.SQLITE_FULL,
+        _ => false,
+      };
+
+      final db = open();
+      try {
+        await ScheduleRepository(db).save(original);
+        await WorkOvertimeRepository(db).saveSubmissionForOccurrence(
+          original,
+          day,
+          minutes: 34,
+          submissionStatus: WorkOvertimeSubmissionStatus.draft,
+        );
+        // Limit only this synthetic SQLite connection. No host disk filling.
+        final pages = (await db.customSelect('PRAGMA page_count').getSingle())
+            .read<int>('page_count');
+        await db.customStatement('PRAGMA max_page_count = $pages');
+        await expectLater(
+          service.restore(db, backup, replaceExisting: true),
+          throwsA(predicate<Object>(diskFull, 'SQLite storage limit reached')),
+        );
+      } finally {
+        await db.close();
+      }
+
+      final reopened = open();
+      addTearDown(reopened.close);
+      final schedules = ScheduleRepository(reopened);
+      final overtime = WorkOvertimeRepository(reopened);
+      expect((await schedules.getItems()).single.id, original.id);
+      final adjustment = (await overtime.getAll()).single;
+      expect(adjustment.shiftItemId, original.id);
+      expect(adjustment.occurrenceDate, day);
+      expect(adjustment.minutes, 34);
+      final check = await reopened
+          .customSelect('PRAGMA integrity_check')
+          .getSingle();
+      expect(check.read<String>('integrity_check'), 'ok');
+      expect(
+        await reopened.customSelect('PRAGMA foreign_key_check').get(),
+        isEmpty,
+      );
+
+      final result = await service.restore(
+        reopened,
+        backup,
+        replaceExisting: true,
+      );
+      expect(result.inserted, backup.items.length);
+      final restored = await schedules.getItems();
+      expect(
+        restored.map((row) => row.id),
+        unorderedEquals(backup.items.map((row) => row.id)),
+      );
+      expect(restored.where((row) => row.notes == note), hasLength(8));
+      expect(await overtime.getAll(), isEmpty);
     },
   );
 

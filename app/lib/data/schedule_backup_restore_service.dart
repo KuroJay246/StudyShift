@@ -11,6 +11,7 @@ import 'work_code_legend_repository.dart';
 import 'work_occurrence_coworker_repository.dart';
 import 'work_overtime_repository.dart';
 import 'work_session_repository.dart';
+import '../domain/pay_profile.dart' show PayAssignment;
 import '../domain/work_overtime.dart';
 import '../domain/work_code_legend.dart';
 
@@ -98,11 +99,22 @@ class ScheduleBackupRestoreService {
                 : item.copyWith(academicTermId: termIds[termId]);
           })
           .toList(growable: false);
-      if (!replaceExisting && backup.payAssignments.isNotEmpty) {
-        // Deleted work may leave historical pins. Never bind them to a
-        // different local record during a merge, even with an identical ID.
+      // A legacy Replace keeps local pay history. A Merge can also
+      // reintroduce work for a retained link whose source was deleted.
+      final pay = PayProfileRepository(database);
+      final retainsPins =
+          !replaceExisting ||
+          (backup.payProfiles.isEmpty && backup.payAssignments.isEmpty);
+      final retained = retainsPins
+          ? await pay.assignments()
+          : const <PayAssignment>[];
+      final importedPins = replaceExisting
+          ? const <PayAssignment>[]
+          : backup.payAssignments;
+      if (retained.isNotEmpty || importedPins.isNotEmpty) {
         final local = {
-          for (final item in await ScheduleRepository(database).getItems()) item.id: item,
+          for (final item in await ScheduleRepository(database).getItems())
+            item.id: item,
         };
         final incoming = {for (final item in restoredItems) item.id: item};
         final sessions = {
@@ -112,19 +124,38 @@ class ScheduleBackupRestoreService {
         const conflict = FormatException(
           'A pay assignment conflicts with existing work. Nothing was restored.',
         );
-        for (final pin in backup.payAssignments) {
+        // An incoming pin must agree with any local work the merge keeps.
+        // A local-only pin must agree with any newly installed source.
+        // The repository checks the revision history of shared pins.
+        final importedLinks = {for (final pin in importedPins) pin.link};
+        for (final pin in [
+          ...importedPins,
+          for (final pin in retained)
+            if (!importedLinks.contains(pin.link)) pin,
+        ]) {
           pin.validate();
+          bool needsMatch(bool hasLocal, bool hasIncoming) =>
+              importedLinks.contains(pin.link)
+              ? hasLocal
+              : hasIncoming && (replaceExisting || !hasLocal);
+
           if (pin.link.startsWith('session:')) {
             final id = pin.link.substring('session:'.length);
-            if (sessions.containsKey(id) && sessions[id] != imported[id]) {
+            if (needsMatch(
+                  sessions.containsKey(id),
+                  imported.containsKey(id),
+                ) &&
+                sessions[id] != imported[id]) {
               throw conflict;
             }
           } else {
             final id = pin.link.substring('occ:${pin.date}:'.length);
             final saved = local[id];
             final restored = incoming[id];
-            if (saved != null && (restored == null ||
-                !ScheduleBackupCodec.eventContentsMatch(saved, restored))) {
+            if (needsMatch(saved != null, restored != null) &&
+                (saved == null ||
+                    restored == null ||
+                    !ScheduleBackupCodec.eventContentsMatch(saved, restored))) {
               throw conflict;
             }
           }
@@ -220,7 +251,7 @@ class ScheduleBackupRestoreService {
         backup.hourDocuments,
         replaceExisting: replaceExisting,
       );
-      await PayProfileRepository(database).restoreItems(
+      await pay.restoreItems(
         backup.payProfiles,
         backup.payAssignments,
         replaceExisting: replaceExisting,
