@@ -173,8 +173,7 @@ internal object ScheduleWidgetRefreshScheduler {
         val boundary = snapshot
             ?.let(::projectedWidgetIntervals)
             ?.let {
-                nextWidgetProjectionRefreshAt(
-                    intervals = it,
+                it.next(
                     nowMillis = referenceMillis,
                     refreshCountdown = hasCountdownWidget(widgetTypes),
                 )
@@ -202,31 +201,34 @@ internal object ScheduleWidgetRefreshScheduler {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun projectedWidgetIntervals(snapshot: String): List<Pair<Long, Long>>? =
+    private fun projectedWidgetIntervals(snapshot: String): WidgetRefreshIntervals? =
         runCatching {
             val root = JSONObject(snapshot)
             if (!isSupportedWidgetSnapshotSchema(root.optInt("schemaVersion"))) return null
-            val intervals = mutableListOf<Pair<Long, Long>>()
-            fun collect(event: JSONObject) {
+            val intervals = WidgetRefreshIntervals()
+            fun collect(event: JSONObject, fallback: Boolean = false) {
                 val values = event.optJSONArray("intervals") ?: return
+                val completed = event.optBoolean("isCompleted")
+                // Match Next's separate lookup for a preselected timed fallback.
+                val dayOff = !fallback && event.optBoolean("isDayOff")
                 for (index in 0 until values.length()) {
                     val interval = values.optJSONObject(index) ?: continue
                     val start = interval.optLong("startEpochMillis", Long.MIN_VALUE)
                     val end = interval.optLong("endEpochMillis", Long.MIN_VALUE)
                     if (start != Long.MIN_VALUE && end != Long.MIN_VALUE && end > start) {
-                        intervals += start to end
+                        intervals.add(start, end, completed, dayOff)
                     }
                 }
             }
             for (key in projectedWidgetEventLists) {
                 val events = root.optJSONArray(key) ?: continue
                 for (index in 0 until events.length()) {
-                    events.optJSONObject(index)?.let(::collect)
+                    events.optJSONObject(index)?.let { collect(it) }
                 }
             }
             val nextByFilter = root.optJSONObject("nextByFilter")
             nextByFilter?.keys()?.forEach { key ->
-                nextByFilter.optJSONObject(key)?.let(::collect)
+                nextByFilter.optJSONObject(key)?.let { collect(it, fallback = true) }
             }
             intervals
         }.getOrNull()

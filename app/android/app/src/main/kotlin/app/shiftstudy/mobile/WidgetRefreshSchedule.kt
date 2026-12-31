@@ -15,6 +15,22 @@ internal class WidgetRenderTime(val instant: Instant, private val elapsedMillis:
         launcherCountdownBase(nowMillis, elapsedMillis, startMillis, zone)
 }
 
+internal class WidgetRefreshIntervals {
+    private val all = mutableListOf<Pair<Long, Long>>()
+    private val countdowns = mutableListOf<Pair<Long, Long>>()
+
+    fun add(start: Long, end: Long, completed: Boolean, dayOff: Boolean) {
+        val slot = start to end
+        all.add(slot)
+        // Keep every start/end for other layouts. Only Next needs minute
+        // ticks, and it skips completed events and ordinary day-off rows.
+        if (!completed && !dayOff) countdowns.add(slot)
+    }
+
+    fun next(nowMillis: Long, refreshCountdown: Boolean, zone: ZoneId = ZoneId.systemDefault()) =
+        nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, countdowns)
+}
+
 // Today changes at the next civil day even if a snapshot only contains
 // untimed days off. Do not create minute ticks for an empty countdown.
 internal fun nextWidgetProjectionRefreshAt(
@@ -22,12 +38,13 @@ internal fun nextWidgetProjectionRefreshAt(
     nowMillis: Long,
     refreshCountdown: Boolean,
     zone: ZoneId = ZoneId.systemDefault(),
+    countdownIntervals: Iterable<Pair<Long, Long>> = intervals,
 ): Long {
     val tomorrow = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().plusDays(1)
     val midnight = tomorrow.atStartOfDay(zone).toInstant().toEpochMilli()
     // Only same-day future starts can show a minute countdown. Check every
     // block because another installed widget may use a different filter.
-    val needsTicks = refreshCountdown && intervals.any { (start, _) ->
+    val needsTicks = refreshCountdown && countdownIntervals.any { (start, _) ->
         start > nowMillis && start < midnight
     }
     val timed = nextWidgetRefreshAt(intervals, nowMillis, needsTicks)

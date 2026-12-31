@@ -11,6 +11,22 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun completedAndDayOffIntervalsKeepEdgesWithoutRequestingMinuteTicks() {
+        val zone = ZoneId.of("UTC")
+        val now = epoch("2034-03-23T10:00:00Z")
+        val start = now + 3_600_000L
+        val end = start + 3_600_000L
+        val slots = WidgetRefreshIntervals()
+        slots.add(start, end, completed = true, dayOff = false)
+        assertEquals(start, slots.next(now, true, zone))
+        slots.add(end, end + 3_600_000L, completed = false, dayOff = true)
+        assertEquals(end, slots.next(start, true, zone))
+        slots.add(start, end, completed = false, dayOff = false)
+        assertEquals(now + 60_000L, slots.next(now, true, zone))
+        assertEquals(start, slots.next(now, false, zone))
+    }
+
+    @Test
     fun launcherCountdownUsesElapsedTimeAndHonorsTheLocalDay() {
         val now = Instant.parse("2031-04-10T12:07:14Z").toEpochMilli()
         val start = now + 7_620_000L
