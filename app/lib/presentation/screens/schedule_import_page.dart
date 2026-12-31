@@ -4189,6 +4189,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       ),
                 )
                 .toList();
+            final conflicts = _linkConflicts(
+              associationReview, prior?.associations ?? const [], blockLinks ?? const [],
+            );
             final evidence = blockLinks == null || blockLinks.isEmpty
                 ? const <RosterAssociation>[]
                 : _mergeEvidence(prior?.associations ?? const [], blockLinks);
@@ -4223,7 +4226,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 rosterOccurrenceDate: evidence.isEmpty
                     ? null
                     : existing.startDate,
-                included: coworkerOnly && canPreselect,
+                included: conflicts == 0 && coworkerOnly && canPreselect,
+                requiresLinkReview: conflicts > 0,
+                unresolvedAssociations: conflicts,
                 coworkerOnly: coworkerOnly,
                 sourceName: _sourceName,
               ),
@@ -5237,6 +5242,31 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   // A repeated import can add evidence, never silently replace an earlier
   // reviewed row with a new label or role based on the same source geometry.
+  int _linkConflicts(
+    RosterAssociationReview? review,
+    List<RosterAssociation> reviewed,
+    List<RosterAssociation> evidence,
+  ) {
+    if (reviewed.isEmpty || evidence.isEmpty) return 0;
+    final savedLinks = {for (final link in reviewed) link.workerKey: link};
+    return evidence.where((link) {
+      final prior = savedLinks[link.workerKey];
+      if (prior == null) {
+        return review?.changedPeerCode(link, reviewed) ?? false;
+      }
+      // Definition IDs can change on reimport. Compare the dated facts.
+      return _normalizeStaffName(prior.name) != _normalizeStaffName(link.name) ||
+          prior.code != link.code ||
+          prior.role != link.role ||
+          prior.zone != link.zone ||
+          prior.dayOffset != link.dayOffset ||
+          prior.multiple != link.multiple ||
+          prior.confidence != link.confidence ||
+          !setEquals(prior.shared.toSet(), link.shared.toSet()) ||
+          !listEquals(prior.intervals, link.intervals);
+    }).length;
+  }
+
   List<RosterAssociation> _mergeEvidence(
     List<RosterAssociation> saved,
     List<RosterAssociation> incoming,
@@ -5336,21 +5366,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             unresolvedAssociations: evidence.length,
           );
         }
-        final savedLinks = {for (final link in reviewed) link.workerKey: link};
-        final conflicts = evidence.where((link) {
-          final prior = savedLinks[link.workerKey];
-          if (prior == null) return false;
-          // Definition IDs can change on reimport. Compare the dated facts.
-          return _normalizeStaffName(prior.name) != _normalizeStaffName(link.name) ||
-              prior.code != link.code ||
-              prior.role != link.role ||
-              prior.zone != link.zone ||
-              prior.dayOffset != link.dayOffset ||
-              prior.multiple != link.multiple ||
-              prior.confidence != link.confidence ||
-              !setEquals(prior.shared.toSet(), link.shared.toSet()) ||
-              !listEquals(prior.intervals, link.intervals);
-        }).length;
+        final conflicts = _linkConflicts(associationReview, reviewed, evidence);
         if (conflicts > 0) {
           return _ImportRow(
             proposal: matchedProposal,
