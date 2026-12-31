@@ -840,6 +840,98 @@ void main() {
     },
   );
 
+  testWidgets('legacy supervisor draft does not choose the first namesake', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-shared-names.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+            'Synthetic Owner,OFF,OFF,OFF\n'
+            'Example Lead,A1,A1,OFF\n'
+            'Example Lead,OFF,A1,A1\n'
+            'Unique Lead,B1,B1,OFF\n',
+          ),
+        ),
+      });
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Synthetic Owner'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue').last);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    final draft = jsonDecode(platformDraft.single!) as Map<String, dynamic>;
+    const names = ['Example Lead', 'Unique Lead'];
+    final state = draft['state'] as Map<String, dynamic>;
+    state
+      ..remove('manualSupervisorCandidateProfiles')
+      ..remove('selectedManualSupervisorCandidateKeys')
+      ..['manualSupervisorProfiles'] = [
+        for (final name in names)
+          {
+            'name': name,
+            'id': 'local-$name',
+            'type': 'acting',
+            'notes': 'Synthetic role',
+            'phone': '',
+          },
+      ]
+      ..['selectedManualSupervisorNames'] = names;
+    platformDraft[0] = jsonEncode(draft);
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    final restored = jsonDecode(platformDraft.single!)['state'];
+    expect(restored['selectedManualSupervisorCandidateKeys'], ['0-3']);
+    expect(restored['manualSupervisorCandidateProfiles'], hasLength(1));
+    final profile = restored['manualSupervisorCandidateProfiles'][0]['profile'];
+    expect(profile['name'], 'Unique Lead');
+    expect(profile['type'], 'acting');
+    expect(
+      restored['unassignedSupervisorProfiles'].single,
+      state['manualSupervisorProfiles'].first,
+    );
+    expect(restored['notices'].toString(), contains('same name'));
+
+    Future<void> tapKey(String key) async {
+      final target = find.byKey(ValueKey(key));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tapKey('roster-supervisor-role-review');
+    await tapKey('roster-supervisor-candidate-0-2');
+    await tapKey('roster-supervisor-profile-0-2');
+    await tester.tap(find.textContaining('Earlier draft').last);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    final revised = jsonDecode(platformDraft.single!)['state'];
+    final assigned = (revised['manualSupervisorCandidateProfiles'] as List)
+        .singleWhere((row) => row['candidateKey'] == '0-2');
+    expect(assigned['profile'], state['manualSupervisorProfiles'].first);
+    expect(revised['selectedManualSupervisorCandidateKeys'], isNot(contains('0-1')));
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
   testWidgets('restores the staff search text with the filtered row list', (
     tester,
   ) async {

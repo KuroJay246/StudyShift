@@ -613,6 +613,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   final Set<String> _directoryMatchedSavedSupervisorIds = {};
   Set<String> _selectedSupervisorIds = const {};
   final Map<String, SupervisorProfile> _manualRosterSupervisorProfiles = {};
+  // Name-only legacy drafts have no row ID. Keep ambiguous choices as
+  // review evidence, never as selected profiles for the import transaction.
+  final List<SupervisorProfile> _unassignedSupervisorProfiles = [];
   final Map<String, String> _rosterSupervisorProfileChoices = {};
   final Set<String> _selectedManualRosterSupervisorCandidateKeys = {};
   String _rosterSupervisorSearch = '';
@@ -924,6 +927,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _supervisorProposals = const [];
     _selectedSupervisorIds = const {};
     _manualRosterSupervisorProfiles.clear();
+    _unassignedSupervisorProfiles.clear();
     _rosterSupervisorProfileChoices.clear();
     _selectedManualRosterSupervisorCandidateKeys.clear();
     _rosterSupervisorSearch = '';
@@ -2234,15 +2238,27 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return _supervisorProposals.length + newManualSelections;
   }
 
-  List<SupervisorProfile> _savedSupervisorMatches(
+  List<SupervisorProfile> _supervisorProfileOptions(
     _RosterSupervisorCandidate candidate,
-  ) => _savedSupervisorProfiles
-      .where(
-        (profile) =>
-            _normalizeStaffName(profile.name) ==
-            _normalizeStaffName(candidate.name),
-      )
-      .toList(growable: false);
+  ) {
+    final name = _normalizeStaffName(candidate.name);
+    final matches = <String, SupervisorProfile>{
+      for (final profile in _savedSupervisorProfiles)
+        if (_normalizeStaffName(profile.name) == name) profile.id: profile,
+    };
+    for (final profile in _unassignedSupervisorProfiles) {
+      if (profile.id.trim().isEmpty ||
+          _normalizeStaffName(profile.name) != name ||
+          _savedSupervisorProfiles.any((saved) => saved.id == profile.id) ||
+          _manualRosterSupervisorProfiles.entries.any(
+            (entry) => entry.key != candidate.key && entry.value.id == profile.id,
+          )) {
+        continue;
+      }
+      matches.putIfAbsent(profile.id, () => profile);
+    }
+    return matches.values.toList(growable: false);
+  }
 
   void _setRosterSupervisorProfileChoice(
     _RosterSupervisorCandidate candidate,
@@ -2257,7 +2273,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (choice == _createNewSupervisorChoice) {
         _manualRosterSupervisorProfiles.remove(candidate.key);
       } else {
-        final matches = _savedSupervisorMatches(candidate);
+        final matches = _supervisorProfileOptions(candidate);
         final selected = matches.where((profile) => profile.id == choice);
         if (selected.isEmpty) {
           _rosterSupervisorProfileChoices.remove(candidate.key);
@@ -5004,12 +5020,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           )) {
             return false;
           }
-          return _savedSupervisorMatches(candidate).isNotEmpty &&
+          return _supervisorProfileOptions(candidate).isNotEmpty &&
               !_rosterSupervisorProfileChoices.containsKey(candidate.key);
         });
     if (supervisorIdentityPending) {
       setState(
-        () => _error = 'Choose the saved supervisor profile or add this roster person as a new supervisor.',
+        () => _error = 'Choose a supervisor profile or add this roster person as a new supervisor.',
       );
       return;
     }
@@ -7460,7 +7476,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   if (_selectedManualRosterSupervisorCandidateKeys.contains(
                         candidate.key,
                       ) &&
-                      _savedSupervisorMatches(candidate).isNotEmpty)
+                      _supervisorProfileOptions(candidate).isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(left: 48, right: 8),
                       child: DropdownButtonFormField<String>(
@@ -7475,7 +7491,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                           border: OutlineInputBorder(),
                         ),
                         items: [
-                          for (final profile in _savedSupervisorMatches(
+                          for (final profile in _supervisorProfileOptions(
                             candidate,
                           ))
                             DropdownMenuItem(
@@ -7501,7 +7517,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   if (_selectedManualRosterSupervisorCandidateKeys.contains(
                         candidate.key,
                       ) &&
-                      (_savedSupervisorMatches(candidate).isEmpty ||
+                      (_supervisorProfileOptions(candidate).isEmpty ||
                           _rosterSupervisorProfileChoices[candidate.key] ==
                               _createNewSupervisorChoice))
                     Padding(
@@ -7549,6 +7565,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final suffix = profile.id.length > 4
         ? profile.id.substring(profile.id.length - 4)
         : profile.id;
+    if (!_savedSupervisorProfiles.any((saved) => saved.id == profile.id)) {
+      return 'Earlier draft · $role · ID …$suffix';
+    }
     final phone = profile.phone.trim();
     return 'Saved · $role · ID …$suffix${phone.isNotEmpty ? ' · $phone' : ''}';
   }
@@ -7715,6 +7734,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'selectedSupervisorIds': _selectedSupervisorIds.toList(),
     'directoryMatchedSavedSupervisorIds': _directoryMatchedSavedSupervisorIds
         .toList(),
+    if (_unassignedSupervisorProfiles.isNotEmpty)
+      'unassignedSupervisorProfiles':
+          _unassignedSupervisorProfiles.map(_encodeSupervisor).toList(),
     'manualSupervisorCandidateProfiles': [
       for (final entry in _manualRosterSupervisorProfiles.entries)
         {'candidateKey': entry.key, 'profile': _encodeSupervisor(entry.value)},
@@ -7835,9 +7857,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             .whereType<String>(),
       );
     _selectedRosterTable = _draftInt(state['selectedRosterTable']) ?? 0;
-    _RosterSupervisorCandidate? legacyCandidateForName(String name) {
+    _unassignedSupervisorProfiles
+      ..clear()
+      ..addAll(
+        _draftList(state['unassignedSupervisorProfiles']).map(
+          (value) => _decodeSupervisor(_draftMap(value)),
+        ),
+      );
+    var ambiguousLegacyName = false;
+    _RosterSupervisorCandidate? legacyCandidateForName(
+      String name, {
+      SupervisorProfile? profile,
+    }) {
       for (final candidate in _availableRosterSupervisorCandidates()) {
         if (_normalizeStaffName(candidate.name) == _normalizeStaffName(name)) {
+          if (candidate.duplicateName) {
+            ambiguousLegacyName = true;
+            if (profile != null) _unassignedSupervisorProfiles.add(profile);
+            return null;
+          }
           return candidate;
         }
       }
@@ -7860,7 +7898,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               }).whereType<MapEntry<String, SupervisorProfile>>()
             : _draftList(state['manualSupervisorProfiles']).map((value) {
                 final profile = _decodeSupervisor(_draftMap(value));
-                final candidate = legacyCandidateForName(profile.name);
+                final candidate = legacyCandidateForName(
+                  profile.name,
+                  profile: profile,
+                );
                 return candidate == null
                     ? null
                     : MapEntry(candidate.key, profile);
@@ -7883,6 +7924,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   })
                   .where((key) => key.isNotEmpty),
       );
+    if (ambiguousLegacyName) {
+      _notices.add(
+        const ScheduleImportNotice(
+          'Several rows have the same name. Review the earlier choice in '
+          'Supervisors and select the correct row again.',
+        ),
+      );
+    }
     _rosterSupervisorProfileChoices
       ..clear()
       ..addAll({
