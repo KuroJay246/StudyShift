@@ -21,6 +21,51 @@ import 'schedule_import_page_test.dart'
     show openMoreItem, selectRosterStaffRow, showBuildRosterReview;
 
 void main() {
+  testWidgets('unscoped imported day off uses the sole workplace without rewriting history', (tester) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await PreferencesRepository(db).setPlannerPersonalization(
+      PlannerPersonalizationPreferences(
+        work: WorkProfilePreferences(workplace: 'Example Workshop'),
+      ),
+    );
+    const files = MethodChannel('app.shiftstudy/import');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final tokens = _rosterTokens();
+    messenger.setMockMethodCallHandler(files, (call) async => {
+      'name': 'weekly.pdf',
+      'text': 'Synthetic workshop roster',
+      'tokens': tokens,
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(files, null));
+
+    final repo = ScheduleRepository(db);
+    final legacy = ScheduleItem(
+      id: 'roster-ocr-previous',
+      kind: ScheduleKind.work,
+      title: 'Day off',
+      code: 'OFF',
+      startDate: const CivilDate(2032, 11, 11),
+      intervals: const [],
+      workCategory: WorkCategory.dayOff,
+      importProvenance: ScheduleImportProvenance(
+        format: 'pdf-ocr', uid: 'roster-cell-previous',
+        sourceName: 'weekly.pdf', sourceText: 'Roster cell OFF',
+        importedAt: DateTime.utc(2032, 11),
+      ),
+    );
+    await repo.save(legacy);
+    final before = encodeReviewedItem((await repo.getItems()).single);
+    await _review(tester, db);
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final saved = await repo.getItems();
+    expect(saved, hasLength(3));
+    expect(encodeReviewedItem(saved.singleWhere((i) => i.id == legacy.id)), before);
+  });
+
   testWidgets('same PDF filename and grid can cover a different week', (tester) async {
     final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);

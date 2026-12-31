@@ -2665,13 +2665,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     for (final assignment in preview.assignments) {
       final sourceText =
           'Coworker roster · ${assignment.date} · ${assignment.code}';
-      final matches = candidates
-          .where((item) => _matchesRosterIdentity(
-                item,
-                assignment,
-                allowCallOut: true,
-              ))
-          .toList(growable: false);
+      final possible = candidates.where((item) => _matchesRosterIdentity(
+        item, assignment, allowCallOut: true, findPossibleEmployers: true,
+      )).toList(growable: false);
+      final matches = _rosterEmployerKey(assignment.employer).isEmpty &&
+              possible.isNotEmpty && _shareRosterEmployer(possible)
+          ? possible
+          : possible.where((item) => _matchesRosterIdentity(
+              item, assignment, allowCallOut: true,
+            )).toList(growable: false);
       if (matches.isEmpty) {
         notices.add(
           ScheduleImportNotice(
@@ -3589,6 +3591,52 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final legends = await ref
           .read(workCodeLegendRepositoryProvider)
           .getItems();
+      final existingItems = await ref.read(scheduleRepositoryProvider).getItems();
+      if (!mounted) return;
+      final rosterDays = dates.map(CivilDate.fromDateTime).toSet();
+      final legacy = existingItems.where((item) =>
+          rosterDays.contains(item.startDate) &&
+          _rosterEmployerKey(item.employerName).isEmpty &&
+          _isImportedRosterCell(item));
+      if (legacy.isNotEmpty) {
+        final employers = <String, String>{
+          for (final name in [
+            _savedWorkplace,
+            for (final item in existingItems)
+              if (item.kind == ScheduleKind.work) item.employerName,
+            for (final legend in legends)
+              if (rosterDays.any(legend.appliesOn)) legend.employer,
+          ])
+            if (_rosterEmployerKey(name).isNotEmpty) _rosterEmployerKey(name): name!.trim(),
+        };
+        if (employers.length > 1) {
+          final selected = await showDialog<String>(
+            context: context,
+            builder: (dialog) => SimpleDialog(
+              title: const Text('Which employer is this roster for?'),
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 24),
+                  child: Text('Some older entries have no employer. This choice applies to this review only.'),
+                ),
+                for (final employer in employers.values)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(dialog, employer),
+                    child: Text(employer),
+                  ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || selected == null) return;
+          _savedWorkplace = selected;
+        } else if (employers.isNotEmpty) {
+          _savedWorkplace = employers.values.single;
+        }
+      }
       final proposedDefinitions = <WorkCodeLegend>[];
       final currentRosterDefinitions = <WorkCodeLegend>[];
       final definitionConflicts = <WorkCodeLegend>[];
@@ -3745,9 +3793,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             saved,
         ...proposedDefinitions,
       ];
-      final existingItems = await ref
-          .read(scheduleRepositoryProvider)
-          .getItems();
       final existingOccurrenceCoworkers = await ref
           .read(workOccurrenceCoworkerRepositoryProvider)
           .getAll();
@@ -4502,7 +4547,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       code: code,
       codeMeaning: offMarker ? 'Day off' : definition!.assignmentDetails,
       coworkers: coworkers,
-      employerName: offMarker ? null : definition!.employer,
+      employerName: offMarker ? _savedWorkplace : definition!.employer,
       workCategory: nonTimedCategory ?? WorkCategory.shift,
       importProvenance: ScheduleImportProvenance(
         format: importFormat,
@@ -4957,6 +5002,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     String? sourceName,
   }) {
     final exactIdMatch = byId[proposal.item.id];
+    if (rosterProposal && proposal.item.workCategory == WorkCategory.dayOff &&
+        (exactIdMatch == null || _legacyDayOff(exactIdMatch, proposal.item))) {
+      final legacy = unusedExistingOcrItems.where(
+        (item) => _legacyDayOff(item, proposal.item),
+      ).toList();
+      if (legacy.isNotEmpty) {
+        // The employer choice is only for matching. Do not rewrite the old
+        // unscoped entry, even when matching replacements are enabled.
+        return _ImportRow(
+          proposal: legacy.length == 1
+              ? ScheduleImportProposal(item: legacy.single, sourceText: proposal.sourceText)
+              : proposal,
+          existing: legacy.length == 1 ? legacy.single : null,
+          included: false,
+          ambiguousMatch: legacy.length > 1,
+          sourceName: sourceName ?? proposal.item.importProvenance?.sourceName,
+        );
+      }
+    }
     if (rosterProposal && exactIdMatch != null &&
         (!_occursOn(exactIdMatch, coworkerDate ?? proposal.item.startDate) ||
             _rosterEmployerKey(exactIdMatch.employerName) !=
@@ -5118,7 +5182,24 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return _OcrMatchResult(ambiguous: matches.length > 1);
   }
 
+  bool _isImportedRosterCell(ScheduleItem item) =>
+      item.kind == ScheduleKind.work &&
+      (item.importProvenance?.uid.startsWith('roster-cell-') == true ||
+          item.importProvenance?.uid.startsWith('roster-correction-') == true);
+
+  bool _legacyDayOff(ScheduleItem saved, ScheduleItem incoming) =>
+      _isImportedRosterCell(saved) && _isImportedRosterCell(incoming) &&
+      saved.workCategory == WorkCategory.dayOff &&
+      incoming.workCategory == WorkCategory.dayOff &&
+      saved.startDate == incoming.startDate &&
+      saved.code?.trim().toUpperCase() == incoming.code?.trim().toUpperCase() &&
+      saved.importProvenance!.sourceName == incoming.importProvenance!.sourceName &&
+      _rosterEmployerKey(saved.employerName).isEmpty &&
+      _rosterEmployerKey(_savedWorkplace).isNotEmpty &&
+      _rosterEmployerKey(incoming.employerName) == _rosterEmployerKey(_savedWorkplace);
+
   bool _canMatchOcrProposal(ScheduleItem item) =>
+      (_isImportedRosterCell(item) && item.workCategory == WorkCategory.dayOff) ||
       _hasOcrProvenance(item) ||
       (item.kind == ScheduleKind.work &&
           item.workCategory == WorkCategory.shift &&
@@ -5215,6 +5296,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ScheduleItem saved,
     CoworkerRosterAssignment assignment, {
     bool allowCallOut = false,
+    bool findPossibleEmployers = false,
   }) {
     String normalizeCode(String? value) =>
         value?.replaceAll(RegExp(r'\s+'), '').toUpperCase() ?? '';
@@ -5228,9 +5310,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _occursOn(saved, assignment.date) &&
         normalizeCode(saved.code).isNotEmpty &&
         normalizeCode(saved.code) == normalizeCode(assignment.code) &&
-        (savedEmployer.isEmpty ||
-            proposedEmployer.isEmpty ||
-            savedEmployer == proposedEmployer);
+        ((findPossibleEmployers && proposedEmployer.isEmpty) ||
+            savedEmployer == proposedEmployer ||
+            (savedEmployer.isEmpty &&
+                proposedEmployer == _rosterEmployerKey(_savedWorkplace)) ||
+            (proposedEmployer.isEmpty &&
+                savedEmployer == _rosterEmployerKey(_savedWorkplace)));
   }
 
   ScheduleItem _withItemId(ScheduleItem item, ScheduleItem existing) =>
@@ -8307,6 +8392,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'rosterDatesConfirmed': _rosterDatesConfirmed,
     'partialRosterDatesAcknowledged': _partialRosterDatesAcknowledged,
     'rosterDateCoverageNotice': _rosterDateCoverageNotice,
+    'reviewWorkplace': _savedWorkplace,
     'rosterTimeZone': _rosterTimeZoneId,
     'rosterCoworkerScope': _rosterCoworkerScope.name,
     'coworkerRosterDetected': _coworkerRosterDetected,
@@ -8540,6 +8626,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _partialRosterDatesAcknowledged =
         state['partialRosterDatesAcknowledged'] == true;
     _rosterDateCoverageNotice = _draftString(state['rosterDateCoverageNotice']);
+    _savedWorkplace = _draftString(state['reviewWorkplace']) ?? _savedWorkplace;
     _rosterTimeZoneId = _draftString(state['rosterTimeZone']);
     _rosterCoworkerScope =
         _draftEnum(RosterCoworkerScope.values, state['rosterCoworkerScope']) ??
