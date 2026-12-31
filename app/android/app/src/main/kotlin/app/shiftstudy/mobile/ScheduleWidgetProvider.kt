@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.format.DateFormat
 import android.util.SizeF
 import android.view.View
@@ -496,6 +497,7 @@ internal object ScheduleWidgetViews {
         val stale = coverageStart == null || coverageEnd == null ||
             isWidgetSnapshotStale(widgetType, schemaVersion, today, coverageStart, coverageEnd)
         val nowMillis = Instant.now().toEpochMilli()
+        val elapsedMillis = SystemClock.elapsedRealtime()
         val weekProjection = content?.optJSONArray("week")
         val dayStart = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val dayEnd = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -508,20 +510,15 @@ internal object ScheduleWidgetViews {
                 }
             }
         }
+        val openSessionDates = content?.optJSONObject("openSessionDates")
         val unscheduledActualEvents = content?.optJSONArray("actualWorkSessions")
             ?.let { sessions ->
                 (0 until sessions.length()).mapNotNull { index ->
                     val session = sessions.optJSONObject(index) ?: return@mapNotNull null
                     val actualWork = parseActualWork(session) ?: return@mapNotNull null
                     if (!actualWork.unscheduled) return@mapNotNull null
-                    ScheduleWidgetEvent(
-                        id = "actual-work-${today}-$index",
-                        kind = "work",
-                        title = widgetUnscheduledWorkTitle(),
-                        localDate = today,
-                        isDayOff = false,
-                        intervals = emptyList(),
-                        actualWork = actualWork,
+                    widgetStandaloneEvent(
+                        index, actualWork, today, openSessionDates?.optString(index.toString()),
                     )
                 }
             }.orEmpty()
@@ -669,6 +666,9 @@ internal object ScheduleWidgetViews {
         // Launcher hosts reapply RemoteViews in place after a day off or layout switch.
         views.setViewVisibility(R.id.widget_heading, View.VISIBLE)
         views.setViewVisibility(R.id.widget_detail, View.VISIBLE)
+        // The host may reuse the previous layout across a new event or type.
+        views.setChronometer(R.id.widget_start_clock, 0L, null, false)
+        views.setViewVisibility(R.id.widget_start_clock, View.GONE)
         views.setViewVisibility(R.id.widget_today_count, View.GONE)
         views.setViewVisibility(R.id.widget_category, View.GONE)
         views.setViewVisibility(R.id.widget_second_category, View.GONE)
@@ -728,7 +728,9 @@ internal object ScheduleWidgetViews {
             }
             isTodayScheduleWidgetType(widgetType) && todayEvents.isNotEmpty() -> {
                 val agenda = todayWidgetAgenda(todayEvents, layout)
-                if (todayEvents.size > 1) views.setTextViewText(R.id.widget_date, agenda.heading)
+                if (todayEvents.size > 1 || todayEvents.first().separateSession) {
+                    views.setTextViewText(R.id.widget_date, agenda.heading)
+                }
                 val snapshotTime = widgetSnapshotTime(
                     generatedAt, Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault(), timeFormatter(context),
                 )
@@ -813,6 +815,7 @@ internal object ScheduleWidgetViews {
             }
             else -> {
                 if (!compact && !shortWide) {
+                    var launcherClock: Long? = null
                     val summary = if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) {
                         if (next.optString("kind") == "deadline" &&
                             next.optJSONArray("intervals")?.length() == 0
@@ -826,15 +829,21 @@ internal object ScheduleWidgetViews {
                                 widthDp, heightDp, context.resources.configuration.fontScale,
                                 dayOff = false, showCountdown = true,
                             )
-                            nextEventTiming(nowMillis, nextStart, ZoneId.systemDefault(), timeFormatter(context)) { label ->
-                                val paint = android.text.TextPaint().apply {
-                                    textSize = android.util.TypedValue.applyDimension(
-                                        android.util.TypedValue.COMPLEX_UNIT_SP, scale.countSp, metrics,
-                                    )
-                                    isFakeBoldText = true
-                                }
-                                paint.measureText(label) <= (widthDp - 2 * paddingDp) * metrics.density
+                            val paint = android.text.TextPaint().apply {
+                                textSize = android.util.TypedValue.applyDimension(
+                                    android.util.TypedValue.COMPLEX_UNIT_SP, scale.countSp, metrics,
+                                )
+                                isFakeBoldText = true
                             }
+                            val zone = ZoneId.systemDefault()
+                            fun fits(label: String) = paint.measureText(label) <=
+                                (widthDp - 2 * paddingDp) * metrics.density
+                            // A launcher-owned clock keeps moving during delayed alarm delivery.
+                            // Preview views and constrained hosts retain the dated fallback.
+                            if (preview == null && fits("To start · −00:00:00")) {
+                                launcherClock = launcherCountdownBase(nowMillis, elapsedMillis, nextStart, zone)
+                            }
+                            nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
                         }
                     } else {
                         context.resources.getQuantityString(
@@ -843,8 +852,14 @@ internal object ScheduleWidgetViews {
                             todayCount,
                         )
                     }
-                    views.setTextViewText(R.id.widget_today_count, summary)
-                    views.setViewVisibility(R.id.widget_today_count, View.VISIBLE)
+                    if (launcherClock != null) {
+                        views.setChronometerCountDown(R.id.widget_start_clock, true)
+                        views.setChronometer(R.id.widget_start_clock, launcherClock, "To start · %s", true)
+                        views.setViewVisibility(R.id.widget_start_clock, View.VISIBLE)
+                    } else {
+                        views.setTextViewText(R.id.widget_today_count, summary)
+                        views.setViewVisibility(R.id.widget_today_count, View.VISIBLE)
+                    }
                 }
                 val title = next.optString("title").ifBlank {
                     context.getString(R.string.schedule_widget_event)
@@ -923,6 +938,11 @@ internal object ScheduleWidgetViews {
             }
         }
 
+        views.setTextViewTextSize(
+            R.id.widget_start_clock,
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            textScale.countSp,
+        )
         views.setTextViewTextSize(
             R.id.widget_today_count,
             android.util.TypedValue.COMPLEX_UNIT_SP,
@@ -1029,6 +1049,7 @@ internal object ScheduleWidgetViews {
         views.setTextColor(R.id.widget_heading, primary)
         views.setTextColor(R.id.widget_date, secondary)
         views.setTextColor(R.id.widget_today_count, secondary)
+        views.setTextColor(R.id.widget_start_clock, secondary)
         views.setTextColor(R.id.widget_detail, secondary)
         views.setTextColor(R.id.widget_second_heading, primary)
         views.setTextColor(R.id.widget_second_detail, secondary)
@@ -1403,12 +1424,12 @@ internal object ScheduleWidgetViews {
             "deadline" -> context.getString(R.string.schedule_widget_deadline) to widgetCategoryColor("deadline", onLightSurface)
             else -> context.getString(R.string.schedule_widget_event) to widgetCategoryColor("event", onLightSurface)
         }
-        views.setTextViewText(categoryId, category)
+        views.setTextViewText(categoryId, if (line.separateSession) "Unscheduled work" else category)
         views.setTextColor(categoryId, categoryOverrideColor ?: color)
         views.setViewVisibility(categoryId, View.VISIBLE)
         views.setTextViewText(
             headingId,
-            line.event.title.ifBlank { context.getString(R.string.schedule_widget_event) },
+            widgetTodayLineTitle(line).ifBlank { context.getString(R.string.schedule_widget_event) },
         )
         views.setViewVisibility(headingId, View.VISIBLE)
         val scheduleDetail = if (line.event.actualWork != null && line.startMillis == null) {

@@ -86,6 +86,9 @@ internal fun widgetActualWorkDetail(
         "completed" -> "Finished"
         else -> "Tracked"
     }
+    if (actualWork.unscheduled && actualWork.state == "paused" && includeState) {
+        return "Paused · $duration tracked"
+    }
     val prefix = if (actualWork.unscheduled) "Unscheduled" else "Actual"
     return if (includeState) "$prefix · $duration · $status" else "$prefix · $duration"
 }
@@ -204,6 +207,7 @@ internal data class ScheduleWidgetEvent(
     val isCompleted: Boolean = false,
     val actualWork: WidgetActualWork? = null,
     val hasTimeIssues: Boolean = false,
+    val hasKnownDate: Boolean = true,
 ) {
     val isDateOnlyDeadline: Boolean
         get() = kind == "deadline" && intervals.isEmpty() && !hasTimeIssues
@@ -214,7 +218,36 @@ internal data class ScheduleWidgetEventLine(
     val startMillis: Long?,
     val endMillis: Long?,
     val ongoing: Boolean,
+    val separateSession: Boolean = false,
 )
+
+internal fun widgetStandaloneEvent(
+    index: Int,
+    work: WidgetActualWork,
+    today: LocalDate,
+    rawDate: String?,
+): ScheduleWidgetEvent {
+    val date = rawDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        ?.takeUnless { it.isAfter(today) }
+    return ScheduleWidgetEvent(
+        id = "actual-work-$index",
+        kind = "work",
+        title = widgetUnscheduledWorkTitle(),
+        // Older payloads do not carry a date. Keep them out of dated counts
+        // and never label their placeholder day as an occurrence.
+        localDate = date ?: today,
+        hasKnownDate = date != null,
+        isDayOff = false,
+        intervals = emptyList(),
+        actualWork = work,
+    )
+}
+
+internal fun widgetTodayLineTitle(line: ScheduleWidgetEventLine): String {
+    if (!line.separateSession) return line.event.title
+    if (!line.event.hasKnownDate) return "Open work session"
+    return "From ${line.event.localDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))}"
+}
 
 internal data class WeekWidgetSelection(
     val date: LocalDate,
@@ -426,7 +459,10 @@ internal fun todayWidgetEvents(
                 return@mapNotNull null
             }
             if (event.actualWork?.unscheduled == true) {
-                ScheduleWidgetEventLine(event, null, null, false)
+                ScheduleWidgetEventLine(
+                    event, null, null, false,
+                    separateSession = !event.hasKnownDate || event.localDate != today,
+                )
             } else if (event.isDayOff || event.isDateOnlyDeadline) {
                 if (event.localDate == today) ScheduleWidgetEventLine(event, null, null, false)
                 else null
@@ -448,7 +484,7 @@ internal fun todayWidgetEvents(
                 )
             }
         }
-        .distinctBy { it.event.id to it.event.localDate }
+        .distinctBy { Triple(it.event.actualWork?.unscheduled == true, it.event.id, it.event.localDate) }
         .sortedWith(
             compareByDescending<ScheduleWidgetEventLine> { it.event.hasOpenSession }
                 .thenBy { it.startMillis ?: Long.MAX_VALUE }
@@ -501,8 +537,21 @@ internal fun todayWidgetAgenda(
     layout: ScheduleWidgetLayout,
 ): TodayWidgetAgenda {
     val rows = remaining.take(scheduleWidgetTodayEventLimit(layout))
+    val open = remaining.count { it.separateSession }
+    val other = remaining.size - open
+    val heading = if (open == 0) {
+        todayWidgetEventCountLabel(remaining.size)
+    } else {
+        val sessions = if (open == 1) "1 open session" else "$open open sessions"
+        val noun = if (remaining.any { !it.separateSession && it.event.actualWork?.unscheduled == true }) "item" else "event"
+        when (other) {
+            0 -> sessions
+            1 -> "1 $noun + $sessions"
+            else -> "$other ${noun}s + $sessions"
+        }
+    }
     return TodayWidgetAgenda(
-        todayWidgetEventCountLabel(remaining.size),
+        heading,
         rows,
         todayWidgetOverflowCount(remaining.size, rows.size),
     )

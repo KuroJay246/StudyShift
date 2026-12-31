@@ -498,6 +498,52 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun earlierPausedSessionRemainsVisibleWithoutBecomingTodaysSecondEvent() {
+        val today = LocalDate.parse("2033-02-10")
+        val planned = ScheduleWidgetEvent(
+            "planned", "work", "Dispatch", today, false, listOf(ScheduleWidgetInterval(40, 90)),
+        )
+        val previous = ScheduleWidgetEvent(
+            "session", "work", widgetUnscheduledWorkTitle(), today.minusDays(1), false, emptyList(),
+            actualWork = WidgetActualWork(0, "paused", true),
+        )
+        val events = listOf(previous, planned)
+        val lines = todayWidgetEvents(events, today, 20, 10, 100, ScheduleWidgetConfigureActivity.CONTENT_ALL)
+        val agenda = todayWidgetAgenda(lines, ScheduleWidgetLayout.EXPANDED)
+        assertEquals("1 event + 1 open session", agenda.heading)
+        assertEquals(listOf(previous, planned), agenda.rows.map { it.event })
+        assertEquals(0, agenda.rows.first().event.actualWork?.actualMinutes)
+        assertEquals("1 event", weekWidgetTodayCount(weekWidgetDays(
+            events, today, 20, ScheduleWidgetConfigureActivity.CONTENT_ALL,
+        ), today))
+    }
+
+    @Test
+    fun standaloneDatesStayIndependentAcrossMidnightAndLegacyPayloads() {
+        val day = LocalDate.parse("2033-02-10")
+        val paused = WidgetActualWork(0, "paused", true)
+        fun line(rawDate: String?, today: LocalDate): ScheduleWidgetEventLine {
+            val event = widgetStandaloneEvent(0, paused, today, rawDate)
+            return todayWidgetEvents(
+                listOf(event), today, 20, 10, 100, ScheduleWidgetConfigureActivity.CONTENT_ALL,
+            ).single()
+        }
+        val original = line(day.toString(), day)
+        assertEquals(false, original.separateSession)
+        assertEquals("Unscheduled work", widgetTodayLineTitle(original))
+        assertEquals("Paused · 0m tracked", widgetActualWorkDetail(paused))
+        val carried = line(day.toString(), day.plusDays(1))
+        assertEquals(true, carried.separateSession)
+        assertEquals(day, carried.event.localDate)
+        assertTrue(widgetTodayLineTitle(carried).contains("2033"))
+        for (date in listOf(null, "invalid", day.plusDays(1).toString())) {
+            val unknown = line(date, day)
+            assertEquals("Open work session", widgetTodayLineTitle(unknown))
+            assertEquals("1 open session", todayWidgetAgenda(listOf(unknown), ScheduleWidgetLayout.COMPACT).heading)
+        }
+    }
+
+    @Test
     fun completedTrackedShiftIsNotIncludedInTodayWidgetCount() {
         val today = LocalDate.parse("2026-12-14")
         val events = listOf(

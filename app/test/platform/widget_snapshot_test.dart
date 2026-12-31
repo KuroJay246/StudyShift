@@ -57,6 +57,42 @@ void main() {
     );
   });
 
+  test(
+    'open session dates preserve paused carryover without personal details',
+    () {
+      final day = CivilDate(2033, 2, 10);
+      final now = DateTime.utc(2033, 2, 10, 8);
+      WorkSession standalone(String id, int date) => WorkSession(
+        id: id,
+        occurrenceDate: day.addDays(date - 10),
+        title: 'Private fixture',
+        category: WorkCategory.shift,
+        intervals: [
+          WorkSessionInterval(
+            startedAt: DateTime.utc(2033, 2, date, 7),
+            endedAt: DateTime.utc(2033, 2, date, 7, 0, 25),
+          ),
+        ],
+      );
+      final snapshot = WidgetSnapshot.forSchedule(
+        items: const [],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: now,
+        workSessions: [standalone('first', 9), standalone('second', 10)],
+      );
+      final data = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+      expect(data['openSessionDates'], {'0': '2033-02-09', '1': '2033-02-10'});
+      final rows = data['actualWorkSessions'] as List;
+      expect(rows.first, {
+        'state': 'paused',
+        'unscheduled': true,
+        'actualMinutes': 0,
+      });
+      expect(data['today'], isEmpty);
+      expect(snapshot.encode(), isNot(contains('Private fixture')));
+    },
+  );
+
   test('midnight refresh retains open work without moving its occurrence', () {
     final yesterday = CivilDate(2026, 11, 1); // Sunday
     final now = DateTime.utc(2026, 11, 2, 0, 30);

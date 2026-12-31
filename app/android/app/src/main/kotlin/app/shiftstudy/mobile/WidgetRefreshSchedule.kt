@@ -32,3 +32,17 @@ internal fun nextWidgetRefreshAt(
     val nextMinute = ((nowMillis / 60_000L) + 1) * 60_000L
     return minOf(boundary, nextMinute)
 }
+
+// A launcher Chronometer uses elapsedRealtime, not epoch time. Only start
+// one for today's next timed event. Later days keep their calendar label.
+internal fun launcherCountdownBase(
+    nowMillis: Long,
+    elapsedMillis: Long,
+    startMillis: Long,
+    zone: ZoneId,
+): Long? {
+    if (startMillis <= nowMillis) return null
+    val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    if (Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDate() != today) return null
+    return elapsedMillis + (startMillis - nowMillis)
+}

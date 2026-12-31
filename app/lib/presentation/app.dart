@@ -317,7 +317,9 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
       vsync: this,
       duration: const Duration(milliseconds: 200),
     )..addListener(_handlePageSettleTick);
-    _selectedDay = CivilDate.fromDateTime(_now());
+    final now = _now();
+    _selectedDay = CivilDate.fromDateTime(now);
+    _foregroundMinute = now.millisecondsSinceEpoch ~/ 60000;
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -349,9 +351,23 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     _pagePosition.value = index.toDouble();
   }
 
+  int? _foregroundMinute;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      final started = _foregroundMinute;
+      _foregroundMinute = null;
+      if (started != null &&
+          started != _now().millisecondsSinceEpoch ~/ 60000) {
+        // Returning Home can stop frames before a lazy invalidation rebuilds.
+        ref.invalidate(widgetSnapshotSyncProvider);
+        ref.read(widgetSnapshotSyncProvider);
+      }
+    }
     if (state == AppLifecycleState.resumed) {
+      _foregroundMinute = _now().millisecondsSinceEpoch ~/ 60000;
       ref.invalidate(deviceTimeZoneIdProvider);
       // Time can advance without any database stream emitting a change.
       ref.invalidate(widgetSnapshotSyncProvider);

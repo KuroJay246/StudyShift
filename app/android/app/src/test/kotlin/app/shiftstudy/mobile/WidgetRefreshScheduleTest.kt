@@ -11,6 +11,18 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun launcherCountdownUsesElapsedTimeAndHonorsTheLocalDay() {
+        val now = Instant.parse("2031-04-10T12:07:14Z").toEpochMilli()
+        val start = now + 7_620_000L
+        val base = launcherCountdownBase(now, 55_000L, start, ZoneId.of("UTC"))
+        assertEquals(7_675_000L, base)
+        // Eleven minutes without an app redraw still advances the launcher clock.
+        assertEquals(6_960_000L, base!! - (55_000L + 660_000L))
+        assertNull(launcherCountdownBase(now, 55_000L, now, ZoneId.of("UTC")))
+        assertNull(launcherCountdownBase(now, 55_000L, start, ZoneId.of("Pacific/Noumea")))
+    }
+
+    @Test
     fun lateBackgroundRenderCannotReplaceNewerLauncherState() {
         val gate = WidgetPublicationGate()
         val writes = mutableListOf<String>()
@@ -24,6 +36,57 @@ class WidgetRefreshScheduleTest {
             "other"
         }, submit = { writes.add(it) })
         assertEquals(listOf("new", "other"), writes)
+    }
+
+    @Test
+    fun brokenProviderLookupStillSchedulesVisibleCountdown() {
+        var incomplete = false
+        val types = installedWidgetTypes(
+            idsForProvider = { provider ->
+                when (provider) {
+                    WeekWidgetProvider::class.java -> error("provider unavailable")
+                    DeadlineWidgetProvider::class.java -> intArrayOf(42)
+                    else -> intArrayOf()
+                }
+            },
+            savedType = { _, defaultType -> defaultType },
+            onIncomplete = { incomplete = true },
+        )
+        assertEquals(true, incomplete)
+        val now = epoch("2034-02-01T10:30:45Z")
+        assertEquals(
+            now + 15_000L,
+            nextWidgetRefreshAt(listOf((now + 120_000L) to (now + 240_000L)), now, hasCountdownWidget(types)),
+        )
+    }
+
+    @Test
+    fun unreadableSavedTypeDoesNotHideAnotherInstalledWidget() {
+        var incomplete = false
+        val types = installedWidgetTypes(
+            idsForProvider = { if (it == ScheduleWidgetProvider::class.java) intArrayOf(1, 2) else intArrayOf() },
+            savedType = { id, _ ->
+                if (id == 1) error("preference unreadable")
+                ScheduleWidgetConfigureActivity.TYPE_WEEK
+            },
+            onIncomplete = { incomplete = true },
+        )
+        assertEquals(true, incomplete)
+        assertEquals(listOf(ScheduleWidgetConfigureActivity.TYPE_WEEK), types)
+    }
+
+    @Test
+    fun unavailableLauncherIsDistinctFromConfirmedEmptyInventory() {
+        for (unavailable in listOf(true, false)) {
+            var incomplete = false
+            val types = installedWidgetTypes(
+                idsForProvider = { if (unavailable) error("offline") else intArrayOf() },
+                savedType = { _, _ -> error("no installed IDs") },
+                onIncomplete = { incomplete = true },
+            )
+            assertEquals(emptyList<Int>(), types)
+            assertEquals(unavailable, incomplete)
+        }
     }
 
     @Test

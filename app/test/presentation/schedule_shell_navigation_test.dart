@@ -1488,6 +1488,46 @@ void main() {
     },
   );
 
+  testWidgets('returning to the launcher refreshes once after a minute change', (
+    tester,
+  ) async {
+    var clock = DateTime(2032, 3, 2, 9, 50);
+    var publications = 0;
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+        widgetSnapshotSyncProvider.overrideWith((ref) { publications++; }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final binding = tester.binding;
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: AppTheme.light(),
+        home: ScheduleShell(mode: ScheduleMode.workOnly, clock: () => clock),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    container.read(widgetSnapshotSyncProvider);
+    final before = publications;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(publications, before);
+    clock = clock.add(const Duration(minutes: 11));
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    // No Flutter frame is guaranteed after Home.
+    final after = publications;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(after, before + 1);
+  });
+
   testWidgets('Today follows local date rollover on resume', (tester) async {
     var clock = DateTime(2026, 11, 6, 23, 59);
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());

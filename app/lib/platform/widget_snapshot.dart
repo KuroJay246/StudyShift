@@ -314,16 +314,7 @@ class WidgetSnapshot {
       for (var index = 0; index < today.length; index++)
         _occurrenceMap(today[index], todayResolutions[index]),
     ],
-    'actualWorkSessions': [
-      for (final session in workSessions.where((session) {
-        final day = CivilDate.fromDateTime(generatedAt);
-        return session.occurrenceDate == day ||
-            (session.scheduleItemId == null &&
-                !session.isCompleted &&
-                session.occurrenceDate.compareTo(day) < 0);
-      }))
-        _workSessionMap(session),
-    ],
+    ..._actualWorkData(),
     'next': next == null ? null : _upcomingMap(next!),
     'nextByFilter': {
       for (final entry in nextByFilter.entries)
@@ -349,6 +340,30 @@ class WidgetSnapshot {
     'monthDays': [for (final day in monthDays) day?.toJsonMap()],
     'workSummary': workSummary.toJsonMap(),
   };
+
+  Map<String, Object> _actualWorkData() {
+    final day = CivilDate.fromDateTime(generatedAt);
+    final rows = <Map<String, Object?>>[];
+    final dates = <String, String>{};
+    for (final session in workSessions) {
+      final openStandalone =
+          session.scheduleItemId == null && !session.isCompleted;
+      if (session.occurrenceDate != day &&
+          !(openStandalone && session.occurrenceDate.compareTo(day) < 0)) {
+        continue;
+      }
+      // Keyed only within this snapshot. Older launchers still read the same
+      // rows, and no session ID, personal title or clock interval is added.
+      if (openStandalone) {
+        dates[rows.length.toString()] = session.occurrenceDate.toString();
+      }
+      rows.add(_workSessionMap(session));
+    }
+    return {
+      'actualWorkSessions': rows,
+      if (dates.isNotEmpty) 'openSessionDates': dates,
+    };
+  }
 
   String encode({int? maxCodeUnits}) {
     final data = toJsonMap();

@@ -27,9 +27,28 @@ internal fun hasCountdownWidget(widgetTypes: Collection<Int>): Boolean =
 internal fun installedWidgetTypes(
     idsForProvider: (Class<out ScheduleWidgetProvider>) -> IntArray,
     savedType: (id: Int, defaultType: Int) -> Int,
-): List<Int> = ScheduleWidgetProvider.widgetProviders.flatMap { provider ->
-    val defaultType = ScheduleWidgetProvider.defaultType(provider.name)
-    idsForProvider(provider).map { id -> widgetTypeForProvider(provider.name, savedType(id, defaultType)) }
+    onIncomplete: () -> Unit = {},
+): List<Int> = buildList {
+    // Keep the same failure isolation as the redraw loop. A partial scan can
+    // still schedule the next boundary for every readable launcher instance.
+    for (provider in ScheduleWidgetProvider.widgetProviders) {
+        val ids = try {
+            idsForProvider(provider)
+        } catch (_: Exception) {
+            onIncomplete()
+            continue
+        }
+        val defaultType = ScheduleWidgetProvider.defaultType(provider.name)
+        for (id in ids) {
+            val type = try {
+                savedType(id, defaultType)
+            } catch (_: Exception) {
+                onIncomplete()
+                continue
+            }
+            add(widgetTypeForProvider(provider.name, type))
+        }
+    }
 }
 
 internal val projectedWidgetEventLists = listOf("today", "upcoming")
@@ -105,10 +124,17 @@ internal object ScheduleWidgetRefreshScheduler {
 
     private val alarmGate = WidgetPublicationGate()
 
-    fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()) =
-        alarmGate.publish(REQUEST_CODE, { prepareAlarm(context, referenceMillis) }, { it() })
+    fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()): Boolean {
+        var complete = true
+        alarmGate.publish(
+            REQUEST_CODE,
+            prepare = { prepareAlarm(context, referenceMillis) },
+            submit = { complete = it() },
+        )
+        return complete
+    }
 
-    private fun prepareAlarm(context: Context, referenceMillis: Long): () -> Unit {
+    private fun prepareAlarm(context: Context, referenceMillis: Long): () -> Boolean {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val operation = pendingIntent(context)
         val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
@@ -116,17 +142,17 @@ internal object ScheduleWidgetRefreshScheduler {
             ScheduleWidgetConfigureActivity.PREFERENCES,
             Context.MODE_PRIVATE,
         )
+        var scanComplete = true
         val widgetTypes = installedWidgetTypes(
             idsForProvider = { widgetManager.getAppWidgetIds(android.content.ComponentName(context, it)) },
             savedType = { id, defaultType ->
                 widgetPreferences.getInt(ScheduleWidgetConfigureActivity.typeKey(id), defaultType)
             },
+            onIncomplete = { scanComplete = false },
         )
-        if (widgetTypes.isEmpty()) {
-            return { manager.cancel(operation) }
-        }
-        val snapshot = context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
-            .getString("schedule_snapshot_v1", null)
+        val snapshot = if (widgetTypes.isEmpty()) null else
+            context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
+                .getString("schedule_snapshot_v1", null)
         val boundary = snapshot
             ?.let(::projectedWidgetIntervals)
             ?.let {
@@ -137,14 +163,17 @@ internal object ScheduleWidgetRefreshScheduler {
                 )
             }
 
-        if (boundary == null) {
-            return { manager.cancel(operation) }
+        return {
+            if (boundary != null) {
+                // Android can defer inexact alarms while idle. The provider's
+                // 30-minute update remains the fallback on restricted devices.
+                manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation)
+            } else if (scanComplete) {
+                // An incomplete scan cannot prove the last widget was removed.
+                manager.cancel(operation)
+            }
+            scanComplete
         }
-
-        // Refresh at the next timed edge, countdown tick or local day boundary.
-        // Android can defer inexact alarms while idle; the provider's
-        // 30-minute update remains the fallback on battery-restricted devices.
-        return { manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation) }
     }
 
     private fun pendingIntent(context: Context) = PendingIntent.getBroadcast(
@@ -192,11 +221,13 @@ internal object ScheduleWidgetRefreshScheduler {
         } else {
             listOf({ ids })
         }
-        val complete = refreshWidgetBatch(
+        var alarmComplete = true
+        val redrawComplete = refreshWidgetBatch(
             targets = targets,
             update = { ScheduleWidgetViews.update(context, manager, it) },
-            reschedule = { reschedule(context, it) },
+            reschedule = { alarmComplete = reschedule(context, it) },
         )
+        val complete = redrawComplete && alarmComplete
         if (!complete) Log.w("StudyShiftWidget", "Widget refresh incomplete")
         return complete
     }
