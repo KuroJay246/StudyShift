@@ -133,6 +133,29 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun resizeDuringRemovalStillSchedulesAndDeletionDoesNotRedraw() {
+        val submitted = mutableListOf<Int>()
+        var alarmAttempts = 0
+        fun refresh(ids: IntArray) = refreshWidgetBatch(
+            targets = listOf({ ids }),
+            update = {
+                submitted.add(it)
+                error("launcher removed this instance during resize")
+            },
+            reschedule = {
+                alarmAttempts++
+                if (ids.isEmpty()) error("alarm service temporarily unavailable")
+            },
+        )
+
+        assertEquals(false, refresh(intArrayOf(7)))
+        assertEquals(1, alarmAttempts)
+        assertEquals(false, refresh(intArrayOf()))
+        assertEquals(2, alarmAttempts)
+        assertEquals(listOf(7), submitted)
+    }
+
+    @Test
     fun redrawReportsRejectedBoundaryWithoutRepeatingSuccessfulWrites() {
         val updated = mutableListOf<Int>()
         val complete = refreshWidgetBatch(
@@ -170,6 +193,25 @@ class WidgetRefreshScheduleTest {
             midnight,
             nextWidgetProjectionRefreshAt(listOf((midnight + 60000) to (midnight + 120000)), now, false, zone),
         )
+    }
+
+    @Test
+    fun nextWidgetSkipsMinuteTicksForStaticLabelsButKeepsTodayAndSplitCountdowns() {
+        val zone = ZoneId.of("America/New_York")
+        val now = epoch("2026-03-09T01:00:25Z")
+        val midnight = epoch("2026-03-09T04:00:00Z")
+        val active = (now - 60000L) to (now + 600000L)
+        val laterBlock = (now + 900000L) to (now + 1800000L)
+        val tomorrow = midnight to (midnight + 3600000L)
+        fun refresh(vararg slots: Pair<Long, Long>) =
+            nextWidgetProjectionRefreshAt(slots.asList(), now, true, zone)
+
+        assertEquals(midnight, refresh(tomorrow))
+        assertEquals(active.second, refresh(active))
+        assertEquals(active.second, refresh(active, tomorrow))
+        assertEquals(now + 35000L, refresh(laterBlock, tomorrow))
+        assertEquals(now + 35000L, refresh(active, laterBlock))
+        assertEquals(now + 10000L, refresh(active.first to (now + 10000L), laterBlock))
     }
 
     @Test

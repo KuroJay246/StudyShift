@@ -7,6 +7,19 @@ import org.junit.Test
 
 class MonthWidgetProjectionTest {
     @Test
+    fun savedMonthExpiresEvenWhenAgendaStillCoversTheNextMonth() {
+        val saved = LocalDate.of(2032, 12, 30)
+        val tomorrow = saved.plusDays(1)
+        val january = saved.plusDays(2)
+        fun stale(type: Int, day: LocalDate) =
+            isWidgetSnapshotStale(type, 8, day, saved, saved.plusDays(30))
+
+        assertEquals(false, stale(ScheduleWidgetConfigureActivity.TYPE_MONTH, tomorrow))
+        assertEquals(true, stale(ScheduleWidgetConfigureActivity.TYPE_MONTH, january))
+        assertEquals(false, stale(ScheduleWidgetConfigureActivity.TYPE_TODAY, january))
+    }
+
+    @Test
     fun monthGridStartsOnMondayAndPadsOutsideDates() {
         val cells = monthWidgetCells(2026, 3)
         assertEquals(42, cells.size)

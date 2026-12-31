@@ -13,7 +13,12 @@ internal fun nextWidgetProjectionRefreshAt(
 ): Long {
     val tomorrow = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().plusDays(1)
     val midnight = tomorrow.atStartOfDay(zone).toInstant().toEpochMilli()
-    val timed = nextWidgetRefreshAt(intervals, nowMillis, refreshCountdown)
+    // Only same-day future starts can show a minute countdown. Check every
+    // block because another installed widget may use a different filter.
+    val needsTicks = refreshCountdown && intervals.any { (start, _) ->
+        start > nowMillis && start < midnight
+    }
+    val timed = nextWidgetRefreshAt(intervals, nowMillis, needsTicks)
     return minOf(midnight, timed ?: midnight)
 }
 

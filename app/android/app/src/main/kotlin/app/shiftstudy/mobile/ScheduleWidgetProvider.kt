@@ -71,8 +71,10 @@ internal fun isWidgetSnapshotStale(
 ): Boolean =
     today.isBefore(coverageStart) || today.isAfter(coverageEnd) ||
         (schemaVersion < 5 && today != coverageStart) ||
-        // Only the agenda can roll forward from projected events. Work totals
-        // are a single Monday–Sunday aggregate calculated when Dart publishes.
+        // The rolling agenda can extend beyond the one calendar grid and
+        // the one Monday-to-Sunday work summary published by Dart.
+        (widgetType == ScheduleWidgetConfigureActivity.TYPE_MONTH &&
+            java.time.YearMonth.from(today) != java.time.YearMonth.from(coverageStart)) ||
         (widgetType == ScheduleWidgetConfigureActivity.TYPE_WORK_SUMMARY &&
             today.isAfter(coverageStart.plusDays(7L - coverageStart.dayOfWeek.value)))
 
@@ -197,7 +199,9 @@ open class ScheduleWidgetProvider : AppWidgetProvider() {
         newOptions: android.os.Bundle,
     ) {
         super.onAppWidgetOptionsChanged(context, manager, appWidgetId, newOptions)
-        ScheduleWidgetViews.update(context, manager, appWidgetId)
+        // A resize can race with launcher removal. Keep the next boundary
+        // even when this instance no longer accepts a view.
+        ScheduleWidgetRefreshScheduler.refreshAndReschedule(context, intArrayOf(appWidgetId))
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -214,7 +218,9 @@ open class ScheduleWidgetProvider : AppWidgetProvider() {
                 editor.remove(ScheduleWidgetConfigureActivity.typeKey(widgetId))
             }
         }.apply()
-        ScheduleWidgetRefreshScheduler.reschedule(context)
+        // Re-evaluate the shared alarm without redrawing deleted IDs or
+        // allowing a rejected alarm request to escape the receiver.
+        ScheduleWidgetRefreshScheduler.refreshAndReschedule(context, intArrayOf())
         super.onDeleted(context, appWidgetIds)
     }
 
