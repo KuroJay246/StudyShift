@@ -27,10 +27,28 @@ internal fun hasCountdownWidget(widgetTypes: Collection<Int>): Boolean =
 
 // A failed lookup does not prove a countdown was removed. Keep uncertainty
 // separate from the IDs we actually found, including on an empty scan.
-internal class WidgetScanStatus {
+internal class WidgetScanStatus(private val savedContent: (Int) -> Int? = { null }) {
     var complete = true
         private set
     private var countdownUnknown = false
+
+    private val nextFilters = mutableSetOf<Int>()
+
+    fun foundNext(provider: String, id: Int) {
+        try {
+            nextFilters.add(widgetContentForProvider(provider, savedContent(id)))
+        } catch (_: Exception) {
+            // Keep the known layout even when its filter cannot be read.
+            missing(ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT)
+        }
+    }
+
+    // Keep minute refreshes conservative for old snapshots and incomplete scans.
+    fun allowsCountdown(kind: String, fallbackKey: String? = null): Boolean =
+        countdownUnknown || nextFilters.isEmpty() || nextFilters.any { filter ->
+            if (fallbackKey != null) nextProjectionKey(filter) == fallbackKey
+            else kind.isBlank() || matchesWidgetContentFilter(filter, kind)
+        }
 
     fun missing(defaultType: Int) {
         complete = false
@@ -45,6 +63,7 @@ internal fun installedWidgetTypes(
     idsForProvider: (Class<out ScheduleWidgetProvider>) -> IntArray,
     savedType: (id: Int, defaultType: Int) -> Int,
     onIncomplete: (Int) -> Unit = {},
+    onNext: (String, Int) -> Unit = { _, _ -> },
 ): List<Int> = buildList {
     // Keep the same failure isolation as the redraw loop. A partial scan can
     // still schedule the next boundary for every readable launcher instance.
@@ -63,7 +82,9 @@ internal fun installedWidgetTypes(
                 onIncomplete(defaultType)
                 continue
             }
-            add(widgetTypeForProvider(provider.name, type))
+            val effectiveType = widgetTypeForProvider(provider.name, type)
+            add(effectiveType)
+            if (effectiveType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) onNext(provider.name, id)
         }
     }
 }
@@ -176,19 +197,24 @@ internal object ScheduleWidgetRefreshScheduler {
             ScheduleWidgetConfigureActivity.PREFERENCES,
             Context.MODE_PRIVATE,
         )
-        val scan = WidgetScanStatus()
+        val scan = WidgetScanStatus { id ->
+            widgetPreferences.getInt(
+                ScheduleWidgetConfigureActivity.contentKey(id), ScheduleWidgetConfigureActivity.CONTENT_ALL,
+            )
+        }
         val widgetTypes = installedWidgetTypes(
             idsForProvider = { widgetManager.getAppWidgetIds(android.content.ComponentName(context, it)) },
             savedType = { id, defaultType ->
                 widgetPreferences.getInt(ScheduleWidgetConfigureActivity.typeKey(id), defaultType)
             },
             onIncomplete = scan::missing,
+            onNext = scan::foundNext,
         )
         val snapshot = if (widgetTypes.isEmpty()) null else
             context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
                 .getString("schedule_snapshot_v1", null)
         val boundary = snapshot
-            ?.let(::projectedWidgetIntervals)
+            ?.let { projectedWidgetIntervals(it, scan) }
             ?.let {
                 it.next(
                     nowMillis = referenceMillis,
@@ -218,7 +244,7 @@ internal object ScheduleWidgetRefreshScheduler {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun projectedWidgetIntervals(snapshot: String): WidgetRefreshIntervals? =
+    private fun projectedWidgetIntervals(snapshot: String, scan: WidgetScanStatus): WidgetRefreshIntervals? =
         runCatching {
             val root = JSONObject(snapshot)
             val schema = root.optInt("schemaVersion")
@@ -228,17 +254,18 @@ internal object ScheduleWidgetRefreshScheduler {
                 LocalDate.parse(root.getString("localDate")),
                 LocalDate.parse(root.getString("throughDate")),
             )
-            fun collect(event: JSONObject, fallback: Boolean = false) {
+            fun collect(event: JSONObject, fallbackKey: String? = null) {
                 val values = event.optJSONArray("intervals") ?: return
                 val completed = event.optBoolean("isCompleted")
                 // Match Next's separate lookup for a preselected timed fallback.
-                val dayOff = !fallback && event.optBoolean("isDayOff")
+                val dayOff = fallbackKey == null && event.optBoolean("isDayOff")
+                val visible = scan.allowsCountdown(event.optString("kind"), fallbackKey)
                 for (index in 0 until values.length()) {
                     val interval = values.optJSONObject(index) ?: continue
                     val start = interval.optLong("startEpochMillis", Long.MIN_VALUE)
                     val end = interval.optLong("endEpochMillis", Long.MIN_VALUE)
                     if (start != Long.MIN_VALUE && end != Long.MIN_VALUE && end > start) {
-                        intervals.add(start, end, completed, dayOff)
+                        intervals.add(start, end, completed, dayOff, visible)
                     }
                 }
             }
@@ -250,7 +277,7 @@ internal object ScheduleWidgetRefreshScheduler {
             }
             val nextByFilter = root.optJSONObject("nextByFilter")
             nextByFilter?.keys()?.forEach { key ->
-                nextByFilter.optJSONObject(key)?.let { collect(it, fallback = true) }
+                nextByFilter.optJSONObject(key)?.let { collect(it, fallbackKey = key) }
             }
             intervals
         }.getOrNull()

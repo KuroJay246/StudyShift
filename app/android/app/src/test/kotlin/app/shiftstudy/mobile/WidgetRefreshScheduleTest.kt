@@ -12,6 +12,59 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun onlyVisibleNextKindsRequestMinuteTicksButAllKeepBoundaryAlarms() {
+        val now = epoch("2034-03-23T08:00:00Z")
+        val start = epoch("2034-03-23T16:00:00Z")
+        val day = LocalDate.parse("2034-03-23")
+        fun next(
+            kind: String,
+            withClass: Boolean = false,
+            missingClass: Boolean = false,
+            key: String? = null,
+            unreadable: Boolean = false,
+        ): Long? {
+            val scan = WidgetScanStatus {
+                if (unreadable) error("missing preference")
+                ScheduleWidgetConfigureActivity.CONTENT_WORK
+            }
+            val types = installedWidgetTypes(
+                idsForProvider = {
+                    when (it) {
+                        ScheduleWidgetProvider::class.java -> intArrayOf(7)
+                        TodayWidgetProvider::class.java -> intArrayOf(8)
+                        NextClassWidgetProvider::class.java -> when {
+                            missingClass -> error("unavailable provider")
+                            withClass -> intArrayOf(9)
+                            else -> intArrayOf()
+                        }
+                        else -> intArrayOf()
+                    }
+                },
+                savedType = { _, defaultType -> defaultType },
+                onIncomplete = scan::missing,
+                onNext = scan::foundNext,
+            )
+            val slots = WidgetRefreshIntervals(8, day, day)
+            slots.add(
+                start, start + 3_600_000L, completed = false, dayOff = false,
+                visibleToNext = scan.allowsCountdown(kind, key),
+            )
+            return slots.next(now, scan.needsCountdown(types), ZoneId.of("UTC"))
+        }
+
+        val tick = now + 60_000L
+        assertEquals(start, next("classSession"))
+        assertEquals(tick, next("work"))
+        assertEquals(tick, next("classSession", withClass = true))
+        assertEquals(start, next("deadline", withClass = true))
+        assertEquals(tick, next("classSession", missingClass = true))
+        assertEquals(tick, next("classSession", unreadable = true))
+        assertEquals(tick, next(""))
+        assertEquals(start, next("work", key = "all"))
+        assertEquals(tick, next("", key = "work"))
+    }
+
+    @Test
     fun completedAndDayOffIntervalsKeepEdgesWithoutRequestingMinuteTicks() {
         val zone = ZoneId.of("UTC")
         val now = epoch("2034-03-23T10:00:00Z")

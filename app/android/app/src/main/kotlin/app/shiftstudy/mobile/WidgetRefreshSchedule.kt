@@ -24,12 +24,12 @@ internal class WidgetRefreshIntervals(
     private val all = mutableListOf<Pair<Long, Long>>()
     private val countdowns = mutableListOf<Pair<Long, Long>>()
 
-    fun add(start: Long, end: Long, completed: Boolean, dayOff: Boolean) {
+    fun add(start: Long, end: Long, completed: Boolean, dayOff: Boolean, visibleToNext: Boolean = true) {
         val slot = start to end
         all.add(slot)
         // Keep every start/end for other layouts. Only Next needs minute
         // ticks, and it skips completed events and ordinary day-off rows.
-        if (!completed && !dayOff) countdowns.add(slot)
+        if (visibleToNext && !completed && !dayOff) countdowns.add(slot)
     }
 
     fun next(nowMillis: Long, refreshCountdown: Boolean, zone: ZoneId = ZoneId.systemDefault()): Long? {
