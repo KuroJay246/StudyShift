@@ -322,6 +322,35 @@ class PreferencesRepository {
         await database.setPreference('weather_location', json);
       });
 
+  // Weather should never be left half-enabled or following a different
+  // source when a place write fails. Keep the user's choice atomic.
+  Future<void> activateWeatherPlace(String json, {String? savedPlaces}) =>
+      database.transaction(() async {
+        if (savedPlaces != null) await setWeatherLocations(savedPlaces);
+        await setWeatherLocation(json);
+        await setWeatherEnabled(true);
+      });
+
+  Future<void> startFollowingWeather() => database.transaction(() async {
+    await setWeatherEnabled(true);
+    await setWeatherFollowLocation(true);
+  });
+
+  Future<void> removeWeatherPlace({
+    required String remainingPlaces,
+    required bool removesFixedArea,
+    required String? nextArea,
+  }) => database.transaction(() async {
+    await setWeatherLocations(remainingPlaces);
+    if (!removesFixedArea) return;
+    if (nextArea == null) {
+      await clearWeatherLocation();
+      await clearWeatherSnapshot();
+    } else {
+      await setWeatherLocation(nextArea, activate: false);
+    }
+  });
+
   Future<void> setWeatherLocations(String json) =>
       database.setPreference('weather_locations', json);
 

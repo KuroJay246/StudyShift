@@ -563,6 +563,20 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.shiftstudy/location")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "openAppSettings" -> {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
+                        )
+                        try {
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: ActivityNotFoundException) {
+                            result.success(false)
+                        } catch (_: SecurityException) {
+                            result.success(false)
+                        }
+                    }
                     "getApproximateLocation" -> requestApproximateLocation(result)
                     "requestFollowPermission" -> requestApproximateLocation(result, permissionOnly = true)
                     "getForegroundLocation" -> {

@@ -129,8 +129,25 @@ final weatherRepositoryProvider = Provider<WeatherRepository>(
 );
 
 final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
-  final preferences = await ref.watch(appPreferencesProvider.future);
-  if (!ref.mounted) return null;
+  // Display and unrelated planner settings should never request another
+  // device fix or replace an in-flight forecast for the same area.
+  final query = await ref.watch(
+    appPreferencesProvider.selectAsync(
+      (value) => (
+        enabled: value.weatherEnabled == true,
+        follow: value.weatherFollowLocation,
+        fixedArea: value.weatherFollowLocation
+            ? null
+            : value.weatherLocationJson,
+      ),
+    ),
+  );
+  if (!ref.mounted || !query.enabled) return null;
+  final preferences = AppPreferences(
+    weatherEnabled: query.enabled,
+    weatherFollowLocation: query.follow,
+    weatherLocationJson: query.fixedArea,
+  );
   if (preferences.weatherEnabled == true && preferences.weatherFollowLocation) {
     final listener = AppLifecycleListener(onResume: () => ref.invalidateSelf());
     ref.onDispose(listener.dispose);

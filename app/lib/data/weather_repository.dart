@@ -151,46 +151,52 @@ class WeatherRepository {
     final place = _decodePlace(appPreferences.weatherLocationJson);
     if (place == null) return null;
 
+    bool stillSelected(AppPreferences current) =>
+        current.weatherEnabled == true &&
+        !current.weatherFollowLocation &&
+        current.weatherLocationJson == appPreferences.weatherLocationJson;
+
+    // A delayed refresh may still carry settings captured before opt-out.
+    if (!stillSelected(await preferences.load())) return null;
+
+    final WeatherSnapshot snapshot;
     try {
-      final snapshot = await service.currentWeather(place);
-      final fetchedAt = DateTime.now();
-      final current = await preferences.load();
-      if (current.weatherEnabled != true ||
-          current.weatherFollowLocation ||
-          current.weatherLocationJson != appPreferences.weatherLocationJson) {
-        return null;
-      }
-      await preferences.setWeatherSnapshot(
-        jsonEncode({
-          'place': {
-            'name': place.name,
-            'label': place.label,
-            'latitude': place.latitude,
-            'longitude': place.longitude,
-          },
-          'snapshot': snapshot.toJson(),
-          'fetchedAt': fetchedAt.toIso8601String(),
-        }),
-      );
-      return WeatherReading(
-        place: place,
-        snapshot: snapshot,
-        fetchedAt: fetchedAt,
-        isCached: false,
-      );
+      snapshot = await service.currentWeather(place);
     } on Object {
-      // Saving a forecast does not invalidate the settings provider. Read
-      // the latest successful snapshot even when settings haven't changed.
+      // Only a failed fetch can fall back to a saved, matching forecast.
       final current = await preferences.load();
-      if (current.weatherEnabled != true ||
-          current.weatherFollowLocation ||
-          current.weatherLocationJson != appPreferences.weatherLocationJson) {
-        return null;
-      }
+      if (!stillSelected(current)) return null;
       final cached = _decodeSnapshot(current.weatherSnapshotJson);
       if (cached != null && _samePlace(cached.place, place)) return cached;
       throw const WeatherUnavailableException();
     }
+
+    final fetchedAt = DateTime.now();
+    try {
+      // Keep selection validation and cache replacement atomic. The network
+      // request has already completed outside the transaction.
+      final saved = await preferences.database.transaction(() async {
+        if (!stillSelected(await preferences.load())) return false;
+        await preferences.setWeatherSnapshot(
+          jsonEncode({
+            'place': encodeWeatherPlace(place),
+            'snapshot': snapshot.toJson(),
+            'fetchedAt': fetchedAt.toIso8601String(),
+          }),
+        );
+        return true;
+      });
+      if (!saved) return null;
+    } on Object {
+      // A failed optional cache write must not mask the live result.
+      if (!stillSelected(await preferences.load())) return null;
+    }
+    return WeatherReading(
+      place: place,
+      snapshot: snapshot,
+      fetchedAt: fetchedAt,
+      isCached: false,
+    );
   }
 
   WeatherPlace? _decodePlace(String? value) {

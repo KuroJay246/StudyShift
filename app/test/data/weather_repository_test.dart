@@ -140,6 +140,35 @@ void main() {
     expect(saved.weatherSnapshotJson, contains('29.0'));
   });
 
+  test(
+    'stale fixed settings respect a later weather opt-out before fetch',
+    () async {
+      await configure(enabled: true);
+      final previous = await preferences.load();
+      await preferences.setWeatherEnabled(false);
+      expect(await repository.load(previous), isNull);
+      expect(service.requestCount, 0);
+    },
+  );
+
+  test(
+    'cache write failure keeps the fresh forecast for the same place',
+    () async {
+      await configure(enabled: true);
+      final interrupted = WeatherRepository(
+        preferences: _CacheInterrupted(database),
+        service: service,
+      );
+      final settings = await preferences.load();
+      final reading = await interrupted.load(settings);
+      expect(reading?.isCached, isFalse);
+      expect(reading?.snapshot, same(snapshot));
+      expect((await preferences.load()).weatherSnapshotJson, isNull);
+      await preferences.setWeatherEnabled(false);
+      expect(await interrupted.load(settings), isNull);
+    },
+  );
+
   test('a stale request cannot replace the new area cache', () async {
     await configure(enabled: true);
     final old = await preferences.load();
@@ -264,6 +293,15 @@ void main() {
       expect(service.requestCount, 0);
     },
   );
+}
+
+class _CacheInterrupted extends PreferencesRepository {
+  _CacheInterrupted(super.database);
+
+  @override
+  Future<void> setWeatherSnapshot(String json) async {
+    throw StateError('Synthetic interrupted cache write');
+  }
 }
 
 class _FakeWeatherService extends OpenMeteoWeatherService {

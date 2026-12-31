@@ -107,15 +107,22 @@ class _TodayPageState extends ConsumerState<TodayPage>
   }
 
   Future<void> _persistWeatherPlace(WeatherPlace place) async {
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
-      await ref
+      await container
           .read(preferencesRepositoryProvider)
           .setWeatherLocation(jsonEncode(encodeWeatherPlace(place)));
-      if (!mounted) return;
-      ref.invalidate(appPreferencesProvider);
-      _invalidateWeatherReading();
+      container.invalidate(appPreferencesProvider);
     } on Object {
-      if (mounted) setState(() => _pendingWeatherPlace = null);
+      if (!mounted || _pendingWeatherPlace != place) return;
+      setState(() => _pendingWeatherPlace = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not save this weather location. Swipe to try again.',
+          ),
+        ),
+      );
     }
   }
 
@@ -180,17 +187,17 @@ class _TodayPageState extends ConsumerState<TodayPage>
   }
 
   Future<void> _refreshToday() async {
-    final refreshedSchedule = ref.refresh(scheduleItemsProvider.future);
-    await refreshedSchedule;
-    final preferences = await ref.read(appPreferencesProvider.future);
-    if (preferences.weatherEnabled != true) return;
-    _lastWeatherRefreshAttempt = _now();
-    final refreshedWeather = ref.refresh(weatherReadingProvider.future);
     try {
+      final refreshedSchedule = ref.refresh(scheduleItemsProvider.future);
+      await refreshedSchedule;
+      if (!mounted) return;
+      final preferences = await ref.read(appPreferencesProvider.future);
+      if (!mounted || preferences.weatherEnabled != true) return;
+      _lastWeatherRefreshAttempt = _now();
+      final refreshedWeather = ref.refresh(weatherReadingProvider.future);
       await refreshedWeather;
     } on Object {
-      // The provider keeps the weather error state, while the rest of the
-      // schedule refresh remains successful and the details sheet can retry.
+      // The individual providers surface their own retry states.
     }
   }
 
@@ -539,7 +546,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       loading: () => const _WeatherLoadingSummary(),
                       error: (error, _) {
                         if (following && error is PlatformException) {
-                          return _LocationUnavailableSummary(
+                          return _WeatherUnavailableSummary(
                             onRetry: _invalidateWeatherReading,
                             onChoose: () => _openWeatherSettings(context),
                           );
@@ -551,7 +558,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         }
                         return _WeatherUnavailableSummary(
                           placeName: activeWeatherPlace?.name ?? 'Current area',
-                          onTap: _invalidateWeatherReading,
+                          onRetry: _invalidateWeatherReading,
+                          onChoose: () => _openWeatherSettings(context),
                         );
                       },
                       data: (reading) => reading == null
@@ -562,26 +570,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                               reading: reading,
                               places: weatherPlaces,
                               onPlaceChanged: _selectWeatherPlace,
-                              onTap: () => showModalBottomSheet<void>(
-                                context: context,
-                                isScrollControlled: true,
-                                showDragHandle: true,
-                                builder: (context) => SafeArea(
-                                  child: SingleChildScrollView(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      16,
-                                      0,
-                                      16,
-                                      20,
-                                    ),
-                                    child: _WeatherSummaryCard(
-                                      reading: reading,
-                                      use24Hour: use24,
-                                      onRefresh: _invalidateWeatherReading,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              onTap: () => _openWeatherDetails(context, use24),
                             ),
                     )
             : null;
@@ -598,21 +587,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                 places: weatherPlaces,
                 use24Hour: use24,
                 onPlaceChanged: _selectWeatherPlace,
-                onTap: () => showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  showDragHandle: true,
-                  builder: (context) => SafeArea(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      child: _WeatherSummaryCard(
-                        reading: weatherReadingValue,
-                        use24Hour: use24,
-                        onRefresh: _invalidateWeatherReading,
-                      ),
-                    ),
-                  ),
-                ),
+                onTap: () => _openWeatherDetails(context, use24),
               )
             : null;
 
@@ -841,6 +816,72 @@ class _TodayPageState extends ConsumerState<TodayPage>
 
   String _greeting(int localHour, bool? isDay) =>
       greetingForWeather(localHour: localHour, isDay: isDay);
+
+  void _openWeatherDetails(BuildContext context, bool use24Hour) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: Consumer(
+            builder: (_, sheetRef, _) {
+              final forecast = sheetRef.watch(weatherReadingProvider);
+              void retry() {
+                if (mounted) _lastWeatherRefreshAttempt = _now();
+                sheetRef.invalidate(weatherReadingProvider);
+              }
+
+              void chooseLocation() {
+                Navigator.pop(sheet);
+                if (context.mounted) _openWeatherSettings(context);
+              }
+
+              return forecast.when(
+                skipLoadingOnRefresh: !forecast.hasError,
+                loading: () => const _WeatherLoadingSummary(),
+                error: (error, _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      error is PlatformException
+                          ? 'Location unavailable'
+                          : 'Weather unavailable',
+                      style: Theme.of(sheet).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      children: [
+                        FilledButton.tonal(
+                          onPressed: retry,
+                          child: const Text('Retry'),
+                        ),
+                        TextButton(
+                          onPressed: chooseLocation,
+                          child: const Text('Choose location'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                data: (reading) => reading == null
+                    ? _WeatherSetupSummary(onTap: chooseLocation)
+                    : _WeatherSummaryCard(
+                        reading: reading,
+                        use24Hour: use24Hour,
+                        onRefresh: forecast.isLoading ? null : retry,
+                      ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
   void _openWeatherSettings(BuildContext context) {
     Navigator.of(context).push(
@@ -1112,8 +1153,6 @@ class _TodayWeatherCaption extends StatelessWidget {
                   if (reading.isCached)
                     Text(
                       'Saved weather · may be out of date',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -1227,12 +1266,14 @@ class _WeatherSetupSummary extends StatelessWidget {
   );
 }
 
-class _LocationUnavailableSummary extends StatelessWidget {
-  const _LocationUnavailableSummary({
+class _WeatherUnavailableSummary extends StatelessWidget {
+  const _WeatherUnavailableSummary({
+    this.placeName,
     required this.onRetry,
     required this.onChoose,
   });
 
+  final String? placeName;
   final VoidCallback onRetry;
   final VoidCallback onChoose;
 
@@ -1244,7 +1285,11 @@ class _LocationUnavailableSummary extends StatelessWidget {
         child: TextButton.icon(
           onPressed: onRetry,
           icon: const Icon(Icons.refresh_rounded),
-          label: const Text('Location unavailable · Retry'),
+          label: Text(
+            placeName == null
+                ? 'Location unavailable · Retry'
+                : 'Weather unavailable · $placeName',
+          ),
         ),
       ),
       IconButton(
@@ -1253,23 +1298,6 @@ class _LocationUnavailableSummary extends StatelessWidget {
         icon: const Icon(Icons.location_on_outlined),
       ),
     ],
-  );
-}
-
-class _WeatherUnavailableSummary extends StatelessWidget {
-  const _WeatherUnavailableSummary({
-    required this.placeName,
-    required this.onTap,
-  });
-
-  final String placeName;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => TextButton.icon(
-    onPressed: onTap,
-    icon: const Icon(Icons.cloud_off_outlined),
-    label: Text('Weather unavailable · $placeName'),
   );
 }
 
@@ -1282,7 +1310,7 @@ class _WeatherSummaryCard extends StatelessWidget {
 
   final WeatherReading reading;
   final bool use24Hour;
-  final VoidCallback onRefresh;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
@@ -1303,13 +1331,13 @@ class _WeatherSummaryCard extends StatelessWidget {
       if (weather.precipitationProbability != null)
         'Rain ${weather.precipitationProbability}%',
       'Wind ${weather.windSpeedKmh.round()} km/h',
-    ].join('  ·  ');
+    ];
     final daylight = <String>[
       if (weather.sunrise != null)
         'Sunrise ${formatMinute(weather.sunrise!.hour * 60 + weather.sunrise!.minute, use24Hour: use24Hour)}',
       if (weather.sunset != null)
         'Sunset ${formatMinute(weather.sunset!.hour * 60 + weather.sunset!.minute, use24Hour: use24Hour)}',
-    ].join('  ·  ');
+    ];
 
     return Card(
       child: Padding(
@@ -1324,8 +1352,6 @@ class _WeatherSummaryCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     reading.place.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -1334,14 +1360,24 @@ class _WeatherSummaryCard extends StatelessWidget {
                 IconButton(
                   tooltip: 'Refresh weather',
                   onPressed: onRefresh,
-                  icon: const Icon(Icons.refresh_rounded),
+                  icon: onRefresh == null
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            semanticsLabel: 'Updating weather',
+                          ),
+                        )
+                      : const Icon(Icons.refresh_rounded),
                 ),
               ],
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
                     '${weather.temperatureC.round()}°',
@@ -1349,33 +1385,34 @@ class _WeatherSummaryCard extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          weatherDescription(weather.weatherCode),
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        Text(
-                          'Feels like ${weather.apparentTemperatureC.round()}°C',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        weatherDescription(weather.weatherCode),
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      Text(
+                        'Feels like ${weather.apparentTemperatureC.round()}°C',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-            if (secondary.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(secondary, style: theme.textTheme.bodySmall),
-            ],
-            if (daylight.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(daylight, style: theme.textTheme.bodySmall),
-            ],
+            for (final group in [secondary, daylight])
+              if (group.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 4,
+                  children: [
+                    for (final value in group)
+                      Text(value, style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ],
             if (weather.hourlyForecast.isNotEmpty) ...[
               const SizedBox(height: 16),
               Text(
@@ -1385,14 +1422,10 @@ class _WeatherSummaryCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 8),
-              SizedBox(
-                height: 102,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: weather.hourlyForecast.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    final forecast = weather.hourlyForecast[index];
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: weather.hourlyForecast.map((forecast) {
                     final forecastIcon = weatherIconFor(
                       code: forecast.weatherCode,
                       isDay: forecast.isDay,
@@ -1405,17 +1438,19 @@ class _WeatherSummaryCard extends StatelessWidget {
                       isDark: Theme.of(context).brightness == Brightness.dark,
                     );
                     return Container(
-                      width: 82,
+                      constraints: const BoxConstraints(minWidth: 82),
+                      margin: const EdgeInsetsDirectional.only(end: 8),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 7,
                       ),
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainerLow,
+                        color: theme.colorScheme.surfaceContainerHigh,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Column(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 4,
                         children: [
                           Text(
                             formatMinute(
@@ -1423,8 +1458,6 @@ class _WeatherSummaryCard extends StatelessWidget {
                                   forecast.localTime.minute,
                               use24Hour: use24Hour,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelSmall,
                           ),
                           Icon(forecastIcon, color: forecastColor, size: 20),
@@ -1436,14 +1469,12 @@ class _WeatherSummaryCard extends StatelessWidget {
                           ),
                           Text(
                             'Rain ${forecast.precipitationProbability}%',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelSmall,
                           ),
                         ],
                       ),
                     );
-                  },
+                  }).toList(),
                 ),
               ),
             ],

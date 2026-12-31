@@ -28,28 +28,32 @@ class _TestTimeZone implements DeviceTimeZone {
   Future<String> getLocalIanaId() async => 'America/Barbados';
 }
 
-WeatherReading _weatherReading(DateTime now, {double temperatureC = 29}) =>
-    WeatherReading(
-      place: const WeatherPlace(
-        name: 'Bridgetown',
-        label: 'Bridgetown, Barbados',
-        latitude: 13.1,
-        longitude: -59.6,
-      ),
-      snapshot: WeatherSnapshot(
-        observedAt: now,
-        temperatureC: temperatureC,
-        apparentTemperatureC: 33,
-        windSpeedKmh: 18,
-        precipitationProbability: 40,
-        weatherCode: 2,
-        isDay: true,
-        sunrise: null,
-        sunset: null,
-      ),
-      fetchedAt: now,
-      isCached: false,
-    );
+WeatherReading _weatherReading(
+  DateTime now, {
+  double temperatureC = 29,
+  List<HourlyWeatherForecast> hourly = const [],
+}) => WeatherReading(
+  place: const WeatherPlace(
+    name: 'Bridgetown',
+    label: 'Bridgetown, Barbados',
+    latitude: 13.1,
+    longitude: -59.6,
+  ),
+  snapshot: WeatherSnapshot(
+    observedAt: now,
+    hourlyForecast: hourly,
+    temperatureC: temperatureC,
+    apparentTemperatureC: 33,
+    windSpeedKmh: 18,
+    precipitationProbability: 40,
+    weatherCode: 2,
+    isDay: true,
+    sunrise: null,
+    sunset: null,
+  ),
+  fetchedAt: now,
+  isCached: false,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -89,6 +93,88 @@ void main() {
     expect(greetingForWeather(localHour: 19, isDay: true), 'Good Evening');
     expect(greetingForWeather(localHour: 10, isDay: false), 'Goodnight');
   });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('Open forecast refreshes and recovers at scale $scale', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 700);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final now = DateTime(2034, 4, 5, 10);
+      var requests = 0;
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWith((ref) {
+              ref.onDispose(database.close);
+              return database;
+            }),
+            deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+            appPreferencesProvider.overrideWith(
+              (ref) async => const AppPreferences(weatherEnabled: true),
+            ),
+            weatherReadingProvider.overrideWith((ref) async {
+              requests++;
+              if (requests == 3) throw StateError('Offline');
+              return _weatherReading(
+                now,
+                temperatureC: 20.0 + requests,
+                hourly: [
+                  HourlyWeatherForecast(
+                    localTime: now.add(const Duration(hours: 1)),
+                    temperatureC: 17,
+                    weatherCode: 2,
+                    isDay: true,
+                    windSpeedKmh: 12,
+                    precipitationProbability: 100,
+                  ),
+                ],
+              );
+            }),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: TodayPage(
+              selectedDay: CivilDate.fromDateTime(now),
+              clock: () => now,
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('today-weather-place-pager')));
+      await tester.pumpAndSettle();
+      Finder inSheet(String text) => find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text(text),
+      );
+      expect(inSheet('21°'), findsOneWidget);
+      expect(inSheet('Rain 100%'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('Refresh weather'));
+      await tester.pumpAndSettle();
+      expect(inSheet('22°'), findsOneWidget);
+      await tester.tap(find.byTooltip('Refresh weather'));
+      await tester.pumpAndSettle();
+      expect(inSheet('22°'), findsNothing);
+      await tester.tap(inSheet('Retry'));
+      await tester.pumpAndSettle();
+      expect(inSheet('24°'), findsOneWidget);
+      expect(requests, 4);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Today labels cached weather in the visible summary', (
     tester,
@@ -1585,6 +1671,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Weather unavailable · Bridgetown'), findsOneWidget);
+      expect(
+        find.byTooltip('Choose a weather location').hitTestable(),
+        findsOneWidget,
+      );
       expect(find.text('Set up weather'), findsNothing);
       await tester.tap(find.textContaining('Weather unavailable'));
       await tester.pumpAndSettle();

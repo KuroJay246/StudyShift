@@ -20,6 +20,17 @@ class ApproximateWeatherLocationBridge {
     }
   }
 
+  /// Opens this installation's Android app info without requesting access.
+  Future<bool> openAppSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openAppSettings') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   Future<void> requestFollowPermission() async {
     await _channel.invokeMethod<void>('requestFollowPermission');
   }

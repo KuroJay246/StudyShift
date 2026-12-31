@@ -49,8 +49,187 @@ class _WeatherService extends OpenMeteoWeatherService {
   }
 }
 
+class _InterruptedWeatherPreferences extends PreferencesRepository {
+  _InterruptedWeatherPreferences(super.database);
+
+  final release = Completer<void>();
+  int writes = 0;
+
+  @override
+  Future<void> setWeatherEnabled(bool value) async {
+    writes++;
+    await release.future;
+    if (value) throw StateError('Synthetic interrupted write');
+    await super.setWeatherEnabled(value);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('display changes leave the current location fix running', (
+    tester,
+  ) async {
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final fix = Completer<Map<String, Object?>>();
+    var fixes = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      fixes++;
+      if (!fix.isCompleted) return fix.future;
+      return {'latitude': 46, 'longitude': 12, 'areaName': 'Lake'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final prefs = PreferencesRepository(database);
+    await prefs.setWeatherEnabled(true);
+    await prefs.setWeatherFollowLocation(true);
+    final service = _WeatherService();
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        openMeteoWeatherServiceProvider.overrideWithValue(service),
+      ],
+    );
+    addTearDown(database.close);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(fixes, 1);
+    await prefs.setWeatherMetric(WeatherMetric.windSpeed, true);
+    container.invalidate(appPreferencesProvider);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    fix.complete({'latitude': 46, 'longitude': 12, 'areaName': 'Lake'});
+    await tester.pumpAndSettle();
+    expect(fixes, 1);
+    expect(service.forecasts, 1);
+    await tester.tap(find.byTooltip('Refresh forecast'));
+    await tester.pumpAndSettle();
+    expect(fixes, 2);
+    expect(service.forecasts, 2);
+  });
+
+  testWidgets(
+    'interrupted fixed weather activation preserves the previous area',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final prefs = _InterruptedWeatherPreferences(database)
+        ..release.complete();
+      const first =
+          '{"name":"West","label":"West","latitude":40,"longitude":10}';
+      const second =
+          '{"name":"East","label":"East","latitude":40,"longitude":11}';
+      await prefs.setWeatherLocation(first);
+      await prefs.setWeatherLocations('[$first,$second]');
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            preferencesRepositoryProvider.overrideWithValue(prefs),
+            openMeteoWeatherServiceProvider.overrideWithValue(
+              _WeatherService(),
+            ),
+          ],
+          child: const MaterialApp(home: WeatherSettingsPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('East'), 220);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('East'));
+      await tester.pumpAndSettle();
+      expect(prefs.writes, 1);
+      expect((await prefs.load()).weatherLocationJson, first);
+      expect((await prefs.load()).weatherEnabled, isNot(true));
+    },
+  );
+
+  testWidgets('weather switch finishes once after leaving the screen', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await PreferencesRepository(database).setWeatherEnabled(true);
+    final prefs = _InterruptedWeatherPreferences(database);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        preferencesRepositoryProvider.overrideWithValue(prefs),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.text('Show weather on Today');
+    await tester.tap(toggle);
+    await tester.pump();
+    await tester.tap(toggle);
+    await tester.pumpWidget(const SizedBox.shrink());
+    prefs.release.complete();
+    await tester.pumpAndSettle();
+    expect(prefs.writes, 1);
+    expect(tester.takeException(), isNull);
+    expect(
+      (await container.read(appPreferencesProvider.future)).weatherEnabled,
+      isFalse,
+    );
+  });
+
+  testWidgets('same area retry recovers a failed fixed forecast', (
+    tester,
+  ) async {
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => {'latitude': 46, 'longitude': 12, 'areaName': 'Lake'},
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final service = _WeatherService()..failForecast = true;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          openMeteoWeatherServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> selectLocation() async {
+      final use = find.text('Use my location');
+      await tester.ensureVisible(use);
+      await tester.tap(use);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use location'));
+      await tester.pumpAndSettle();
+    }
+
+    await selectLocation();
+    expect(service.forecasts, 1);
+    service.failForecast = false;
+    await selectLocation();
+    expect(service.forecasts, 2);
+    expect(find.textContaining('Updated ·'), findsOneWidget);
+  });
 
   testWidgets('weather starts offline until a place is searched and selected', (
     tester,
@@ -386,6 +565,56 @@ void main() {
     expect(service.forecasts, 1);
     expect(find.text('Current area unavailable'), findsOneWidget);
   });
+
+  testWidgets(
+    'permission denial offers an explicit route to Android settings',
+    (tester) async {
+      const channel = MethodChannel('app.shiftstudy/location');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'openAppSettings') return false;
+        throw PlatformException(code: 'location_permission_denied');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: WeatherSettingsPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Follow my location'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Follow location'));
+      await tester.pumpAndSettle();
+      expect(calls, ['requestFollowPermission']);
+      final settings = find.text('Open app settings');
+      await tester.scrollUntilVisible(settings, 140, maxScrolls: 6);
+      expect(settings, findsOneWidget);
+      await tester.pumpAndSettle();
+      await tester.tap(settings);
+      await tester.pumpAndSettle();
+      expect(calls, ['requestFollowPermission', 'openAppSettings']);
+      expect(find.textContaining('Permissions'), findsOneWidget);
+      expect(
+        (await PreferencesRepository(database).load()).weatherFollowLocation,
+        isFalse,
+      );
+    },
+  );
 
   testWidgets('retry clears the previous location error while following', (
     tester,

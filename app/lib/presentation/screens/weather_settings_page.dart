@@ -28,6 +28,38 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   bool _saving = false;
   String? _message;
   String? _oneTimeError;
+  bool _permissionDenied = false;
+
+  Future<void> _openAppSettings() async {
+    final opened = await ref
+        .read(approximateWeatherLocationProvider)
+        .openAppSettings();
+    if (!mounted) return;
+    if (!opened) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'In Android settings, find StudyShift and choose Permissions → Location.',
+          ),
+        ),
+      );
+    } else if (_permissionDenied) {
+      // Returning from app info never opts the user into following.
+      setState(() {
+        _permissionDenied = false;
+        _oneTimeError = null;
+      });
+    }
+  }
+
+  Widget _settingsLink() => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: TextButton.icon(
+      onPressed: _saving ? null : _openAppSettings,
+      icon: const Icon(Icons.settings_outlined),
+      label: const Text('Open app settings'),
+    ),
+  );
 
   @override
   void dispose() {
@@ -54,7 +86,9 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     final enabled = preferences?.weatherEnabled == true;
     final locationJson = preferences?.weatherLocationJson;
     final following = enabled && preferences?.weatherFollowLocation == true;
-    final savedPlaces = _savedPlaces(preferences);
+    final savedPlaces = preferences == null
+        ? const <WeatherPlace>[]
+        : weatherPlacesFor(preferences);
     final reading = enabled && (following || locationJson != null)
         ? ref.watch(weatherReadingProvider)
         : null;
@@ -76,6 +110,11 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     final locationGuidance = following && !checkingArea
         ? _locationGuidance(reading?.error)
         : null;
+    final deniedWhileFollowing = switch (reading?.error) {
+      PlatformException(code: 'location_permission_denied') =>
+        following && !checkingArea,
+      _ => false,
+    };
     final areaUnavailable = following
         ? locationGuidance != null
         : location == null;
@@ -102,14 +141,11 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
               value: enabled,
               onChanged: _saving
                   ? null
-                  : (value) async {
-                      setState(() => _oneTimeError = null);
-                      await ref
-                          .read(preferencesRepositoryProvider)
-                          .setWeatherEnabled(value);
-                      ref.invalidate(appPreferencesProvider);
-                      ref.invalidate(weatherReadingProvider);
-                    },
+                  : (value) => _savePreference(
+                      (repository) => repository.setWeatherEnabled(value),
+                      'Could not change weather. Try again.',
+                      clearLocationError: true,
+                    ),
             ),
           ),
           if (enabled && reading != null) ...[
@@ -130,6 +166,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                     ),
             ),
           ],
+          if (deniedWhileFollowing) _settingsLink(),
           const SizedBox(height: 20),
           _sectionHeading(context, 'Location'),
           Card(
@@ -209,7 +246,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   title: const Text('Search for a place'),
                   subtitle: const Text('Search by town or city'),
                   trailing: const Icon(Icons.add_rounded),
-                  onTap: _saving ? null : _search,
+                  onTap: _saving || _searching ? null : _search,
                 ),
                 const Divider(height: 1),
                 SwitchListTile.adaptive(
@@ -230,6 +267,10 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
+          if (!deniedWhileFollowing &&
+              _oneTimeError != null &&
+              _permissionDenied)
+            _settingsLink(),
           if (savedPlaces.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(
@@ -470,37 +511,43 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   }
 
   Future<void> _selectPlace(WeatherPlace place) async {
-    await _savePlace(place, activate: true);
-    if (mounted) setState(() => _places = const []);
+    if (_saving) return;
+    await _savePlace(place);
   }
 
-  Future<void> _savePlace(WeatherPlace place, {required bool activate}) async {
+  Future<void> _savePlace(WeatherPlace place) async {
+    final scope = ProviderScope.containerOf(context, listen: false);
     setState(() {
       _saving = true;
       _message = null;
       _oneTimeError = null;
     });
     try {
-      final repository = ref.read(preferencesRepositoryProvider);
-      final current = ref.read(appPreferencesProvider).value;
-      final places = _savedPlaces(current);
+      final repository = scope.read(preferencesRepositoryProvider);
+      final previous = await repository.load();
+      final places = weatherPlacesFor(previous);
+      final fixedArea = jsonEncode(encodeWeatherPlace(place));
       final next = [
         for (final saved in places)
           if (_placeKey(saved) != _placeKey(place)) saved,
         place,
       ];
-      await repository.setWeatherLocations(
-        jsonEncode(next.map(_placeToJson).toList()),
+      await repository.activateWeatherPlace(
+        fixedArea,
+        savedPlaces: jsonEncode(next.map(encodeWeatherPlace).toList()),
       );
-      if (activate) {
-        await repository.setWeatherLocation(jsonEncode(_placeToJson(place)));
+      scope.invalidate(appPreferencesProvider);
+      // Picking the same area again is an explicit retry, even when the
+      // stored location has not changed. Don't restart a pending fetch.
+      if (previous.weatherEnabled == true &&
+          !previous.weatherFollowLocation &&
+          previous.weatherLocationJson == fixedArea &&
+          !scope.read(weatherReadingProvider).isLoading) {
+        scope.invalidate(weatherReadingProvider);
       }
-      await repository.setWeatherEnabled(true);
-      ref.invalidate(appPreferencesProvider);
-      ref.invalidate(weatherReadingProvider);
       if (mounted) {
         setState(() => _places = const []);
-        if (activate) await _showForecast();
+        await _showForecast();
       }
     } on Object {
       if (mounted) {
@@ -552,24 +599,28 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       _oneTimeError = null;
     });
     try {
-      final repository = ref.read(preferencesRepositoryProvider);
+      final scope = ProviderScope.containerOf(context, listen: false);
+      final repository = scope.read(preferencesRepositoryProvider);
       if (follow) {
         await ref
             .read(approximateWeatherLocationProvider)
             .requestFollowPermission();
         if (!mounted) return;
-        await repository.setWeatherEnabled(true);
+        await repository.startFollowingWeather();
+      } else {
+        await repository.setWeatherFollowLocation(false);
       }
-      await repository.setWeatherFollowLocation(follow);
+      scope.invalidate(appPreferencesProvider);
+      if (mounted && follow) await _showForecast();
+    } on PlatformException catch (error) {
       if (mounted) {
-        ref.invalidate(appPreferencesProvider);
-        if (follow) await _showForecast();
-      }
-    } on PlatformException {
-      if (mounted) {
-        setState(
-          () => _message = 'Allow approximate location in Android settings or choose a fixed place.',
-        );
+        setState(() {
+          _permissionDenied = error.code == 'location_permission_denied';
+          _oneTimeError = _permissionDenied
+              ? 'Allow approximate location in Android settings or choose a fixed place.'
+              : _locationGuidance(error) ??
+                    'Could not change location following.';
+        });
       }
     } on Object {
       if (mounted) {
@@ -614,7 +665,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           .read(approximateWeatherLocationProvider)
           .currentPlace();
       if (!mounted) return;
-      await _savePlace(place, activate: true);
+      await _savePlace(place);
     } on PlatformException catch (error) {
       if (mounted) {
         final message = switch (error.code) {
@@ -628,105 +679,81 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
             'Could not use the device location. Choose a place manually '
                 'or try again.',
         };
-        setState(() => _oneTimeError = message);
+        setState(() {
+          _permissionDenied = error.code == 'location_permission_denied';
+          _oneTimeError = message;
+        });
       }
     } on FormatException {
       if (mounted) {
-        setState(
-          () => _oneTimeError =
+        setState(() {
+          _permissionDenied = false;
+          _oneTimeError =
               'The device returned an invalid location. '
-              'You can choose a place manually.',
-        );
+              'You can choose a place manually.';
+        });
       }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  Future<void> _activatePlace(WeatherPlace place) async {
+  Future<void> _savePreference(
+    Future<void> Function(PreferencesRepository repository) write,
+    String failure, {
+    bool clearLocationError = false,
+  }) async {
+    if (_saving) return;
+    final scope = ProviderScope.containerOf(context, listen: false);
     setState(() {
       _saving = true;
       _message = null;
-      _oneTimeError = null;
+      if (clearLocationError) _oneTimeError = null;
     });
     try {
-      final repository = ref.read(preferencesRepositoryProvider);
-      await repository.setWeatherLocation(jsonEncode(_placeToJson(place)));
-      await repository.setWeatherEnabled(true);
-      ref.invalidate(appPreferencesProvider);
-      ref.invalidate(weatherReadingProvider);
+      await write(scope.read(preferencesRepositoryProvider));
+      // A committed change must reach Today even after this route closes.
+      scope.invalidate(appPreferencesProvider);
     } on Object {
-      if (mounted) {
-        setState(() => _message = 'That place could not be selected.');
-      }
+      if (mounted) setState(() => _message = failure);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  Future<void> _removeSavedPlace(WeatherPlace place) async {
-    setState(() => _saving = true);
-    try {
-      final preferences = await ref.read(appPreferencesProvider.future);
-      final places = _savedPlaces(preferences)
-          .where((saved) => _placeKey(saved) != _placeKey(place))
-          .toList();
-      final repository = ref.read(preferencesRepositoryProvider);
-      await repository.setWeatherLocations(
-        jsonEncode(places.map(_placeToJson).toList()),
-      );
-      final active = _decodeSavedLocation(preferences.weatherLocationJson);
-      if (active != null && _placeKey(active) == _placeKey(place)) {
-        if (places.isEmpty) {
-          await repository.clearWeatherLocation();
-          await repository.clearWeatherSnapshot();
-        } else {
-          await repository.setWeatherLocation(
-            jsonEncode(_placeToJson(places.first)),
-            activate: false,
-          );
-        }
-      }
-      ref.invalidate(appPreferencesProvider);
-      ref.invalidate(weatherReadingProvider);
-    } on Object {
-      if (mounted) {
-        setState(() => _message = 'The saved place could not be removed.');
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
+  Future<void> _activatePlace(WeatherPlace place) => _savePreference(
+    (repository) =>
+        repository.activateWeatherPlace(jsonEncode(encodeWeatherPlace(place))),
+    'That place could not be selected.',
+    clearLocationError: true,
+  );
 
-  Future<void> _setMetric(WeatherMetric metric, bool value) async {
-    setState(() => _saving = true);
-    try {
-      await ref
-          .read(preferencesRepositoryProvider)
-          .setWeatherMetric(metric, value);
-      ref.invalidate(appPreferencesProvider);
-    } on Object {
-      if (mounted) {
-        setState(() => _message = 'The weather option could not be saved.');
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
+  Future<void> _removeSavedPlace(WeatherPlace place) => _savePreference((
+    repository,
+  ) async {
+    final preferences = await repository.load();
+    final places = weatherPlacesFor(preferences)
+        .where((saved) => _placeKey(saved) != _placeKey(place))
+        .toList();
+    final active = _decodeSavedLocation(preferences.weatherLocationJson);
+    await repository.removeWeatherPlace(
+      remainingPlaces: jsonEncode(places.map(encodeWeatherPlace).toList()),
+      removesFixedArea: active != null && _placeKey(active) == _placeKey(place),
+      nextArea: places.isEmpty
+          ? null
+          : jsonEncode(encodeWeatherPlace(places.first)),
+    );
+  }, 'The saved place could not be removed.');
 
-  Future<void> _setLayout(WeatherLayout value) async {
-    setState(() => _saving = true);
-    try {
-      await ref.read(preferencesRepositoryProvider).setWeatherLayout(value);
-      ref.invalidate(appPreferencesProvider);
-    } on Object {
-      if (mounted) {
-        setState(() => _message = 'The weather layout could not be saved.');
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
+  Future<void> _setMetric(WeatherMetric metric, bool value) => _savePreference(
+    (repository) => repository.setWeatherMetric(metric, value),
+    'The weather option could not be saved.',
+  );
+
+  Future<void> _setLayout(WeatherLayout value) => _savePreference(
+    (repository) => repository.setWeatherLayout(value),
+    'The weather option could not be saved.',
+  );
 
   Widget _metricSwitch(String title, WeatherMetric metric, bool value) =>
       SwitchListTile.adaptive(
@@ -741,74 +768,13 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     child: Text(title, style: Theme.of(context).textTheme.titleMedium),
   );
 
-  List<WeatherPlace> _savedPlaces(AppPreferences? preferences) {
-    final raw = preferences?.weatherLocationsJson;
-    if (raw != null) {
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          final places = decoded
-              .whereType<Map<String, dynamic>>()
-              .map(_decodePlaceMap)
-              .whereType<WeatherPlace>()
-              .toList();
-          final active = _decodeSavedLocation(preferences?.weatherLocationJson);
-          if (active != null &&
-              !places.any((p) => _placeKey(p) == _placeKey(active))) {
-            places.insert(0, active);
-          }
-          return places;
-        }
-      } on FormatException {
-        // A malformed optional place list falls back to the valid active place.
-      }
-    }
-    final legacy = _decodeSavedLocation(preferences?.weatherLocationJson);
-    return legacy == null ? const [] : [legacy];
-  }
-
-  WeatherPlace? _decodePlaceMap(Map<String, dynamic> value) {
-    if (value['name'] is! String ||
-        value['label'] is! String ||
-        value['latitude'] is! num ||
-        value['longitude'] is! num) {
-      return null;
-    }
-    return WeatherPlace(
-      name: value['name'] as String,
-      label: value['label'] as String,
-      latitude: (value['latitude'] as num).toDouble(),
-      longitude: (value['longitude'] as num).toDouble(),
-    );
-  }
-
-  Map<String, Object> _placeToJson(WeatherPlace place) => {
-    'name': place.name,
-    'label': place.label,
-    'latitude': place.latitude,
-    'longitude': place.longitude,
-  };
-
   String _placeKey(WeatherPlace place) =>
       '${place.latitude.toStringAsFixed(4)},${place.longitude.toStringAsFixed(4)}';
 
   WeatherPlace? _decodeSavedLocation(String? json) {
     if (json == null) return null;
     try {
-      final value = jsonDecode(json);
-      if (value is! Map<String, dynamic> ||
-          value['name'] is! String ||
-          value['label'] is! String ||
-          value['latitude'] is! num ||
-          value['longitude'] is! num) {
-        return null;
-      }
-      return WeatherPlace(
-        name: value['name'] as String,
-        label: value['label'] as String,
-        latitude: (value['latitude'] as num).toDouble(),
-        longitude: (value['longitude'] as num).toDouble(),
-      );
+      return decodeWeatherPlace(jsonDecode(json));
     } on FormatException {
       return null;
     }
