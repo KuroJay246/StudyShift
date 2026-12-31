@@ -3410,6 +3410,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               .putIfAbsent(parsed.code.trim().toUpperCase(), () => [])
               .add(parsed);
         }
+        // Structured rows can explicitly list separate assignments for the
+        // same shift. Conflicting scan readings must stay separate choices.
+        final structured = importFormat == 'csv-roster-table' ||
+            importFormat == 'xlsx-roster-table';
         for (final codeEntries in parsedByCode.values) {
           final uniqueEntries = <WorkCodeLegend>[];
           for (final entry in codeEntries) {
@@ -3418,21 +3422,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   _sameLegendWindows(known.timeWindows, entry.timeWindows) &&
                   known.employer.trim().toLowerCase() ==
                       entry.employer.trim().toLowerCase() &&
-                  _sameLegendAssignment(known, entry),
+                  _sameLegendAssignment(known, entry, structured: structured) &&
+                  (structured ||
+                      setEquals(_legendReferences(known), _legendReferences(entry))),
             );
             if (equivalentIndex >= 0) {
-              final known = uniqueEntries[equivalentIndex];
-              final references = [...known.flightIds];
-              for (final reference in entry.flightIds) {
-                if (!references.any(
-                  (saved) => saved.toLowerCase() == reference.toLowerCase(),
-                )) {
-                  references.add(reference);
-                }
+              if (structured) {
+                final known = uniqueEntries[equivalentIndex];
+                uniqueEntries[equivalentIndex] = known.copyWith(
+                  flightIds: {
+                    ..._legendReferences(known),
+                    ..._legendReferences(entry),
+                  }.toList(),
+                );
               }
-              uniqueEntries[equivalentIndex] = known.copyWith(
-                flightIds: references,
-              );
               continue;
             }
             uniqueEntries.add(entry);
@@ -3486,7 +3489,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 _sameLegendWindows(saved.timeWindows, imported.timeWindows) &&
                 saved.employer.trim().toLowerCase() ==
                     imported.employer.trim().toLowerCase() &&
-                _sameLegendAssignment(saved, imported) &&
+                _sameLegendAssignment(saved, imported, structured: structured) &&
                 setEquals(
                   _legendReferences(saved),
                   _legendReferences(imported),
@@ -4100,6 +4103,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           : preferredDefinition == null
           ? applicableDefinitions
           : [preferredDefinition];
+      final options = detectedConflicts.length > 1 ? detectedConflicts : candidates;
       if (candidates.isEmpty) {
         definition = await showDialog<WorkCodeLegend>(
           context: context,
@@ -4122,7 +4126,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             : await showDialog<WorkCodeLegend>(
                 context: context,
                 builder: (dialogContext) => SimpleDialog(
-                  title: Text('Choose a time for $dateLabel'),
+                  title: Text(
+                    options.every((item) => _sameLegendWindows(
+                      options.first.timeWindows, item.timeWindows,
+                    ))
+                        ? 'Choose an assignment for $dateLabel'
+                        : 'Choose a time for $dateLabel',
+                  ),
                   children: [
                     for (final option in candidates)
                       SimpleDialogOption(
@@ -4619,31 +4629,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return sha256.convert(utf8.encode(jsonEncode(reviewed))).toString();
   }
 
-  bool _sameLegendAssignment(WorkCodeLegend left, WorkCodeLegend right) {
-    String meaningWithoutReferences(WorkCodeLegend entry) {
-      var meaning = entry.assignmentDetails;
-      for (final reference in entry.flightIds) {
-        if (reference.trim().isNotEmpty) {
-          meaning = meaning.replaceAll(
-            RegExp(RegExp.escape(reference), caseSensitive: false),
+  bool _sameLegendAssignment(
+    WorkCodeLegend left,
+    WorkCodeLegend right, {
+    required bool structured,
+  }) {
+    String normalized(WorkCodeLegend entry) {
+      var details = entry.assignmentDetails;
+      if (structured) {
+        for (final reference in _legendReferences(entry)) {
+          details = details.replaceAll(
+            RegExp(r'\b' + RegExp.escape(reference) + r'\b', caseSensitive: false),
             ' ',
           );
         }
       }
-      return meaning
-          .replaceAll(
-            RegExp(
-              r'\b[A-Z]{1,3}\s*\d{2,6}(?:/\d{1,4})?\b',
-              caseSensitive: false,
-            ),
-            ' ',
-          )
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
-          .trim();
+      return details.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
     }
 
-    return meaningWithoutReferences(left) == meaningWithoutReferences(right);
+    return normalized(left) == normalized(right);
   }
 
   bool _isImportedWorkRow(_ImportRow row) {
@@ -6768,6 +6772,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final pendingRosterReviewCount = _unresolvedRosterCells
         .where((cell) => !cell.isResolved)
         .length;
+    final assignmentOnly = _rosterLegendConflicts.isNotEmpty &&
+        _rosterLegendConflicts.every((definition) {
+          final peers = _conflictingLegendPeers(definition);
+          return peers.isNotEmpty && peers.every(
+            (peer) => _sameLegendWindows(peer.timeWindows, definition.timeWindows),
+          );
+        });
     final reviewedDates =
         _unresolvedRosterCells.isNotEmpty && pendingRosterReviewCount == 0;
     // A selected row is a draft, not a promised write. Matches, coworker
@@ -6791,7 +6802,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             '${pendingRosterReviewCount == 1 ? 'needs' : 'need'} review',
       if (_rows.any((row) => row.ambiguousMatch)) 'Ambiguous saved matches',
       if (_rosterLegendConflicts.isNotEmpty && !reviewedDates)
-        'Multiple times for the same code',
+        assignmentOnly
+            ? 'Different assignments for the same hours'
+            : 'Conflicting shift definitions',
       if (hasAmbiguousOcrTime) 'Scanned code times need checking',
       if (_notices.isNotEmpty)
         '${_notices.length} other ${_notices.length == 1 ? 'item' : 'items'}',
@@ -6893,9 +6906,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                       child: Text(
-                        reviewedDates
-                            ? 'These time choices apply only to the dates shown.'
-                            : 'Select the correct hours for each date. The saved code stays unchanged.',
+                        assignmentOnly
+                            ? reviewedDates
+                                ? 'These assignments apply only to the dates shown.'
+                                : 'Check the assignment for each date. The hours match.'
+                            : reviewedDates
+                                ? 'These time choices apply only to the dates shown.'
+                                : 'Check the hours and assignment for each date. The saved code stays unchanged.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),

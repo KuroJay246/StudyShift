@@ -4,6 +4,110 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  group('legend observations', () {
+    const parser = RosterLegendImportParser();
+    OcrTextToken cell(
+      String text,
+      double x,
+      double y, [
+      RecognitionSource pass = RecognitionSource.pdfText,
+    ]) => OcrTextToken(
+      text: text,
+      left: x,
+      right: x + .11,
+      top: y,
+      bottom: y + .02,
+      source: pass,
+    );
+
+    final heading = cell('SHIFT LEGEND', .05, .10);
+    final common = [heading, cell('M6', .05, .2), cell('0800-1200', .20, .2)];
+    const scan = RecognitionSource.regionOcr;
+
+    test('lower code baseline after a short reference stays on its row', () {
+      final result = parser.detect([
+        heading,
+        cell('Q7', .05, .203),
+        cell('0800-1200', .20, .2),
+        cell('TX012', .40, .2),
+        cell('Dock', .55, .2),
+      ]);
+      expect(result.definitions.map((item) => item.code), ['Q7']);
+      expect(result.definitions.single.assignmentDetails, 'TX012 Dock');
+    });
+
+    test('one combined code cannot suppress another printed code', () {
+      final result = parser.detectWithSelectableFallback(
+        mergedTokens: [
+          ...common,
+          cell('Dock', .40, .2, scan),
+          cell('B8', .05, .4, scan),
+          cell('1200-1500', .20, .4, scan),
+        ],
+        selectableTokens: [
+          ...common,
+          cell('D4', .05, .3),
+          cell('1400-1600', .20, .3),
+        ],
+      );
+      expect(
+        result.definitions.map((d) => d.code),
+        unorderedEquals(['M6', 'B8', 'D4']),
+      );
+      expect(
+        result.definitions.singleWhere((d) => d.code == 'M6').assignmentDetails,
+        'Dock',
+      );
+    });
+
+    test('competing hours are alternatives, not a fabricated split', () {
+      final result = parser.detectWithSelectableFallback(
+        mergedTokens: [...common, cell('1800-2200', .20, .2, scan)],
+        selectableTokens: common,
+      );
+      expect(result.definitions, hasLength(2));
+      expect(
+        result.definitions.map((d) => d.timeWindows.single.startMinute),
+        unorderedEquals([480, 1080]),
+      );
+    });
+
+    test('disjoint fields remain one split with both references', () {
+      final printed = [...common, cell('TX012', .55, .2)];
+      final result = parser.detectWithSelectableFallback(
+        mergedTokens: [
+          ...printed,
+          cell('0800-1200', .20, .2, scan),
+          cell('1300-1600', .35, .2, scan),
+          cell('TX12', .70, .2, scan),
+        ],
+        selectableTokens: printed,
+      );
+      final split = result.definitions.single;
+      expect(split.timeWindows, hasLength(2));
+      expect(split.flightIds, ['TX012', 'TX12']);
+    });
+
+    test('preserves conflicting identifiers without combining operations', () {
+      for (final other in ['TX12', 'TX013', 'TX-012']) {
+        final printed = [...common, cell('TX012', .40, .2)];
+        final result = parser.detectWithSelectableFallback(
+          mergedTokens: [
+            ...printed,
+            cell(other, .40, .2, scan),
+            cell('Dock', .60, .2, scan),
+          ],
+          selectableTokens: printed,
+        );
+        expect(
+          result.definitions.map((d) => d.assignmentDetails),
+          unorderedEquals(['TX012 Dock', '$other Dock']),
+        );
+        expect(result.definitions.map((d) => d.id).toSet(), hasLength(2));
+      }
+    });
+  });
+
   test('OCR rule fragments stay out of the assignment label', () {
     OcrTextToken cell(String text, double left, double right, double y) =>
         OcrTextToken(

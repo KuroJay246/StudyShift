@@ -4862,6 +4862,7 @@ Taylor Reed
     WidgetTester tester, {
     required bool conflict,
     bool sameTimeDepartments = false,
+    String? alternateHours,
     bool savedEvening = false,
     String savedDetails = '',
     bool undated = false,
@@ -4967,7 +4968,7 @@ Taylor Reed
       if (conflict)
         for (final entry in [
           ('Q7', .642, .662),
-          (sameTimeDepartments ? '0630-0930 外来' : '1700-2100', .67, .78),
+          (alternateHours ?? (sameTimeDepartments ? '0630-0930 外来' : '1700-2100'), .67, .78),
         ])
           {
             'text': entry.$1,
@@ -5184,6 +5185,30 @@ Taylor Reed
       expect(saved.assignmentDetails, 'Warehouse');
     },
   );
+
+  for (final (left, right) in [('TX012', 'TX12'), ('TX-012', 'TX.012')]) {
+    testWidgets('same-time competing references $left and $right require review', (
+      tester,
+    ) async {
+      final database = await reviewQ7Roster(
+        tester,
+        conflict: true,
+        hours: '0630-0930 $left Dock',
+        alternateHours: '0630-0930 $right Dock',
+      );
+      expect(find.byTooltip('Review conflict for Q7'), findsNWidgets(2));
+      expect(find.textContaining('Different assignments for the same hours'), findsOneWidget);
+      await openQ7Choices(tester);
+      expect(find.textContaining('Choose an assignment for '), findsOneWidget);
+      for (final id in [left, right]) {
+        expect(
+          find.textContaining('Detected in this roster · Q7 · $id Dock'),
+          findsOneWidget,
+        );
+      }
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    });
+  }
 
   testWidgets(
     'same-time Unicode departments require separate assignment choices',

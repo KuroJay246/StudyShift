@@ -30,18 +30,59 @@ class _CombinedCodePrefix {
 class RosterLegendImportParser {
   const RosterLegendImportParser();
 
-  /// Prefer the combined observations, while retaining a positioned PDF text
-  /// legend if OCR noise prevents the combined pass from finding any codes.
+  /// Recover missing printed definitions independently. Keep complementary
+  /// observations, including a description present only in the visual pass.
   RosterLegendDetection detectWithSelectableFallback({
     required List<OcrTextToken> mergedTokens,
     required List<OcrTextToken> selectableTokens,
   }) {
-    final combined = detect(mergedTokens);
-    if (combined.definitions.isNotEmpty || selectableTokens.isEmpty) {
-      return combined;
+    if (selectableTokens.isEmpty || identical(mergedTokens, selectableTokens)) {
+      return detect(mergedTokens);
     }
-    final selectable = detect(selectableTokens);
-    return selectable.definitions.isNotEmpty ? selectable : combined;
+    final anchors = <WorkCodeLegend, OcrTextToken>{};
+    final combined = _detect(mergedTokens, '', anchors: anchors);
+    final printed = _detect(selectableTokens, 'printed-', anchors: anchors);
+    if (printed.definitions.isEmpty) return combined;
+    if (combined.definitions.isEmpty) return printed;
+
+    final byCode = <String, List<WorkCodeLegend>>{};
+    for (final entry in combined.definitions) {
+      (byCode[entry.code] ??= []).add(entry);
+    }
+    final recovered = <WorkCodeLegend>[];
+    for (final entry in printed.definitions) {
+      final present = byCode[entry.code]?.any((candidate) {
+        // Row indexes shift when a scan finds an extra line. A second
+        // interval can supplement a printed one only at the same position.
+        if (entry.timeWindows.length != candidate.timeWindows.length &&
+            !_sameField(anchors[entry]!, anchors[candidate]!)) {
+          return false;
+        }
+        if (!entry.timeWindows.every(candidate.timeWindows.contains)) {
+          return false;
+        }
+        // Extra observed words can lie between the printed words. Require
+        // whole tokens in order: a shorter identifier is never a prefix match.
+        final observed = candidate.assignmentDetails.toUpperCase().split(' ');
+        var next = 0;
+        for (final word in entry.assignmentDetails.toUpperCase().split(' ')) {
+          if (word.isEmpty) continue;
+          final index = observed.indexOf(word, next);
+          if (index < 0) return false;
+          next = index + 1;
+        }
+        return true;
+      });
+      if (present != true) {
+        recovered.add(entry);
+      }
+    }
+    if (recovered.isEmpty) return combined;
+    return RosterLegendDetection(
+      definitions: List.unmodifiable([...combined.definitions, ...recovered]),
+      hasLegendHeading: true,
+      ignoredRows: combined.ignoredRows,
+    );
   }
 
   static const _legendSectionHeadings = {
@@ -112,7 +153,14 @@ class RosterLegendImportParser {
     return !_unparsedTimeFragmentPattern.hasMatch(definition.assignmentDetails);
   }
 
-  RosterLegendDetection detect(List<OcrTextToken> tokens) {
+  RosterLegendDetection detect(List<OcrTextToken> tokens) =>
+      _detect(tokens, '');
+
+  RosterLegendDetection _detect(
+    List<OcrTextToken> tokens,
+    String prefix, {
+    Map<WorkCodeLegend, OcrTextToken>? anchors,
+  }) {
     if (tokens.length > 50000) {
       throw const FormatException(
         'The document contains too much text to review.',
@@ -162,18 +210,23 @@ class RosterLegendImportParser {
             // table, close to the page footer. Keep the explicit legend-heading
             // scope, but allow those bottom-of-page code rows to be collected.
             if (_centerY(row) - headerY > .95) break;
-            final parsed = _parseLegendRow(
-              _preferPrintedDescription(row),
-              headerLeft: headerLeft,
-              rowKey: column == 0
-                  ? '${pageEntry.key}-$rowIndex'
-                  : '${pageEntry.key}-c$column-$rowIndex',
-            );
-            if (parsed == null) {
-              if (_containsTimeRange(row)) ignoredRows++;
-              continue;
+            final key = column == 0
+                ? '${pageEntry.key}-$rowIndex'
+                : '${pageEntry.key}-c$column-$rowIndex';
+            final readings = _fieldReadings(_preferPrintedDescription(row));
+            for (final (index, reading) in readings.indexed) {
+              final parsed = _parseLegendRow(
+                reading,
+                headerLeft: headerLeft,
+                rowKey: index == 0 ? '$prefix$key' : '$prefix$key-alt$index',
+              );
+              if (parsed == null) {
+                if (_containsTimeRange(reading)) ignoredRows++;
+                continue;
+              }
+              anchors?[parsed] = row.first;
+              definitions.add(parsed);
             }
-            definitions.add(parsed);
           }
         }
       }
@@ -183,6 +236,70 @@ class RosterLegendImportParser {
       hasLegendHeading: hasLegendHeading,
       ignoredRows: ignoredRows,
     );
+  }
+
+  // One physical time or identifier can have several competing readings.
+  // Preserve a coherent alternative per recognition pass, sharing fields
+  // outside the disputed area. Never construct a product of possible rows.
+  Iterable<List<OcrTextToken>> _fieldReadings(List<OcrTextToken> row) sync* {
+    final digit = RegExp(r'\d');
+    final fields = row.where((token) => digit.hasMatch(token.text)).toList();
+    final passes = {
+      for (final token in fields) (token.source, token.recognitionPassId),
+    };
+    if (passes.length < 2) {
+      yield row;
+      return;
+    }
+    final disputed = <OcrTextToken>{};
+    for (var index = 0; index < fields.length; index++) {
+      final a = fields[index];
+      for (var j = index + 1; j < fields.length; j++) {
+        final b = fields[j];
+        if ((a.source == b.source &&
+                a.recognitionPassId == b.recognitionPassId) ||
+            !_sameField(a, b) ||
+            _normalize(a.text) == _normalize(b.text)) {
+          continue;
+        }
+        disputed.addAll([a, b]);
+      }
+    }
+    if (disputed.isEmpty) {
+      yield row;
+      return;
+    }
+    for (final pass in {
+      for (final token in disputed) (token.source, token.recognitionPassId),
+    }) {
+      // For a field missing from this pass keep one consistent fallback,
+      // never both readings from two other passes.
+      final chosen = <OcrTextToken>{};
+      for (final preferred in [true, false]) {
+        for (final token in disputed) {
+          if (((token.source, token.recognitionPassId) == pass) != preferred) {
+            continue;
+          }
+          if (!chosen.any((other) => _sameField(token, other))) {
+            chosen.add(token);
+          }
+        }
+      }
+      yield [
+        for (final token in row)
+          if (!disputed.contains(token) || chosen.contains(token)) token,
+      ];
+    }
+  }
+
+  bool _sameField(OcrTextToken a, OcrTextToken b) {
+    if (a.page != b.page) return false;
+    final width = math.min(a.right - a.left, b.right - b.left);
+    final height = math.min(a.bottom - a.top, b.bottom - b.top);
+    return width > 0 &&
+        height > 0 &&
+        math.min(a.right, b.right) - math.max(a.left, b.left) >= width * .7 &&
+        math.min(a.bottom, b.bottom) - math.max(a.top, b.top) >= height * .5;
   }
 
   // A graphic elsewhere on the page can force visual verification even
@@ -590,7 +707,11 @@ class RosterLegendImportParser {
     final range = _timeRangePattern.firstMatch(joined);
     if (range == null) return false;
     final start = _textOffsetToTokenLeft(sorted, joined, range.start);
-    return start != null && token.centerX < start;
+    // A short reference after the time may arrive before the shift code
+    // when the printed baselines differ. Only split a complete definition.
+    return start != null &&
+        token.centerX < start &&
+        codes.any((code) => code.centerX < start);
   }
 
   bool _isLegendHeading(List<OcrTextToken> row) {
@@ -784,26 +905,7 @@ class RosterLegendImportParser {
             _normalize(known.text) != _normalize(token.text)) {
           return false;
         }
-        final overlapX = math.max(
-          0.0,
-          math.min(known.right, token.right) - math.max(known.left, token.left),
-        );
-        final overlapY = math.max(
-          0.0,
-          math.min(known.bottom, token.bottom) - math.max(known.top, token.top),
-        );
-        final narrowerWidth = math.min(
-          known.right - known.left,
-          token.right - token.left,
-        );
-        final shorterHeight = math.min(
-          known.bottom - known.top,
-          token.bottom - token.top,
-        );
-        return narrowerWidth > 0 &&
-            shorterHeight > 0 &&
-            overlapX / narrowerWidth >= .7 &&
-            overlapY / shorterHeight >= .5;
+        return _sameField(known, token);
       });
       if (!duplicate) unique.add(token);
     }
