@@ -796,6 +796,36 @@ class ScheduleOcrRenderingTest {
     }
 
     @Test
+    fun rosterStripsKeepWholeLegendWordsAndStaffRows() {
+        val words = listOf(
+            OcrTextToken("Station", .763f, .21f, .802f, .22f, 0),
+            OcrTextToken("Worker", .022f, .395f, .131f, .412f, 0),
+            OcrTextToken("Team", .062f, .592f, .116f, .607f, 0),
+        )
+        val width = rosterOcrFocusWidth(1000, words = words)
+        val strips = rosterOcrStrips(1000, words = words)
+        assertEquals(listOf(802, 395, 607), listOf(width, strips.last().top, strips.first().bottomExclusive))
+        assertEquals(listOf(OcrStrip(0, 607), OcrStrip(395, 1000)), strips)
+    }
+
+    @Test
+    fun stripExpansionRespectsPageBoundsAndDoesNotClipAnotherWord() {
+        val bridge = OcrTextToken("Panel", .792f, .388f, .814f, .398f, 0)
+        val word = OcrTextToken("Sign", .767f, .395f, .802f, .405f, 0)
+        val words = listOf(bridge, word)
+        val bounds = OcrStrip(100, 900)
+        assertEquals(814, rosterOcrFocusWidth(1000, words = words))
+        assertEquals(
+            listOf(OcrStrip(100, 600), OcrStrip(388, 900)),
+            rosterOcrStrips(1000, bounds = bounds, words = words),
+        )
+        // A large ambiguous observation must not turn the strips into whole-page duplicates.
+        val oversized = word.copy(left = 0f, right = 1f, top = 0f, bottom = 1f)
+        assertEquals(780, rosterOcrFocusWidth(1000, words = words + oversized))
+        assertEquals(rosterOcrStrips(1000), rosterOcrStrips(1000, words = words + oversized))
+    }
+
+    @Test
     fun `focused OCR strips can upscale further while respecting the pixel cap`() {
         assertEquals(
             OcrPixelSize(width = 3000, height = 1500),

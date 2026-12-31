@@ -16,6 +16,7 @@ import java.util.Locale
 import java.util.concurrent.TimeoutException
 import java.util.UUID
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 internal object ScheduleOcrReader {
     private const val MAX_PAGES = 12
@@ -297,7 +298,9 @@ internal object ScheduleOcrReader {
             sourceStripHeight = bounds.bottomExclusive - bounds.top,
             extractionRunId = extractionRunId,
         ).toMutableList()
-        if (rosterTable && !isolatedGrid) tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds))
+        if (rosterTable && !isolatedGrid) {
+            tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds, tokens))
+        }
         val deduplicated = deduplicateOcrTokens(tokens)
         requireTokenLimit(deduplicated.size, MAX_TOKENS)
         val visualRegions = if (rosterTable) {
@@ -411,13 +414,15 @@ internal object ScheduleOcrReader {
         page: Int,
         extractionRunId: String,
         bounds: OcrStrip,
+        words: List<OcrTextToken>,
     ): List<OcrTextToken> {
         val result = mutableListOf<OcrTextToken>()
         // Roster pages often place a dense date grid beside a separate
         // legend. Re-read the left table area without spending OCR pixels on
         // the unrelated right-hand panel; keep the full-page pass above too.
-        val focusedWidth = rosterOcrFocusWidth(width)
-        for (strip in rosterOcrStrips(height, bounds = bounds)) {
+        val focusedWidth = rosterOcrFocusWidth(width, words = words)
+        val inFocus = words.filter { it.left * width < focusedWidth }
+        for (strip in rosterOcrStrips(height, bounds = bounds, words = inFocus)) {
             val stripHeight = strip.bottomExclusive - strip.top
             val crop = Bitmap.createBitmap(this, 0, strip.top, focusedWidth, stripHeight)
             val size = pdfOcrPixelSize(
@@ -1147,9 +1152,33 @@ internal fun pdfTextExceedsRemainingBudget(textLength: Int, remaining: Int): Boo
     return textLength > remaining
 }
 
-internal fun rosterOcrFocusWidth(pageWidth: Int, widthFraction: Float = .78f): Int {
+internal fun rosterOcrFocusWidth(
+    pageWidth: Int,
+    widthFraction: Float = .78f,
+    words: List<OcrTextToken> = emptyList(),
+): Int {
     require(pageWidth > 0 && widthFraction > 0f && widthFraction <= 1f)
-    return (pageWidth * widthFraction).toInt().coerceAtLeast(1)
+    val edge = (pageWidth * widthFraction).toInt().coerceAtLeast(1)
+    return extendRosterEdge(edge, minOf(pageWidth, edge + pageWidth / 20), words.map {
+        (it.left * pageWidth).roundToInt() until (it.right * pageWidth).roundToInt()
+    })
+}
+
+// A strip cutting through a full-page word can produce an extra, conflicting
+// fragment. Move outwards to a complete edge, including any overlapping boxes.
+// Keep the original crop if no such edge is within 5% of the page dimension.
+private fun extendRosterEdge(edge: Int, limit: Int, spans: List<IntRange>): Int {
+    if (limit == edge || spans.isEmpty()) return edge
+    val increasing = limit > edge
+    val ordered = if (increasing) spans.sortedBy { it.first } else spans.sortedByDescending { it.last }
+    var result = edge
+    for (span in ordered) {
+        if (span.first < result && result <= span.last) {
+            result = if (increasing) span.last + 1 else span.first
+            if ((result - edge).absoluteValue > (limit - edge).absoluteValue) return edge
+        }
+    }
+    return result
 }
 
 // Scan every pixel in each discarded row. Even a faint mark or a raster-only
@@ -1166,6 +1195,7 @@ internal fun rosterOcrStrips(
     pageHeight: Int,
     stripCount: Int = 2,
     bounds: OcrStrip = OcrStrip(0, pageHeight),
+    words: List<OcrTextToken> = emptyList(),
 ): List<OcrStrip> {
     require(pageHeight > 0 && stripCount > 0)
     if (stripCount == 1) return listOf(bounds)
@@ -1174,6 +1204,9 @@ internal fun rosterOcrStrips(
         .coerceAtLeast(1)
         .coerceAtMost(pageHeight)
     val step = (pageHeight - stripHeight).toFloat() / (stripCount - 1)
+    val rows = words.map {
+        (it.top * pageHeight).roundToInt() until (it.bottom * pageHeight).roundToInt()
+    }
     return List(stripCount) { index ->
         val top = (step * index).toInt()
         val start = maxOf(top, bounds.top)
@@ -1182,6 +1215,14 @@ internal fun rosterOcrStrips(
         // the original pass for small images where no trimming was applied.
         OcrStrip(start, end)
     }.filter { it.bottomExclusive - it.top >= minOf(stripHeight, 48) }
+        .map { strip ->
+            OcrStrip(
+                extendRosterEdge(strip.top, maxOf(bounds.top, strip.top - pageHeight / 20), rows),
+                extendRosterEdge(
+                    strip.bottomExclusive, minOf(bounds.bottomExclusive, strip.bottomExclusive + pageHeight / 20), rows,
+                ),
+            )
+        }
         .let { strips -> if (bounds in strips) listOf(bounds) else strips }
 }
 
