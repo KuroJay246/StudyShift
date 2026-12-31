@@ -83,6 +83,41 @@ void main() {
       expect(after.codeMeaning, before.codeMeaning);
     });
 
+    for (final year in [2020, 2033]) {
+      test('reviewed same-period replacement leaves saved $year shift intact', () async {
+        WorkCodeLegend revision(String id, int endMinute) => _definition(
+          id: id,
+          code: 'T3',
+          startMinute: 370,
+          endMinute: endMinute,
+          start: CivilDate(year, 3, 1),
+          end: CivilDate(year, 3, 7),
+        );
+
+        await codes.save(revision('original', 940));
+        final repository = ScheduleRepository(db);
+        await repository.save(ScheduleItem(
+          id: 'saved-duty',
+          kind: ScheduleKind.work,
+          title: 'Existing duty',
+          employerName: 'Synthetic employer',
+          code: 'T3',
+          startDate: CivilDate(year, 3, 3),
+          intervals: [EventInterval.sameDay(startMinute: 370, endMinute: 940)],
+        ));
+        final before = (await repository.getItems()).single;
+        expect(before.codeMeaning, isNull);
+
+        await importCodes([revision('revised', 970)]);
+
+        expect((await codes.getItems()).single.timeWindows.single.endMinute, 970);
+        final after = (await repository.getItems()).single;
+        expect(after.id, before.id);
+        expect(after.intervals, before.intervals);
+        expect(after.codeMeaning, before.codeMeaning);
+      });
+    }
+
     test('same ID across periods rejects the batch without replacing history', () async {
       await codes.save(window('early', 1, 7));
       await expectLater(importCodes([window('later', 15, 21), window('early', 8, 14)]),

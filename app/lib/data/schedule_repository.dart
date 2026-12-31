@@ -1007,6 +1007,14 @@ class ScheduleRepository {
           // New dated roles never replace previously recorded windows.
           continue;
         }
+        // Reviewed imports replace directory rows only. Even a missing
+        // meaning on an old or future shift is part of its saved snapshot.
+        if (reviewedCodeDefinitions != null) {
+          for (final saved in previous) {
+            await legendRepository.delete(saved.id);
+          }
+          continue;
+        }
         for (final item in savedItems) {
           if (item.kind != ScheduleKind.work ||
               item.codeMeaning?.trim().isNotEmpty == true ||
