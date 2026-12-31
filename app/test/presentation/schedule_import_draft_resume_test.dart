@@ -9,6 +9,7 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/data/work_code_legend_repository.dart';
+import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/presentation/screens/schedule_import_page.dart';
 
@@ -1293,52 +1294,174 @@ void main() {
     expect(find.text('No rows match that search.'), findsNothing);
   });
 
+  Future<Widget Function()> stagePartialReview(
+    WidgetTester tester,
+    ScheduleDatabase database,
+  ) async {
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-unknown-roster.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+            'Synthetic Owner,X,QZ,QZ\n',
+          ),
+        ),
+      });
+
+    Widget app() => ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith(
+          (ref) async => 'America/Barbados',
+        ),
+      ],
+      child: const MaterialApp(home: ScheduleImportPage()),
+    );
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    final employee = find.byWidgetPredicate(
+      (widget) =>
+          widget is RadioListTile<int> &&
+          widget.title is Text &&
+          (widget.title! as Text).data == 'Synthetic Owner',
+    );
+    await tester.tap(employee);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue').last);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
+    expect(platformDraft[0], isNotNull);
+    return app;
+  }
+
+  testWidgets(
+    'skipping an unconfirmed correction drops its matched proposal only',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final directory = WorkCodeLegendRepository(database);
+      const original = WorkCodeLegend(
+        id: 'local',
+        code: 'D4',
+        employer: 'Synthetic clinic',
+        assignmentDetails: 'Ward reception',
+        timeWindows: [
+          WorkCodeTimeWindow(startMinute: 480, endMinute: 960),
+        ],
+      );
+      await directory.save(original);
+      final repository = ScheduleRepository(database);
+      await repository.save(ScheduleItem(
+        id: 'saved-work',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.shift,
+        title: 'Synthetic shift',
+        startDate: CivilDate(2026, 11, 24),
+        timeZoneId: 'America/Barbados',
+        code: 'D4',
+        employerName: original.employer,
+        intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 960)],
+      ));
+      final app = await stagePartialReview(tester, database);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      final draft = jsonDecode(platformDraft.single!);
+      draft['state']['unresolvedRosterCells'][0]['visualReviewRequired'] = true;
+      platformDraft[0] = jsonEncode(draft);
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Review shifts'));
+      await tester.pumpAndSettle();
+      final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+      await tester.ensureVisible(correction);
+      await tester.pumpAndSettle();
+      await tester.tap(correction);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('roster-cell-correction-code')),
+        'D4',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-cell-correction')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      List rows() => jsonDecode(platformDraft.single!)['state']['rows'] as List;
+      expect(rows(), hasLength(2));
+      expect(rows().last['existing'], isNotNull);
+      final skip = find.byKey(const ValueKey('exclude-roster-cell-0'));
+      await tester.ensureVisible(skip);
+      await tester.pumpAndSettle();
+      await tester.tap(skip);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(rows(), hasLength(1));
+      expect(rows().single['existing'], isNull);
+      expect((await repository.getItems()).single.id, 'saved-work');
+    },
+  );
+
+  testWidgets(
+    'corrected cell rejects a directory change before partial save',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final directory = WorkCodeLegendRepository(database);
+      const original = WorkCodeLegend(
+        id: 'local',
+        code: 'D4',
+        employer: 'Synthetic clinic',
+        assignmentDetails: 'Ward reception',
+        timeWindows: [
+          WorkCodeTimeWindow(startMinute: 480, endMinute: 960),
+        ],
+      );
+      await directory.save(original);
+      await stagePartialReview(tester, database);
+      await tester.tap(find.text('Review shifts'));
+      await tester.pumpAndSettle();
+      final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+      await tester.ensureVisible(correction);
+      await tester.pumpAndSettle();
+      await tester.tap(correction);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('roster-cell-correction-code')),
+        'D4',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-cell-correction')));
+      await tester.pumpAndSettle();
+      await directory.save(
+        original.copyWith(
+          timeWindows: const [
+            WorkCodeTimeWindow(startMinute: 600, endMinute: 1080),
+          ],
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('smart-import-save-confirmed')));
+      await tester.pumpAndSettle();
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+      expect(platformDraft.single, isNotNull);
+      expect(find.textContaining('Work Directory changed after review'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'partial save retains unresolved evidence across interrupted cleanup',
     (tester) async {
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       addTearDown(database.close);
-      selectedFile
-        ..clear()
-        ..addAll({
-          'name': 'synthetic-unknown-roster.csv',
-          'bytes': Uint8List.fromList(
-            utf8.encode(
-              'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
-              'Synthetic Owner,X,QZ,QZ\n',
-            ),
-          ),
-        });
-
-      Widget app() => ProviderScope(
-        overrides: [
-          scheduleDatabaseProvider.overrideWithValue(database),
-          deviceTimeZoneIdProvider.overrideWith(
-            (ref) async => 'America/Barbados',
-          ),
-        ],
-        child: const MaterialApp(home: ScheduleImportPage()),
-      );
-
-      await tester.pumpWidget(app());
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Choose a file'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
-      await tester.pumpAndSettle();
-      final employee = find.byWidgetPredicate(
-        (widget) =>
-            widget is RadioListTile<int> &&
-            widget.title is Text &&
-            (widget.title! as Text).data == 'Synthetic Owner',
-      );
-      await tester.tap(employee);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue').last);
-      await tester.pumpAndSettle();
-      await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
-      expect(platformDraft[0], isNotNull);
+      final app = await stagePartialReview(tester, database);
       final stored = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
       final state = stored['state'] as Map<String, Object?>;
 

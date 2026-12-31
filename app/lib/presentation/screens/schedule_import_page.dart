@@ -488,6 +488,7 @@ class _ImportRow {
     required this.included,
     this.existing,
     this.directoryDigest,
+    this.correctionCellId,
     this.requiresLinkReview = false,
     this.ambiguousMatch = false,
     this.coworkerOnly = false,
@@ -505,6 +506,10 @@ class _ImportRow {
   final bool included;
   final ScheduleItem? existing;
   final String? directoryDigest;
+  // Matching may replace the proposed item ID with an existing occurrence.
+  // The source decision must still address its original correction.
+  final String? correctionCellId;
+  String get decisionId => correctionCellId ?? proposal.item.id;
   final bool requiresLinkReview;
   final bool ambiguousMatch;
   final bool coworkerOnly;
@@ -525,6 +530,7 @@ class _ImportRow {
     ScheduleImportProposal? proposal,
     bool? included,
     String? directoryDigest,
+    String? correctionCellId,
     bool? requiresLinkReview,
     bool? coworkerOnly,
     bool? sameCodeCoworkers,
@@ -537,6 +543,7 @@ class _ImportRow {
     included: included ?? this.included,
     existing: existing,
     directoryDigest: directoryDigest ?? this.directoryDigest,
+    correctionCellId: correctionCellId ?? this.correctionCellId,
     requiresLinkReview: requiresLinkReview ?? this.requiresLinkReview,
     ambiguousMatch: ambiguousMatch,
     coworkerOnly: coworkerOnly ?? this.coworkerOnly,
@@ -4207,13 +4214,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         final combinedRows = [
           ...retainedRows,
           for (final row in proposals)
-            if (row.proposal.item.kind == ScheduleKind.work &&
-                row.proposal.item.workCategory != WorkCategory.dayOff)
-              row.copyWith(directoryDigest: reviewedDirectoryDigest(
-                row.proposal.item, row.occurrenceKey.$2, row.associations, legends,
-              ))
-            else
-              row,
+            _withDirectorySnapshot(row, legends),
         ];
         final duplicates = _duplicateBatchGroups(combinedRows);
         final duplicateIndexes = duplicates.values
@@ -4297,6 +4298,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'DO',
   }.contains(raw.trim().toUpperCase());
 
+  _ImportRow _withDirectorySnapshot(
+    _ImportRow row,
+    Iterable<WorkCodeLegend> legends,
+  ) {
+    final item = row.proposal.item;
+    if (item.kind != ScheduleKind.work ||
+        item.workCategory == WorkCategory.dayOff) {
+      return row;
+    }
+    return row.copyWith(
+      directoryDigest: reviewedDirectoryDigest(
+        item,
+        row.occurrenceKey.$2,
+        row.associations,
+        legends,
+      ),
+    );
+  }
+
   String? _rosterCorrectionItemId(_RosterCellReview review, String code) {
     final date = review.date;
     if (date == null || code.trim().isEmpty) return null;
@@ -4378,8 +4398,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     WorkCodeLegend? definition;
     var createdDefinitionForCell = false;
     var changesSavedAssignment = false;
+    // Resolve the code, links and transaction dependency from one read.
+    final saved = _isOffMarker(code)
+        ? const <WorkCodeLegend>[]
+        : await ref.read(workCodeLegendRepositoryProvider).getItems();
     if (!_isOffMarker(code)) {
-      final saved = await ref.read(workCodeLegendRepositoryProvider).getItems();
       if (!mounted) return;
       final newerCodeKeys = {
         for (final legend in _rosterLegendProposals)
@@ -4544,10 +4567,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             review.columnIndex == null
         ? const <WorkCodeLegend>[]
         : {
-                for (final entry
-                    in await ref
-                        .read(workCodeLegendRepositoryProvider)
-                        .getItems())
+                for (final entry in saved)
                   entry.id: entry,
                 for (final entry in _rosterLegendProposals) entry.id: entry,
                 for (final entry in [?definition]) entry.id: entry,
@@ -4635,7 +4655,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final occurrenceAssignments = await ref
         .read(workOccurrenceCoworkerRepositoryProvider)
         .getAll();
-    final reviewRow = _ocrReviewRow(
+    final matched = _ocrReviewRow(
       ScheduleImportProposal(item: item, sourceText: correctedSource),
       associationReview: associationReview,
       byId: {for (final savedItem in existingItems) savedItem.id: savedItem},
@@ -4648,14 +4668,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       },
       sourceName: sourceName,
     );
+    final reviewRow = _withDirectorySnapshot(
+      matched.copyWith(correctionCellId: correctionItemId),
+      saved,
+    );
     if (!mounted) return;
     setState(() {
       // A second decision about the same physical cell replaces its earlier
       // proposal. Visual confirmation must not create a duplicate shift.
       _rows = [
         for (final row in _rows)
-          if (row.proposal.item.id != correctionItemId &&
-              row.proposal.item.id != previousItemId)
+          if (row.decisionId != correctionItemId &&
+              row.decisionId != previousItemId)
             row,
         reviewRow,
       ];
@@ -4818,7 +4842,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (correctionItemId != null) {
         _rows = [
           for (final row in _rows)
-            if (row.proposal.item.id != correctionItemId) row,
+            if (row.decisionId != correctionItemId) row,
         ];
       }
       final sourceKey = _sourceName ?? '';
@@ -5493,7 +5517,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return {
       for (final (i, row) in _rows.indexed)
         if (row.included && !row.ambiguousMatch &&
-            !pendingIds.contains(row.proposal.item.id)) i,
+            !pendingIds.contains(row.decisionId)) i,
     };
   }
 
@@ -5846,7 +5870,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
       }
     } on Object catch (error) {
-      if (mounted) setState(() => _error = _friendlyError(error));
+      if (mounted) {
+        setState(() => _error = _friendlyError(error));
+        if (_reviewScrollController.hasClients) {
+          _reviewScrollController.jumpTo(
+            _reviewScrollController.position.minScrollExtent,
+          );
+        }
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -7368,6 +7399,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             StudyShiftSpacing.pageMargin + 104,
           ),
           children: [
+            if (_error != null && _error != _unreadableDates) ...[
+              const SizedBox(height: 12),
+              _NoticeCard(error: true, message: _error!),
+            ],
             _stepProgress(4, 'Review changes'),
             if (_pendingSupervisorCount > 0)
               const _NoticeCard(
@@ -7813,9 +7848,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
-            if (_error != null) ...[
+            // Keep the recognition notice beside its scanned evidence.
+            if (_error == _unreadableDates) ...[
               const SizedBox(height: 12),
-              _NoticeCard(error: true, message: _error!),
+              const _NoticeCard(error: true, message: _unreadableDates),
             ],
             if (_rosterDetection == null &&
                 _recognizedText?.trim().isNotEmpty == true) ...[
@@ -8895,6 +8931,7 @@ Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   'included': row.included,
   'existing': row.existing == null ? null : encodeReviewedItem(row.existing!),
   if (row.directoryDigest != null) 'directoryDigest': row.directoryDigest,
+  if (row.correctionCellId != null) 'correctionCellId': row.correctionCellId,
   if (row.requiresLinkReview) 'requiresLinkReview': true,
   'ambiguous': row.ambiguousMatch,
   'coworkerOnly': row.coworkerOnly,
@@ -8929,6 +8966,7 @@ _ImportRow _decodeImportRow(Object? value) {
         ? null
         : _decodeScheduleItem(row['existing']),
     directoryDigest: _draftString(row['directoryDigest']),
+    correctionCellId: _draftString(row['correctionCellId']),
     requiresLinkReview: row['requiresLinkReview'] == true,
     ambiguousMatch: row['ambiguous'] == true,
     coworkerOnly: row['coworkerOnly'] == true,
