@@ -6465,6 +6465,23 @@ END:VCALENDAR''';
       addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       addTearDown(database.close);
+      const draftChannel = MethodChannel('app.shiftstudy/import_draft');
+      String? draft;
+      final binary = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      binary.setMockMethodCallHandler(draftChannel, (call) async {
+        switch (call.method) {
+          case 'load':
+            return draft;
+          case 'save':
+            draft = call.arguments as String;
+            return true;
+          case 'clear':
+            draft = null;
+            return true;
+        }
+        throw MissingPluginException();
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(draftChannel, null));
       final reminders = _ImportReminderService(permissionGranted: false);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(fileChannel, (call) async {
@@ -6505,11 +6522,19 @@ END:VCALENDAR''';
         expect(tester.widget<IconButton>(history).onPressed, isNotNull);
         final save = find.byKey(const ValueKey('smart-import-save-changes'));
         await tester.ensureVisible(save);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(draft, isNotNull);
+        final requests = reminders.permissionRequests;
         final gate = reminders.permissionGate = Completer<void>();
         await tester.tap(save);
         await tester.pump();
         expect(find.text('Saving changes…'), findsOneWidget);
         expect(tester.widget<IconButton>(history).onPressed, isNull);
+        for (var i = 0; i < 20 && reminders.permissionRequests == requests; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(reminders.permissionRequests, requests + 1);
+        expect(draft, isNull, reason: 'commit must retire draft before permission');
         gate.complete();
         await tester.pumpAndSettle();
         expect(save, findsNothing);

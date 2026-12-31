@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -152,6 +153,41 @@ void main() {
       expect(reopenedToken.hasUncertainOcrEvidence, isTrue);
     },
   );
+
+  test('a delayed write cannot resurrect a cleared draft across pages', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'save') {
+            started.complete();
+            await release.future;
+            saved['draft'] = call.arguments as String;
+          } else if (call.method == 'clear') {
+            saved.clear();
+          } else {
+            return saved['draft'];
+          }
+          return true;
+        });
+    final write = ScheduleImportDraftStore(channel: channel).save({'step': 'review'});
+    await started.future;
+    final clear = const ScheduleImportDraftStore().clear();
+    await Future<void>.delayed(Duration.zero);
+    release.complete();
+    await Future.wait([write, clear]);
+    expect(saved, isEmpty);
+  });
+
+  test('failed native clear reports failure and leaves the queue usable', () async {
+    var calls = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => ++calls > 1);
+    const store = ScheduleImportDraftStore();
+    await expectLater(store.clear(), throwsFormatException);
+    await store.clear();
+    expect(calls, 2);
+  });
 
   test('discard clears the draft explicitly', () async {
     final store = ScheduleImportDraftStore(channel: channel);

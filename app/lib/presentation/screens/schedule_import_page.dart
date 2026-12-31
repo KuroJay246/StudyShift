@@ -713,6 +713,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         !_draftStoreAvailable ||
         !mounted ||
         !_hasStagedImport ||
+        _saving ||
         _discardingDraft) {
       return;
     }
@@ -5285,11 +5286,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               importedAt: DateTime.now().toUtc(),
             ),
           );
+      // Retire the committed draft before a system prompt can suspend the app.
+      _discardingDraft = true;
+      _draftSaveTimer?.cancel();
+      final draftCleared = await _clearDraft();
+      if (!mounted) return;
+      ref.invalidate(scheduleItemsProvider);
+      ref.invalidate(workOccurrenceCoworkersProvider);
+      ref.invalidate(supervisorProfilesProvider);
       String? reminderWarning;
       if (requestShiftReminderPermission && result.inserted > 0) {
         final reminders = ref.read(localReminderServiceProvider);
         try {
           final allowed = await reminders.requestNotificationPermission();
+          if (!mounted) return;
           if (allowed) {
             await reminders.reconcile(
               await ref.read(scheduleRepositoryProvider).getItems(),
@@ -5303,22 +5313,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           reminderWarning = 'Shift reminders could not be set up.';
         }
       }
-      _discardingDraft = true;
-      await _clearDraft();
-      ref.invalidate(scheduleItemsProvider);
-      ref.invalidate(workOccurrenceCoworkersProvider);
-      ref.invalidate(supervisorProfilesProvider);
       if (mounted) {
         Navigator.pop(context);
         messenger.showSnackBar(
           SnackBar(
-            duration: Duration(seconds: reminderWarning == null ? 4 : 8),
+            duration: Duration(seconds: draftCleared && reminderWarning == null ? 4 : 8),
             content: Text(
               'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped + skippedBeforeSave}.'
               '${result.codeDefinitionsSaved == 0 ? '' : ' Saved ${result.codeDefinitionsSaved} shift ${result.codeDefinitionsSaved == 1 ? 'code' : 'codes'}.'}'
               '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept newer times for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
               '${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}'
               '${coworkerEntriesUpdated == 0 ? '' : ' Updated coworkers for $coworkerEntriesUpdated ${coworkerEntriesUpdated == 1 ? 'saved shift entry' : 'saved shift entries'}.'}'
+              '${draftCleared ? '' : '\nImport saved. Discard the old draft if prompted.'}'
               '${reminderWarning == null ? '' : '\n$reminderWarning'}',
             ),
           ),

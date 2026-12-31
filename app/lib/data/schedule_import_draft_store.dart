@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -31,6 +32,23 @@ class ScheduleImportDraftStore {
 
   final MethodChannel _channel;
 
+  // The platform has one draft slot shared by successive import pages.
+  // A failed operation reports to its caller without blocking later cleanup.
+  static Future<void>? _tail;
+
+  static Future<T> _ordered<T>(Future<T> Function() operation) async {
+    final previous = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
+    try {
+      if (previous != null) await previous;
+      return await operation();
+    } finally {
+      if (identical(_tail, done.future)) _tail = null;
+      done.complete();
+    }
+  }
+
   Future<void> save(Map<String, Object?> state) async {
     final encoded = jsonEncode({'version': formatVersion, 'state': state});
     if (Uint8List.fromList(utf8.encode(encoded)).length > maximumBytes) {
@@ -38,6 +56,11 @@ class ScheduleImportDraftStore {
         'This import is too large to save for later. Keep it open and finish or discard it.',
       );
     }
+    // Encode before waiting so later edits cannot change this checkpoint.
+    await _ordered(() => _saveEncoded(encoded));
+  }
+
+  Future<void> _saveEncoded(String encoded) async {
     if (kIsWeb) {
       final previousSource = _sourceUriFrom(
         WebBrowserAdapter.readLocalValue(_webDraftKey),
@@ -60,6 +83,9 @@ class ScheduleImportDraftStore {
   }
 
   Future<ScheduleImportDraftLoadResult> load() async {
+    // Wait for earlier writes without holding up cleanup on a slow read.
+    final pending = _tail;
+    if (pending != null) await pending;
     final encoded = kIsWeb
         ? WebBrowserAdapter.readLocalValue(_webDraftKey)
         : await _channel.invokeMethod<String?>('load');
@@ -96,7 +122,9 @@ class ScheduleImportDraftStore {
     }
   }
 
-  Future<void> clear() async {
+  Future<void> clear() => _ordered(_clear);
+
+  Future<void> _clear() async {
     if (kIsWeb) {
       final encoded = WebBrowserAdapter.readLocalValue(_webDraftKey);
       if (!WebBrowserAdapter.removeLocalValue(_webDraftKey)) {
@@ -110,7 +138,9 @@ class ScheduleImportDraftStore {
       }
       return;
     }
-    await _channel.invokeMethod<bool>('clear');
+    if (await _channel.invokeMethod<bool>('clear') != true) {
+      throw const FormatException('The import draft could not be cleared.');
+    }
   }
 
   String? _sourceUriFrom(String? encoded) {
