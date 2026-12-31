@@ -10,6 +10,101 @@ import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/schedule_pages.dart';
 
 void main() {
+  testWidgets('older work stays reachable by category across empty months', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    for (final (title, category, month, start) in [
+      ('Morning stock', WorkCategory.shift, 8, 540),
+      ('Evening stock', WorkCategory.shift, 8, 1020),
+      ('July cover', WorkCategory.callOut, 7, 510),
+      ('August break', WorkCategory.dayOff, 8, 0),
+      ('July inventory', WorkCategory.overtime, 7, 840),
+    ]) {
+      await repository.save(
+        ScheduleItem(
+          id: 'archive-$month-$start',
+          title: title,
+          kind: ScheduleKind.work,
+          workCategory: category,
+          startDate: CivilDate(2032, month, 10),
+          timeZoneId: 'UTC',
+          intervals: category == WorkCategory.dayOff
+              ? const []
+              : [
+                  EventInterval.sameDay(
+                    startMinute: start,
+                    endMinute: start + 90,
+                  ),
+                ],
+        ),
+      );
+    }
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWith((ref) => database)],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 1800),
+              textScaler: TextScaler.linear(1.3),
+            ),
+            child: Scaffold(
+              body: WorkPage(clock: () => DateTime(2032, 10, 5, 12)),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final (filter, title) in [
+      ('Shifts', 'Evening stock'),
+      ('Call-outs', 'July cover'),
+      ('Days Off', 'August break'),
+      ('Overtime', 'July inventory'),
+    ]) {
+      if (filter != 'Shifts') {
+        final chip = find.widgetWithText(ChoiceChip, filter);
+        await tester.ensureVisible(chip);
+        await tester.pumpAndSettle();
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(title), findsNothing);
+      await tester.tap(find.text('Show all past'));
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      expect(find.text('Past ${filter.toLowerCase()}'), findsOneWidget);
+      if (filter == 'Shifts') {
+        Rect card(String label) => tester.getRect(
+          find
+              .ancestor(of: find.text(label), matching: find.byType(InkWell))
+              .first,
+        );
+        expect(find.text('August 2032'), findsOneWidget);
+        expect(find.text('July 2032'), findsOneWidget);
+        expect(
+          card('Morning stock').top - card('Evening stock').bottom,
+          greaterThanOrEqualTo(12),
+        );
+        expect(
+          card('July cover').top,
+          greaterThan(card('Morning stock').bottom),
+        );
+      }
+      expect(tester.takeException(), isNull);
+    }
+    expect(await repository.getItems(), hasLength(5));
+    // Let Drift finish closing the cancelled query streams in fake time.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
   testWidgets('past shifts stay visible and older history expands on request', (
     tester,
   ) async {

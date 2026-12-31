@@ -255,6 +255,68 @@ void main() {
       }
     });
 
+    testWidgets('twilight remains legible across weather states', (
+      tester,
+    ) async {
+      final theme = AppTheme.dark();
+      Future<List<Color>> skyAt(int hour, Widget? summary) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: TodayHero(
+                greeting: 'Good Evening',
+                hour: hour,
+                dateLabel: date,
+                isToday: true,
+                weatherSummary: summary,
+                onChooseDay: () {},
+                onToday: () {},
+              ),
+            ),
+          ),
+        );
+        final box = tester.widget<DecoratedBox>(
+          find.byKey(const ValueKey('today-header-sky')),
+        );
+        final gradient = (box.decoration as BoxDecoration).gradient!;
+        expect(
+          find.byKey(const ValueKey('today-twilight-stars')),
+          hour >= 17 || hour < 6 ? findsOneWidget : findsNothing,
+        );
+        final tint = (box.child! as DecoratedBox).decoration as BoxDecoration;
+        return [
+          for (final color in gradient.colors)
+            Color.alphaBlend(tint.gradient!.colors.first, color),
+        ];
+      }
+
+      final dusk = await skyAt(18, null);
+      expect(dusk.any((color) => color.a == 1), isTrue);
+      for (final status in [
+        const Text('Loading weather'),
+        const Text('Weather unavailable'),
+        weather,
+      ]) {
+        expect(await skyAt(18, status), dusk);
+      }
+      expect(await skyAt(22, weather), isNot(dusk));
+      expect(await skyAt(8, weather), isNot(dusk));
+      for (final color in dusk) {
+        final background = Color.alphaBlend(
+          color,
+          theme.scaffoldBackgroundColor,
+        );
+        final foreground = theme.colorScheme.onSurfaceVariant;
+        expect(
+          (foreground.computeLuminance() + .05) /
+              (background.computeLuminance() + .05),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('replacing the sky with weather stops its animation', (
       tester,
     ) async {

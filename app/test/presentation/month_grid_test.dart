@@ -17,6 +17,45 @@ void main() {
     await inter.load();
   });
 
+  testWidgets('Month announces a single event on its date', (tester) async {
+    const date = CivilDate(2030, 4, 10);
+    final plan = ScheduleItem(
+      id: 'one-plan',
+      title: 'Return books',
+      kind: ScheduleKind.personal,
+      startDate: date,
+      timeZoneId: 'UTC',
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 630)],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleItemsProvider.overrideWith((ref) => Stream.value([plan])),
+          appPreferencesProvider.overrideWith(
+            (ref) async =>
+                AppPreferences(scheduleMode: ScheduleMode.workAndSchool),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WeekPage(focusDate: date, onFocusDateChanged: (_) {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Month'));
+    await tester.pumpAndSettle();
+    final target = find
+        .ancestor(of: find.text('10'), matching: find.byType(InkWell))
+        .first;
+    expect(
+      tester.getSemantics(target).label,
+      matches(RegExp(r'^Wednesday, April 10, 2030, 1 event(, Today)?$')),
+    );
+  });
+
   testWidgets(
     'Month at 320dp and double text keeps dates readable and tappable',
     (tester) async {

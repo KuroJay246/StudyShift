@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
@@ -1880,6 +1881,143 @@ void main() {
     expect(weatherLoads, 2);
     expect(find.text('30°'), findsOneWidget);
   });
+
+  testWidgets(
+    'Today distinguishes a location timeout and offers a fresh attempt',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 690));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final now = DateTime(2034, 3, 3, 18);
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      var requests = 0;
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+          appPreferencesProvider.overrideWith(
+            (_) async => const AppPreferences(
+              weatherEnabled: true,
+              weatherFollowLocation: true,
+            ),
+          ),
+          weatherReadingProvider.overrideWith((_) async {
+            if (++requests == 1) {
+              throw PlatformException(code: 'location_timeout');
+            }
+            return _weatherReading(now);
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: TodayPage(
+                selectedDay: CivilDate.fromDateTime(now),
+                clock: () => now,
+                onSelectedDateChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byTooltip('Choose a weather location').hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Location unavailable · Retry'));
+      await tester.pumpAndSettle();
+      expect(requests, 2);
+      expect(find.textContaining('Location unavailable'), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp('Swipe to change location')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Today retries a failed saved-place swipe without a stale placeholder',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final preferences = PreferencesRepository(database);
+      const places = [
+        WeatherPlace(name: 'West', label: 'West', latitude: 11, longitude: 22),
+        WeatherPlace(name: 'East', label: 'East', latitude: 12, longitude: 23),
+      ];
+      await preferences.setWeatherEnabled(true);
+      await preferences.setWeatherLocations(
+        jsonEncode(places.map(encodeWeatherPlace).toList()),
+      );
+      await preferences.setWeatherLocation(
+        jsonEncode(encodeWeatherPlace(places.first)),
+      );
+      final now = DateTime(2034, 3, 3, 18);
+      var attempts = 0;
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+          weatherReadingProvider.overrideWith((ref) async {
+            final current = await ref.watch(appPreferencesProvider.future);
+            final place = decodeWeatherPlace(
+              jsonDecode(current.weatherLocationJson!),
+            )!;
+            if (place.name == 'East' && ++attempts == 1) {
+              throw StateError('offline');
+            }
+            return WeatherReading(
+              place: place,
+              snapshot: _weatherReading(now).snapshot,
+              fetchedAt: now,
+              isCached: false,
+            );
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: TodayPage(
+              selectedDay: CivilDate.fromDateTime(now),
+              clock: () => now,
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.fling(
+        find.text('West · Partly cloudy'),
+        const Offset(-260, 0),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      final retry = find.text('Weather unavailable · East');
+      expect(retry.hitTestable(), findsOneWidget);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.text('East · Partly cloudy'), findsOneWidget);
+      expect(find.textContaining('Weather unavailable'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('swiping Today weather switches and saves the active place', (
     tester,

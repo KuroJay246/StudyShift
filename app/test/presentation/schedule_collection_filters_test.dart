@@ -20,6 +20,47 @@ class _BarbadosTimeZone implements DeviceTimeZone {
 }
 
 void main() {
+  for (final (page, kind, title) in [
+    (const StudyPage(), ScheduleKind.classSession, 'Archived seminar'),
+    (const PlansPage(), ScheduleKind.personal, 'Archived appointment'),
+  ]) {
+    testWidgets('$kind history remains reachable after an empty month', (
+      tester,
+    ) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final repository = ScheduleRepository(database);
+      final date = CivilDate.fromDateTime(DateTime.now()).addDays(-60);
+      await repository.save(
+        ScheduleItem(
+          id: 'archive-${kind.name}',
+          kind: kind,
+          title: title,
+          startDate: date,
+          timeZoneId: 'UTC',
+          intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 610)],
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWith((ref) => database)],
+          child: MaterialApp(home: Scaffold(body: page)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsNothing);
+      await tester.ensureVisible(find.text('Show all past'));
+      await tester.tap(find.text('Show all past'));
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      expect((await repository.getItems()).single.startDate, date);
+      // Let Drift finish closing the cancelled query streams in fake time.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('an unstarted shift with logged extra is not counted as worked', (
     tester,
   ) async {
@@ -1238,6 +1279,10 @@ void main() {
       );
       expect(weeklyPositions.where((y) => y < historyY), hasLength(1));
       expect(weeklyPositions.where((y) => y > headerY), hasLength(1));
+      // Today's two shifts overlap. The next recurrence has no conflict.
+      final warnings = find.text('Schedule conflict');
+      expect(warnings, findsNWidgets(2));
+      expect(tester.getTopLeft(warnings.first).dy, greaterThan(historyY));
       expect(tester.takeException(), isNull);
     },
   );

@@ -253,15 +253,60 @@ class _TodayHeroState extends State<TodayHero>
         ),
       ),
     );
-    final light = switch (widget.hour) {
-      >= 6 && < 10 => const Color(0xFFFFBB69),
-      >= 10 && < 17 => palette?.featuredWave ?? scheme.secondary,
-      >= 17 && < 19 => const Color(0xFFFF875B),
-      _ => const Color(0xFF9896FF),
+    // The sky belongs to the selected hour, independent of whether a
+    // forecast is loading, unavailable or already on screen. Keep the
+    // leading edge quiet for text and the warmer light at the trailing edge.
+    final (zenith, middle, light) = switch (widget.hour) {
+      >= 6 && < 10 =>
+        dark
+            ? (
+                const Color(0xFF152637),
+                const Color(0xFF392D37),
+                const Color(0xFFFFAB65),
+              )
+            : (
+                const Color(0xFFDCECF9),
+                const Color(0xFFFFF0DB),
+                const Color(0xFFFFB055),
+              ),
+      >= 10 && < 17 =>
+        dark
+            ? (
+                const Color(0xFF10233E),
+                const Color(0xFF113446),
+                const Color(0xFF5DB9FC),
+              )
+            : (
+                const Color(0xFFD0E9FD),
+                const Color(0xFFE2F4FC),
+                const Color(0xFFF8FCFF),
+              ),
+      >= 17 && < 21 =>
+        dark
+            ? (
+                const Color(0xFF162341),
+                const Color(0xFF362542),
+                const Color(0xFFFF9563),
+              )
+            : (
+                const Color(0xFFDDE3FA),
+                const Color(0xFFFBE8E1),
+                const Color(0xFFFF995F),
+              ),
+      _ =>
+        dark
+            ? (
+                const Color(0xFF0C1831),
+                const Color(0xFF19284B),
+                const Color(0xFF91B7FA),
+              )
+            : (
+                const Color(0xFFD8DDF5),
+                const Color(0xFFE3EAFB),
+                const Color(0xFFACBDF6),
+              ),
     };
-    // Fade into the page before the agenda. Keep weather and the date on
-    // continuous color rather than drawing scenery through the controls.
-    final sky = Color.lerp(scheme.primary, light, .16)!;
+    final surface = Theme.of(context).scaffoldBackgroundColor;
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -276,24 +321,21 @@ class _TodayHeroState extends State<TodayHero>
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [
-                    sky.withValues(alpha: 0),
-                    sky.withValues(alpha: dark ? .24 : .07),
-                    sky.withValues(alpha: dark ? .13 : .04),
-                    sky.withValues(alpha: 0),
-                  ],
-                  stops: const [0, .29, .68, 1],
+                  colors: [surface, zenith, middle, surface],
+                  stops: const [0, .24, .66, 1],
                 ),
               ),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: Alignment(_showCelestial && rtl ? -.64 : .64, -.12),
-                    radius: .46,
+                    center: const AlignmentDirectional(.9, .22),
+                    radius: .82,
                     colors: [
-                      light.withValues(alpha: dark ? .15 : .10),
+                      light.withValues(alpha: dark ? .13 : .30),
+                      light.withValues(alpha: dark ? .06 : .13),
                       light.withValues(alpha: 0),
                     ],
+                    stops: const [0, .56, 1],
                   ),
                 ),
                 // Only the background extends above the greeting.
@@ -305,6 +347,28 @@ class _TodayHeroState extends State<TodayHero>
             ),
           ),
         ),
+        // A small strip of stars sits above the text. Weather keeps the
+        // only condition icon, including on narrow and large-text screens.
+        if (!widget.compact &&
+            widget.isToday &&
+            (widget.hour < 6 || widget.hour >= 17))
+          PositionedDirectional(
+            top: -14,
+            start: 0,
+            end: 0,
+            height: 24,
+            child: IgnorePointer(
+              child: CustomPaint(
+                key: const ValueKey('today-twilight-stars'),
+                painter: _TwilightStars(
+                  rtl: rtl,
+                  color: dark
+                      ? const Color(0xFFFFEDCD)
+                      : const Color(0xFF455B95),
+                ),
+              ),
+            ),
+          ),
         Padding(
           padding: EdgeInsets.only(top: widget.compact ? 0 : 12),
           child: _weatherSwipeTarget(_weatherPageTransition(content)),
@@ -437,6 +501,48 @@ class _TodayHeroState extends State<TodayHero>
       ],
     );
   }
+}
+
+class _TwilightStars extends CustomPainter {
+  const _TwilightStars({required this.rtl, required this.color});
+
+  final bool rtl;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final edge = math.min(320.0, size.width);
+    Offset at(double fromEnd, double y) =>
+        Offset(rtl ? fromEnd * edge : size.width - fromEnd * edge, y);
+    final paint = Paint()..color = color.withValues(alpha: .58);
+    for (final (x, y, radius) in const [
+      (.04, 16.0, .9),
+      (.15, 7.0, .7),
+      (.24, 17.0, 1.2),
+      (.32, 9.0, .8),
+      (.48, 15.0, .65),
+      (.67, 8.0, .7),
+    ]) {
+      canvas.drawCircle(at(x, y), radius, paint);
+    }
+    for (final (x, y, r) in const [(.1, 13.0, 4.6), (.4, 18.0, 2.7)]) {
+      final star = Path()
+        ..moveTo(0, -r)
+        ..quadraticBezierTo(0, 0, r, 0)
+        ..quadraticBezierTo(0, 0, 0, r)
+        ..quadraticBezierTo(0, 0, -r, 0)
+        ..quadraticBezierTo(0, 0, 0, -r)
+        ..close();
+      canvas.drawPath(
+        star.shift(at(x, y)),
+        paint..color = color.withValues(alpha: .91),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TwilightStars oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.rtl != rtl;
 }
 
 class _TodaySkyPainter extends CustomPainter {

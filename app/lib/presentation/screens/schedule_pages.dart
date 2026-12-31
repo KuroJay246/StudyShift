@@ -2,6 +2,8 @@ export '../weather_condition_icon.dart'
     show weatherIconFor, weatherIconColorFor, greetingForWeather;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
+
 import 'hour_reconciliation_page.dart';
 import '../widgets/guide_highlight.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -84,7 +86,6 @@ class _TodayPageState extends ConsumerState<TodayPage>
   Timer? _clockRefresh;
   DateTime? _lastWeatherRefreshAttempt;
   WeatherPlace? _pendingWeatherPlace;
-  bool _weatherPlaceUnavailable = false;
 
   static bool _sameWeatherPlace(WeatherPlace first, WeatherPlace second) =>
       first.latitude.toStringAsFixed(4) == second.latitude.toStringAsFixed(4) &&
@@ -101,10 +102,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
   }
 
   void _selectWeatherPlace(WeatherPlace place) {
-    setState(() {
-      _pendingWeatherPlace = place;
-      _weatherPlaceUnavailable = false;
-    });
+    setState(() => _pendingWeatherPlace = place);
     unawaited(_persistWeatherPlace(place));
   }
 
@@ -457,20 +455,23 @@ class _TodayPageState extends ConsumerState<TodayPage>
           _,
           next,
         ) {
-          final pendingPlace = _pendingWeatherPlace;
-          final loadedPlace = next.asData?.value?.place;
-          if (pendingPlace != null &&
-              loadedPlace != null &&
-              _sameWeatherPlace(pendingPlace, loadedPlace)) {
-            setState(() {
-              _pendingWeatherPlace = null;
-              _weatherPlaceUnavailable = false;
-            });
-          } else if (pendingPlace != null) {
-            final unavailable = next.hasError && !next.isLoading;
-            if (_weatherPlaceUnavailable != unavailable) {
-              setState(() => _weatherPlaceUnavailable = unavailable);
-            }
+          // Pending belongs only to the transition. A terminal error must
+          // expose the normal retry action, just as a successful read exposes
+          // the forecast. A later settings selection also supersedes a swipe.
+          final pending = _pendingWeatherPlace;
+          if (pending == null || next.isLoading) return;
+          final current = ref.read(appPreferencesProvider).asData?.value;
+          if (current == null) return;
+          final selected = _savedWeatherPlace(current);
+          final loaded = next.asData?.value?.place;
+          if (next.hasError ||
+              current.weatherEnabled != true ||
+              current.weatherFollowLocation ||
+              selected == null ||
+              !_sameWeatherPlace(pending, selected) ||
+              loaded == null ||
+              _sameWeatherPlace(pending, loaded)) {
+            setState(() => _pendingWeatherPlace = null);
           }
         });
         final pendingPlace = _pendingWeatherPlace;
@@ -530,21 +531,29 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         (place) => _sameWeatherPlace(place, pendingPlace),
                       ),
                       pageCount: weatherPlaces.length,
-                      unavailable: _weatherPlaceUnavailable,
                     )
                   : weatherReading.when(
                       // Keep usable data visible, but retire a failed attempt
                       // as soon as the user starts a new one.
                       skipLoadingOnRefresh: !weatherReading.hasError,
                       loading: () => const _WeatherLoadingSummary(),
-                      error: (_, _) => activeWeatherPlace == null && !following
-                          ? _WeatherSetupSummary(
-                              onTap: () => _openWeatherSettings(context),
-                            )
-                          : _WeatherUnavailableSummary(
-                              placeName: activeWeatherPlace?.name ?? 'Current area',
-                              onTap: _invalidateWeatherReading,
-                            ),
+                      error: (error, _) {
+                        if (following && error is PlatformException) {
+                          return _LocationUnavailableSummary(
+                            onRetry: _invalidateWeatherReading,
+                            onChoose: () => _openWeatherSettings(context),
+                          );
+                        }
+                        if (activeWeatherPlace == null && !following) {
+                          return _WeatherSetupSummary(
+                            onTap: () => _openWeatherSettings(context),
+                          );
+                        }
+                        return _WeatherUnavailableSummary(
+                          placeName: activeWeatherPlace?.name ?? 'Current area',
+                          onTap: _invalidateWeatherReading,
+                        );
+                      },
                       data: (reading) => reading == null
                           ? _WeatherSetupSummary(
                               onTap: () => _openWeatherSettings(context),
@@ -581,7 +590,6 @@ class _TodayPageState extends ConsumerState<TodayPage>
                 placeName: pendingPlace.name,
                 enabled:
                     weatherPreferences?.showWeatherLocationAndCondition ?? true,
-                unavailable: _weatherPlaceUnavailable,
               )
             : isToday && weatherReadingValue != null
             ? _TodayWeatherCaption(
@@ -900,7 +908,8 @@ class _TodayWeatherSummary extends StatelessWidget {
         onIncrease: places.length < 2 ? null : () => _changePlace(1),
         onDecrease: places.length < 2 ? null : () => _changePlace(-1),
         label:
-            'Weather in ${reading.place.name}: $description, ${weather.temperatureC.round()} degrees. Swipe to change location. Show details.',
+            'Weather in ${reading.place.name}: $description, ${weather.temperatureC.round()} degrees.'
+            '${places.length > 1 ? ' Swipe to change location.' : ''} Show details.',
         child: Material(
           color: Colors.transparent,
           child: InkWell(
@@ -1065,7 +1074,9 @@ class _TodayWeatherCaption extends StatelessWidget {
       onIncrease: places.length < 2 ? null : () => _changePlace(1),
       onDecrease: places.length < 2 ? null : () => _changePlace(-1),
       label:
-          'Weather details for ${reading.place.name}.${reading.isCached ? ' Saved weather may be out of date.' : ''} Swipe to change location.',
+          'Weather details for ${reading.place.name}.'
+          '${reading.isCached ? ' Saved weather may be out of date.' : ''}'
+          '${places.length > 1 ? ' Swipe to change location.' : ''}',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -1131,56 +1142,46 @@ class _WeatherLoadingSummary extends StatelessWidget {
     this.placeName,
     this.pageIndex = 0,
     this.pageCount = 0,
-    this.unavailable = false,
   });
 
   final String? placeName;
   final int pageIndex;
   final int pageCount;
-  final bool unavailable;
 
   @override
   Widget build(BuildContext context) => Semantics(
     label: placeName == null
         ? 'Loading local weather'
-        : unavailable
-        ? 'Weather unavailable for $placeName'
         : 'Updating weather for $placeName',
+    excludeSemantics: true,
     liveRegion: true,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.cloud_outlined,
-              color: Theme.of(context).colorScheme.secondary,
-              size: 24,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              '—°',
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-          ],
-        ),
-        if (placeName != null)
-          Text(
-            unavailable ? 'Weather unavailable' : placeName!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelMedium,
-          )
-        else
-          Text(
-            'Loading weather',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelMedium,
+        ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: kMinInteractiveDimension,
           ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.cloud_outlined,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  placeName ?? 'Loading weather',
+                  maxLines: placeName == null ? null : 1,
+                  overflow: placeName == null ? null : TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
         if (pageCount > 1) ...[
           const SizedBox(height: 4),
           _WeatherPlaceIndicator(pageIndex: pageIndex, pageCount: pageCount),
@@ -1194,18 +1195,16 @@ class _WeatherLoadingCaption extends StatelessWidget {
   const _WeatherLoadingCaption({
     required this.placeName,
     required this.enabled,
-    required this.unavailable,
   });
 
   final String placeName;
   final bool enabled;
-  final bool unavailable;
 
   @override
   Widget build(BuildContext context) => enabled
       ? ExcludeSemantics(
           child: Text(
-            '$placeName · ${unavailable ? 'Weather unavailable' : 'Updating weather'}',
+            '$placeName · Updating weather',
             key: const ValueKey('today-weather-updating-caption'),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -1225,6 +1224,35 @@ class _WeatherSetupSummary extends StatelessWidget {
     onPressed: onTap,
     icon: const Icon(Icons.cloud_off_outlined),
     label: const Text('Set up weather'),
+  );
+}
+
+class _LocationUnavailableSummary extends StatelessWidget {
+  const _LocationUnavailableSummary({
+    required this.onRetry,
+    required this.onChoose,
+  });
+
+  final VoidCallback onRetry;
+  final VoidCallback onChoose;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: TextButton.icon(
+          onPressed: onRetry,
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('Location unavailable · Retry'),
+        ),
+      ),
+      IconButton(
+        onPressed: onChoose,
+        tooltip: 'Choose a weather location',
+        icon: const Icon(Icons.location_on_outlined),
+      ),
+    ],
   );
 }
 
@@ -1770,8 +1798,12 @@ class _MonthCalendar extends StatelessWidget {
     final cellCount = ((month.weekday - 1 + month.daysInMonth + 6) ~/ 7) * 7;
     bool hasConflict(EventOccurrence event) =>
         conflictedIds.contains((event.item.id, event.date));
-    const weekdays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
     final localizations = MaterialLocalizations.of(context);
+    // Month columns follow the same Monday-first order as the week grid.
+    final weekdays = [
+      ...localizations.narrowWeekdays.skip(1),
+      localizations.narrowWeekdays.first,
+    ];
     final dayEvents = <CivilDate, List<EventOccurrence>>{};
     final monthOccurrences = occurrences
         .where(
@@ -1835,7 +1867,7 @@ class _MonthCalendar extends StatelessWidget {
                   excludeSemantics: true,
                   onTap: () => onSelectDate(day),
                   label:
-                      '${localizations.formatFullDate(DateTime(day.year, day.month, day.day))}, ${events.length} events'
+                      '${localizations.formatFullDate(DateTime(day.year, day.month, day.day))}, ${events.length} ${events.length == 1 ? 'event' : 'events'}'
                       '${day == today ? ', Today' : ''}'
                       '${events.any(hasConflict) ? ', Schedule conflict' : ''}'
                       '${events.any((event) => event.item.isDayOff) ? ', Day off' : ''}',
@@ -2669,20 +2701,49 @@ class _ScheduleCollectionPageState
             _showAllPastEntries || pastEntries.length <= 5
             ? pastEntries
             : pastEntries.take(5).toList();
-        final hasOlderPastEntries =
-            firstHistoryDate != null &&
-            firstHistoryDate.compareTo(recentPastStart) < 0;
-        final issues = queries
-            .analyzeRange(allItems, today, through)
-            .timeIssues
-            .map((issue) => issue.occurrence.item.id)
-            .toSet();
-        final conflicts = <String>{
-          for (final conflict in queries.conflictsForRange(
-            allItems,
-            today,
-            through,
-          )) ...[conflict.first.item.id, conflict.second.item.id],
+        // Keep older categories reachable even when the recent window is
+        // empty. Only expand recurrence history after the user asks for it.
+        bool hasOlderHistory() {
+          if (firstHistoryDate == null ||
+              firstHistoryDate.compareTo(recentPastStart) >= 0) {
+            return false;
+          }
+          final olderAdjustedIds = {
+            if (widget.kind == ScheduleKind.work && activeFilter == 'Overtime')
+              for (final adjustment in overtimeAdjustments)
+                if (adjustment.hasOvertimeDetails &&
+                    adjustment.occurrenceDate.compareTo(recentPastStart) < 0)
+                  adjustment.shiftItemId,
+          };
+          return historyItems.any((item) {
+            if (item.startDate.compareTo(recentPastStart) >= 0) return false;
+            final entry = EventOccurrence(item: item, date: item.startDate);
+            return matchesHistoryFilter(entry) ||
+                (isShift(entry) && olderAdjustedIds.contains(item.id));
+          });
+        }
+
+        final hasOlderPastEntries = hasOlderHistory();
+        final showEarlierHistory =
+            !_showAllPastEntries && pastEntries.isEmpty && hasOlderPastEntries;
+        // Keep analysis bounded when opening the full archive. A warning for
+        // one week of a series must never carry over to another occurrence.
+        final analysis = queries.analyzeRange(
+          allItems,
+          recentPastStart,
+          through,
+        );
+        (String, CivilDate) occurrenceKey(EventOccurrence entry) =>
+            (entry.item.id, entry.date);
+        final issues = {
+          for (final issue in analysis.timeIssues)
+            occurrenceKey(issue.occurrence),
+        };
+        final conflicts = {
+          for (final conflict in analysis.conflicts) ...[
+            occurrenceKey(conflict.first),
+            occurrenceKey(conflict.second),
+          ],
         };
         final use24 = preferenceUses24Hour(preferences, context);
         final localizations = MaterialLocalizations.of(context);
@@ -3220,8 +3281,15 @@ class _ScheduleCollectionPageState
           final colors = theme.colorScheme;
           final palette = theme.extension<SchedulePalette>();
           final off = activeFilter == 'Days Off';
+          final groupMonths =
+              widget.kind == ScheduleKind.work &&
+              past &&
+              entries.isNotEmpty &&
+              (entries.first.date.year != entries.last.date.year ||
+                  entries.first.date.month != entries.last.date.month);
           for (final (index, entry) in entries.indexed) {
             final item = entry.item;
+            final isWork = item.kind == ScheduleKind.work;
             final date = localizations.formatFullDate(entry.date.toDateTime());
             final (icon, tint) = switch (item.kind) {
               ScheduleKind.work => switch (item.workCategory) {
@@ -3239,9 +3307,33 @@ class _ScheduleCollectionPageState
                     : Icons.assignment_outlined,
                 palette?.deadline,
               ),
-              ScheduleKind.personal => (Icons.event_outlined, palette?.personal),
+              ScheduleKind.personal => (
+                Icons.event_outlined,
+                palette?.personal,
+              ),
             };
-            if (index > 0) {
+            if (groupMonths &&
+                (index == 0 ||
+                    entries[index - 1].date.year != entry.date.year ||
+                    entries[index - 1].date.month != entry.date.month)) {
+              yield Padding(
+                padding: EdgeInsets.only(
+                  top: index == 0 ? 0 : StudyShiftSpacing.x5,
+                  bottom: StudyShiftSpacing.x2,
+                ),
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    localizations.formatMonthYear(entry.date.toDateTime()),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              );
+            } else if (index > 0 && isWork) {
+              yield const SizedBox(height: StudyShiftSpacing.x3);
+            } else if (index > 0) {
               yield Divider(
                 height: 1,
                 indent: 60,
@@ -3260,7 +3352,6 @@ class _ScheduleCollectionPageState
             final reviewTime = !item.hasNoTime &&
                 (intervals.isEmpty ||
                     queries.resolveOccurrence(entry).issues.isNotEmpty);
-            final isWork = item.kind == ScheduleKind.work;
             final callOut = item.workCategory == WorkCategory.callOut;
             final timing = [
               if (!past && callOut && activeFilter != 'Call-outs') 'Call-out',
@@ -3297,13 +3388,89 @@ class _ScheduleCollectionPageState
               ] else if (isWork && past)
                 ?historyHoursLabel(entry, reviewTime),
             ];
-            final conflict = conflicts.contains(item.id);
+            final conflict = conflicts.contains(occurrenceKey(entry));
             void openDetails() => showScheduleDetails(
               context,
               ref,
               item,
               occurrenceDate: entry.date,
               clock: widget.clock,
+            );
+            final dateText = Text(
+              entry.date.year == today.year ? reportDate(entry.date) : date,
+              style:
+                  (isWork
+                          ? theme.textTheme.labelLarge
+                          : theme.textTheme.labelMedium)
+                      ?.copyWith(color: colors.onSurfaceVariant),
+            );
+            final chevron = Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: colors.onSurfaceVariant,
+            );
+            final symbol = DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: (tint ?? colors.primary).withValues(alpha: .12),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(StudyShiftSpacing.x2),
+                child: Icon(icon, size: 20, color: tint ?? colors.primary),
+              ),
+            );
+            // Use the full card width for intervals and status on phones.
+            final stack =
+                isWork &&
+                (MediaQuery.sizeOf(context).width < 480 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 18);
+            final content = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (stack)
+                  Row(
+                    children: [
+                      symbol,
+                      const SizedBox(width: StudyShiftSpacing.x2),
+                      Expanded(child: dateText),
+                      chevron,
+                    ],
+                  )
+                else
+                  dateText,
+                if (isWork)
+                  SizedBox(
+                    height: stack ? StudyShiftSpacing.x2 : StudyShiftSpacing.x1,
+                  ),
+                if (showTitle) Text(title, style: theme.textTheme.titleMedium),
+                if (showTitle && isWork)
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                Text(
+                  timing,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (isWork && details.isNotEmpty)
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                for (final detail in details) ...[
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                  Text(
+                    detail,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (conflict)
+                  Text(
+                    'Schedule conflict',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                    ),
+                  ),
+              ],
             );
             yield Semantics(
               button: true,
@@ -3319,85 +3486,35 @@ class _ScheduleCollectionPageState
               ].join(', '),
               child: Material(
                 color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(index == 0 ? 16 : 0),
-                  bottom: Radius.circular(index == entries.length - 1 ? 16 : 0),
-                ),
+                borderRadius: isWork
+                    ? BorderRadius.circular(StudyShiftSpacing.cardRadius)
+                    : BorderRadius.vertical(
+                        top: Radius.circular(index == 0 ? 16 : 0),
+                        bottom: Radius.circular(
+                          index == entries.length - 1 ? 16 : 0,
+                        ),
+                      ),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   onTap: openDetails,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 48),
                     child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: (tint ?? colors.primary).withValues(
-                                alpha: .12,
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Icon(
-                                icon,
-                                size: 20,
-                                color: tint ?? colors.primary,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                      padding: EdgeInsets.all(
+                        isWork
+                            ? StudyShiftSpacing.cardPadding
+                            : StudyShiftSpacing.x3,
+                      ),
+                      child: stack
+                          ? content
+                          : Row(
                               children: [
-                                Text(
-                                  entry.date.year == today.year
-                                      ? reportDate(entry.date)
-                                      : date,
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                                if (showTitle)
-                                  Text(
-                                    title,
-                                    style: theme.textTheme.titleMedium,
-                                  ),
-                                Text(
-                                  timing,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w500,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                                if (details.isNotEmpty)
-                                  const SizedBox(height: 4),
-                                for (final detail in details)
-                                  Text(detail, style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  )),
-                                if (conflict)
-                                  Text(
-                                    'Schedule conflict',
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: colors.error,
-                                    ),
-                                  ),
+                                symbol,
+                                const SizedBox(width: StudyShiftSpacing.x3),
+                                Expanded(child: content),
+                                chevron,
                               ],
                             ),
-                          ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 20,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
                     ),
                   ),
                 ),
@@ -3580,8 +3697,7 @@ class _ScheduleCollectionPageState
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 2,
+                    horizontal: StudyShiftSpacing.x1,
                   ),
                   child: _WorkMetrics(
                     children: [
@@ -3983,10 +4099,10 @@ class _ScheduleCollectionPageState
                     visibleActiveDuties[index],
                   ),
                   conflict: conflicts.contains(
-                    visibleActiveDuties[index].item.id,
+                    occurrenceKey(visibleActiveDuties[index]),
                   ),
                   reviewTime: issues.contains(
-                    visibleActiveDuties[index].item.id,
+                    occurrenceKey(visibleActiveDuties[index]),
                   ),
                   dateLabel: localizations.formatMediumDate(
                     DateTime(
@@ -4011,7 +4127,9 @@ class _ScheduleCollectionPageState
                 (upcoming.isNotEmpty ||
                     (activeFilter != null &&
                         activeFilter != 'Shifts' &&
-                        (activeFilter != 'Overtime' || pastEntries.isEmpty)))) ...[
+                        visibleActiveDuties.isEmpty &&
+                        pastEntries.isEmpty &&
+                        !showEarlierHistory))) ...[
               Row(
                 children: [
                   Expanded(
@@ -4040,7 +4158,9 @@ class _ScheduleCollectionPageState
               const SizedBox(height: 12),
             ],
             if (widget.kind != ScheduleKind.work &&
-                (widget.kind != ScheduleKind.personal || upcoming.isNotEmpty || pastEntries.isEmpty) &&
+                (widget.kind != ScheduleKind.personal ||
+                    upcoming.isNotEmpty ||
+                    (pastEntries.isEmpty && !showEarlierHistory)) &&
                 (widget.kind != ScheduleKind.classSession ||
                     upcoming.isNotEmpty ||
                     hasUpcomingClasses)) ...[
@@ -4076,7 +4196,9 @@ class _ScheduleCollectionPageState
             ],
             if (upcoming.isEmpty &&
                 visibleActiveDuties.isEmpty &&
-                (pastEntries.isEmpty || widget.kind == ScheduleKind.classSession))
+                !showEarlierHistory &&
+                (pastEntries.isEmpty ||
+                    widget.kind == ScheduleKind.classSession))
               _buildEmptyPanel(
                 context: context,
                 savedItems: historyItems,
@@ -4087,11 +4209,17 @@ class _ScheduleCollectionPageState
               )
             else
               ...compactScheduleRows(visibleUpcoming, past: false),
-            if (pastEntries.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Row(
+            if (pastEntries.isNotEmpty || showEarlierHistory) ...[
+              if (widget.kind != ScheduleKind.work ||
+                  visibleUpcoming.isNotEmpty)
+                const SizedBox(height: StudyShiftSpacing.x4),
+              OverflowBar(
+                alignment: MainAxisAlignment.spaceBetween,
+                spacing: StudyShiftSpacing.x2,
+                overflowAlignment: OverflowBarAlignment.start,
                 children: [
-                  Expanded(
+                  Semantics(
+                    header: true,
                     child: Text(
                       'Past ${activeFilter?.toLowerCase() ?? 'events'}',
                       style: Theme.of(context).textTheme.titleLarge,
@@ -4108,7 +4236,14 @@ class _ScheduleCollectionPageState
                     ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: StudyShiftSpacing.x2),
+              if (showEarlierHistory)
+                Text(
+                  'No records in the last 30 days.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ...compactScheduleRows(visiblePastEntries, past: true),
             ],
           ],
