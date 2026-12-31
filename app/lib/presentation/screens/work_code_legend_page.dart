@@ -472,61 +472,74 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     _LegendSection selected,
   ) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-    child: Row(
-      children: [
-        for (final preference in sections)
-          Builder(
-            builder: (context) {
-              final section = _LegendSection.values.firstWhere(
-                (value) => value.name == preference.id.name,
-              );
-              return Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: Semantics(
-                    button: true,
-                    selected: selected == section,
-                    child: Material(
-                      color: selected == section
-                          ? Theme.of(context).colorScheme.secondaryContainer
-                          : Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(12),
-                      child: InkWell(
+    child: LayoutBuilder(
+      builder: (context, bounds) => Wrap(
+        alignment: WrapAlignment.center,
+        runSpacing: 4,
+        children: [
+          for (final preference in sections)
+            Builder(
+              builder: (context) {
+                final section = _LegendSection.values.firstWhere(
+                  (value) => value.name == preference.id.name,
+                );
+                return ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: bounds.maxWidth / sections.length,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Semantics(
+                      button: true,
+                      selected: selected == section,
+                      child: Material(
+                        color: selected == section
+                            ? Theme.of(context).colorScheme.secondaryContainer
+                            : Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest,
                         borderRadius: BorderRadius.circular(12),
-                        onTap: () => setState(() {
-                          _section = section;
-                          _codeSearchScope = _CodeSearchScope.code;
-                          _search.clear();
-                        }),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 11,
-                            horizontal: 3,
-                          ),
-                          child: Text(
-                            preference.label,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(
-                                  fontWeight: selected == section
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => setState(() {
+                            _section = section;
+                            _codeSearchScope = _CodeSearchScope.code;
+                            _search.clear();
+                          }),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minHeight: kMinInteractiveDimension,
+                            ),
+                            child: Center(
+                              heightFactor: 1,
+                              widthFactor: 1,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                  horizontal: 3,
                                 ),
+                                child: Text(
+                                  preference.label,
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context).textTheme.labelLarge
+                                      ?.copyWith(
+                                        fontWeight: selected == section
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
-          ),
-      ],
+                );
+              },
+            ),
+        ],
+      ),
     ),
   );
 
@@ -650,7 +663,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         Expanded(
           child: shifts.isEmpty
               ? Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 440),

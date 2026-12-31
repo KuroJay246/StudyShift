@@ -1,14 +1,58 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
+import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/work_code_legend_page.dart';
 
 void main() {
+  testWidgets('directory sections fit at 320dp and 2x without clipping', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final inter = FontLoader('Inter')
+        ..addFont(rootBundle.load('assets/fonts/Inter.ttf'));
+      await inter.load();
+    });
+    await tester.binding.setSurfaceSize(const Size(320, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: const WorkCodeLegendPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final name in ['Supervisors', 'Coworkers', 'Codes']) {
+      final label = find.text(name);
+      final text = tester.renderObject<RenderParagraph>(label);
+      expect(text.didExceedMaxLines, isFalse, reason: name);
+      expect(label.hitTestable(), findsOneWidget);
+      final button = find.ancestor(of: label, matching: find.byType(InkWell));
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('large-text code hints and split times stay readable at 360 dp', (
     tester,
   ) async {
