@@ -411,33 +411,33 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "notificationDiagnostics" -> {
-                        val notificationManager =
+                        val notificationManager = systemStatus {
                             getSystemService(NotificationManager::class.java)
-                        if (notificationManager == null) {
-                            result.error(
-                                "notification_status_unavailable",
-                                "Android notification status is unavailable.",
-                                null,
-                            )
-                            return@setMethodCallHandler
                         }
-                        val reminderChannel = notificationManager
-                            .getNotificationChannel("schedule_reminders")
-                        val exactAlarmsAllowed =
+                        // Missing service and absent channel have different meanings.
+                        val reminderChannel = systemStatus {
+                            notificationManager?.let { manager ->
+                                val channel = manager.getNotificationChannel("schedule_reminders")
+                                (channel != null) to channel?.let {
+                                    it.importance != NotificationManager.IMPORTANCE_NONE
+                                }
+                            }
+                        }
+                        val exactAlarmsAllowed = systemStatus {
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                                 true
                             } else {
                                 getSystemService(AlarmManager::class.java)
-                                    ?.canScheduleExactAlarms() == true
+                                    ?.canScheduleExactAlarms()
                             }
+                        }
                         result.success(
                             mapOf(
-                                "notificationsEnabled" to
-                                    notificationManager.areNotificationsEnabled(),
-                                "reminderChannelExists" to (reminderChannel != null),
-                                "reminderChannelEnabled" to reminderChannel?.let {
-                                    it.importance != NotificationManager.IMPORTANCE_NONE
+                                "notificationsEnabled" to systemStatus {
+                                    notificationManager?.areNotificationsEnabled()
                                 },
+                                "reminderChannelExists" to reminderChannel?.first,
+                                "reminderChannelEnabled" to reminderChannel?.second,
                                 "exactAlarmsAllowed" to exactAlarmsAllowed,
                                 // Local diagnostics only. Reading availability never
                                 // requests a fix, device coordinates or new access.
@@ -1074,7 +1074,7 @@ class MainActivity : FlutterActivity() {
     }
 
     // An unavailable OEM service must not hide the remaining diagnostic rows.
-    private fun systemStatus(read: () -> Boolean?): Boolean? = try {
+    private fun <T> systemStatus(read: () -> T?): T? = try {
         read()
     } catch (_: RuntimeException) {
         null

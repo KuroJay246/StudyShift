@@ -19,28 +19,35 @@ class AndroidNotificationDiagnostics {
     this.approximateLocationAllowed,
   });
 
-  final bool notificationsEnabled;
-  final bool reminderChannelExists;
+  final bool? notificationsEnabled;
+  final bool? reminderChannelExists;
   final bool? reminderChannelEnabled;
-  final bool exactAlarmsAllowed;
+  final bool? exactAlarmsAllowed;
   final bool? backgroundRestricted;
   final bool? powerSaveMode;
   final bool? locationEnabled;
   final bool? approximateLocationAllowed;
 
   static AndroidNotificationDiagnostics fromPlatformValue(Object? value) {
-    if (value is! Map ||
-        value['notificationsEnabled'] is! bool ||
-        value['reminderChannelExists'] is! bool ||
-        value['exactAlarmsAllowed'] is! bool) {
+    if (value is! Map) {
       throw const FormatException('Notification status is unavailable.');
+    }
+    // Explicit null means Android could not answer this particular check.
+    for (final key in const [
+      'notificationsEnabled',
+      'reminderChannelExists',
+      'exactAlarmsAllowed',
+    ]) {
+      if (!value.containsKey(key) || value[key] is! bool?) {
+        throw const FormatException('Notification status is invalid.');
+      }
     }
     final channelEnabled = value['reminderChannelEnabled'];
     if (channelEnabled != null && channelEnabled is! bool) {
       throw const FormatException('Notification status is invalid.');
     }
-    final channelExists = value['reminderChannelExists'] as bool;
-    if (channelExists != (channelEnabled is bool)) {
+    final channelExists = value['reminderChannelExists'] as bool?;
+    if ((channelExists == true) != (channelEnabled is bool)) {
       throw const FormatException('Notification status is incomplete.');
     }
     bool? optionalStatus(String key) {
@@ -49,10 +56,10 @@ class AndroidNotificationDiagnostics {
     }
 
     return AndroidNotificationDiagnostics(
-      notificationsEnabled: value['notificationsEnabled'] as bool,
+      notificationsEnabled: value['notificationsEnabled'] as bool?,
       reminderChannelExists: channelExists,
       reminderChannelEnabled: channelEnabled as bool?,
-      exactAlarmsAllowed: value['exactAlarmsAllowed'] as bool,
+      exactAlarmsAllowed: value['exactAlarmsAllowed'] as bool?,
       backgroundRestricted: optionalStatus('backgroundRestricted'),
       powerSaveMode: optionalStatus('powerSaveMode'),
       locationEnabled: optionalStatus('locationEnabled'),

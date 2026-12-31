@@ -147,9 +147,16 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
     return Scaffold(
       appBar: AppBar(title: const Text(AppDiagnosticsPage.pageTitle)),
       body: ListView(
-        padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+        padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin).copyWith(
+          bottom:
+              StudyShiftSpacing.pageMargin +
+              MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
-          Text('App information', style: textTheme.titleLarge),
+          Semantics(
+            header: true,
+            child: Text('App information', style: textTheme.titleLarge),
+          ),
           const SizedBox(height: StudyShiftSpacing.x2),
           const Text(
             'Review this technical summary before copying it to share. It contains app and device compatibility details only.',
@@ -213,7 +220,10 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
             _notificationStatusSection(textTheme),
           ],
           const SizedBox(height: StudyShiftSpacing.x6),
-          Text('Privacy', style: textTheme.titleMedium),
+          Semantics(
+            header: true,
+            child: Text('Privacy', style: textTheme.titleMedium),
+          ),
           const SizedBox(height: StudyShiftSpacing.x2),
           const Text(
             'StudyShift does not automatically send crash reports. This summary excludes schedules, names, imported files, database contents, signing details and raw system build identifiers.',
@@ -238,7 +248,13 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Notifications & permissions', style: textTheme.titleMedium),
+        Semantics(
+          header: true,
+          child: Text(
+            'Notifications & permissions',
+            style: textTheme.titleMedium,
+          ),
+        ),
         const SizedBox(height: StudyShiftSpacing.x2),
         if (future == null)
           const Card(
@@ -289,19 +305,24 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
                     ListTile(
                       leading: const Icon(Icons.notifications_outlined),
                       title: const Text('App notifications'),
-                      subtitle: Text(
-                        status.notificationsEnabled ? 'Allowed' : 'Blocked',
-                      ),
+                      subtitle: Text(switch (status.notificationsEnabled) {
+                        true => 'Allowed',
+                        false => 'Blocked',
+                        null => 'Status unavailable',
+                      }),
                     ),
                     ListTile(
                       leading: const Icon(Icons.alarm_outlined),
-                      title: const Text('Schedule reminders'),
+                      title: const Text('Schedule reminder channel'),
                       subtitle: Text(switch ((
                         status.reminderChannelExists,
                         status.reminderChannelEnabled,
                       )) {
                         (false, _) => 'Reminder channel has not been created',
-                        (true, true) => 'Enabled in Android settings',
+                        (true, true)
+                            when status.notificationsEnabled == false =>
+                          'Channel on, app notifications blocked',
+                        (true, true) => 'Channel on',
                         (true, false) => 'Turned off in Android settings',
                         _ => 'Status unavailable',
                       }),
@@ -309,11 +330,11 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
                     ListTile(
                       leading: const Icon(Icons.schedule_outlined),
                       title: const Text('Exact alarm access'),
-                      subtitle: Text(
-                        status.exactAlarmsAllowed
-                            ? 'Available'
-                            : 'Not allowed; Android may delay reminders',
-                      ),
+                      subtitle: Text(switch (status.exactAlarmsAllowed) {
+                        true => 'Available',
+                        false => 'Not allowed; Android may delay reminders',
+                        null => 'Status unavailable',
+                      }),
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(
@@ -331,7 +352,7 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
                             icon: const Icon(Icons.settings_outlined),
                             label: const Text('Open notification settings'),
                           ),
-                          if (!status.exactAlarmsAllowed)
+                          if (status.exactAlarmsAllowed == false)
                             OutlinedButton.icon(
                               onPressed: () =>
                                   _openNotificationSettings(exactAlarm: true),

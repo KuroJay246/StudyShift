@@ -60,6 +60,22 @@ void main() {
     expect(status.approximateLocationAllowed, isTrue);
   });
 
+  test('missing Android services do not hide independent device checks', () {
+    final status = AndroidNotificationDiagnostics.fromPlatformValue({
+      'notificationsEnabled': null,
+      'reminderChannelExists': null,
+      'reminderChannelEnabled': null,
+      'exactAlarmsAllowed': null,
+      'powerSaveMode': false,
+      'locationEnabled': true,
+    });
+    expect(status.notificationsEnabled, isNull);
+    expect(status.reminderChannelExists, isNull);
+    expect(status.exactAlarmsAllowed, isNull);
+    expect(status.powerSaveMode, isFalse);
+    expect(status.locationEnabled, isTrue);
+  });
+
   test('rejects malformed notification status instead of guessing', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(

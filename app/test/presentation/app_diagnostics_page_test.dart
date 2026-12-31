@@ -62,6 +62,69 @@ void main() {
     expect(find.text('Diagnostic summary copied.'), findsOneWidget);
   });
 
+  testWidgets('Android diagnostic gates stay distinct at large text', (
+    tester,
+  ) async {
+    const size = Size(320, 720);
+    const bar = FakeViewPadding(bottom: 48);
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = size
+      ..viewPadding = bar
+      ..padding = bar;
+    addTearDown(tester.view.reset);
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const report = LocalDiagnosticReport(
+      appVersion: InstalledAppVersion(name: 'test', code: 1),
+      platform: 'Android',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery.withClampedTextScaling(
+          minScaleFactor: 2,
+          maxScaleFactor: 2,
+          child: child!,
+        ),
+        home: AppDiagnosticsPage(
+          initialReport: Future.value(report),
+          initialNotificationDiagnostics:
+              AndroidNotificationDiagnostics.fromPlatformValue({
+                'notificationsEnabled': false,
+                'reminderChannelExists': true,
+                'reminderChannelEnabled': true,
+                'exactAlarmsAllowed': null,
+              }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Notifications & permissions'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.ancestor(
+        of: find.text('Notifications & permissions'),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.header == true,
+        ),
+      ),
+      findsWidgets,
+    );
+    expect(find.text('Channel on, app notifications blocked'), findsOneWidget);
+    expect(find.text('Status unavailable'), findsOneWidget);
+    expect(find.text('Review exact alarm access'), findsNothing);
+    await tester.drag(find.byType(ListView), const Offset(0, -6000));
+    await tester.pumpAndSettle();
+    final last = find.textContaining('This build does not collect');
+    expect(tester.getBottomLeft(last).dy, lessThan(size.height - bar.bottom));
+    debugDefaultTargetPlatformOverride = null;
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('shows Android notification and reminder settings status', (
     tester,
   ) async {
@@ -126,7 +189,10 @@ void main() {
     );
     expect(find.text('Open notification settings'), findsOneWidget);
     expect(find.text('Review exact alarm access'), findsOneWidget);
-    expect(find.text('Restricted by Android\nPower saving off'), findsOneWidget);
+    expect(
+      find.text('Restricted by Android\nPower saving off'),
+      findsOneWidget,
+    );
     expect(
       find.text('Device location on\nApproximate access not granted'),
       findsOneWidget,
