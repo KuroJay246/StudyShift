@@ -831,6 +831,110 @@ void main() {
     },
   );
 
+  testWidgets('scanned staff ID requires explicit review and survives resume', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    Map<String, Object?> word(String text, double x, double y, {bool region = false}) => {
+      'text': text, 'left': x, 'right': x + .03, 'top': y, 'bottom': y + .01,
+      'page': 0, 'source': region ? 'regionOcr' : 'fullPageOcr',
+      'geometryOrigin': 'ocrElementBounds', 'confidence': .99,
+      'observationId': '$region/$x/$y', 'recognitionPassId': '$region',
+    };
+    selectedFile
+      ..clear()
+      ..addAll({
+        'name': 'synthetic-staff.pdf',
+        'text': 'Synthetic roster',
+        'tokens': jsonEncode([
+          word('Staff', .01, .09), word('ID', .05, .09), word('Name', .14, .09),
+          for (var i = 0; i < 3; i++) word('2034-05-${12+i}', .32 + .21*i, .09),
+          for (var j = 0; j < 3; j++) ...[
+            word('00${j+1}-A', .02, .14 + .02*j),
+            if (j == 0) word('O01-A', .021, .14, region: true),
+            if (j == 1) word('O01-A', .021, .16, region: true),
+            if (j == 2) word('42', .059, .18),
+            word('Taylor', .14, .14 + .02*j),
+            word('Sample', .19, .14 + .02*j),
+            for (var i = 0; i < 3; i++) word('R$i', .32 + .21*i, .14 + .02*j),
+          ],
+        ]),
+      });
+    Future<void> mount() async {
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      ));
+      await tester.pumpAndSettle();
+    }
+    await mount();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('001-A'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('roster-staff-search')), '003-A');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('correct-roster-staff-name-2')));
+    await tester.pumpAndSettle();
+    final fragment = find.byKey(const ValueKey('review-id-003-A'));
+    expect(tester.widget<ChoiceChip>(fragment).onSelected, isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('roster-staff-search')), '001-A');
+    await tester.pumpAndSettle();
+    expect(find.text('Taylor Sample'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('correct-roster-staff-name-0')));
+    await tester.pumpAndSettle();
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 780);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final choice = find.byKey(const ValueKey('review-id-001-A'));
+    expect(tester.widget<ChoiceChip>(choice).selected, isFalse);
+    final duplicate = find.byKey(const ValueKey('review-id-O01-A'));
+    expect(tester.widget<ChoiceChip>(duplicate).onSelected, isNull);
+    await tester.ensureVisible(choice);
+    await tester.pumpAndSettle();
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('save-roster-staff-name-correction')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Staff ID 001-A'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await mount();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    expect(find.text('Staff ID 001-A'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    final draft = jsonDecode(platformDraft.single!);
+    final row = draft['state']['rosterDetection']['candidates'][0]['rows'][0];
+    expect(row['staffId'], '001-A');
+    row['nameObservations'][0]['text'] = 'Revised';
+    platformDraft[0] = jsonEncode(draft);
+    await mount();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    expect(find.text('Staff ID 001-A'), findsNothing);
+    expect(find.textContaining('Staff ID needs review'), findsWidgets);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
   testWidgets(
     'retains recognition evidence and alternatives when roster draft resumes',
     (tester) async {

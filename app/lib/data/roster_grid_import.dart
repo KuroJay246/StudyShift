@@ -633,6 +633,30 @@ class RosterGridCell {
   }
 }
 
+bool isRosterStaffIdentifier(String value) =>
+    value.isNotEmpty &&
+    value.length <= 128 &&
+    !const {'-', '--', 'N/A', 'NULL', 'UNKNOWN'}.contains(value.toUpperCase());
+
+bool isScannedStaffIdentifier(String value) =>
+    isRosterStaffIdentifier(value) &&
+    RegExp(r'^[\p{L}\p{N}][\p{L}\p{N}._/-]*$', unicode: true).hasMatch(value);
+
+// Competing readings occupy one physical position. Adjacent pieces of an
+// identifier must never be offered separately as complete employee IDs.
+bool hasSingleStaffIdPosition(
+  List<OcrTextToken> observations,
+  List<String> readings,
+) {
+  final tokens = observations.where((token) => readings.contains(token.text.trim()));
+  if (tokens.isEmpty) return false;
+  final first = tokens.first;
+  return tokens.every((t) =>
+      t.page == first.page &&
+      t.left <= first.centerX && first.centerX <= t.right &&
+      t.top <= first.centerY && first.centerY <= t.bottom);
+}
+
 class RosterGridRow {
   const RosterGridRow({
     required this.label,
@@ -2457,10 +2481,7 @@ class RosterGridImportParser {
   ) {
     final token = values.first;
     if (values.any((t) => t.hasUncertainOcrEvidence) ||
-        !RegExp(
-          r'^[\p{L}\p{N}][\p{L}\p{N}._/-]*$',
-          unicode: true,
-        ).hasMatch(token.text.trim())) {
+        !isScannedStaffIdentifier(token.text.trim())) {
       return false;
     }
     final sources = <RecognitionSource>{};
@@ -2547,17 +2568,7 @@ class RosterGridImportParser {
         return null;
       }
       final value = values.first.text.trim();
-      return value.isEmpty ||
-              value.length > 128 ||
-              const {
-                '-',
-                '--',
-                'N/A',
-                'NULL',
-                'UNKNOWN',
-              }.contains(value.toUpperCase())
-          ? null
-          : value;
+      return isRosterStaffIdentifier(value) ? value : null;
     }
 
     // A full-width section heading can occupy the first (ID) column.

@@ -365,10 +365,16 @@ class _RosterCellCorrectionDialogState
 class _RosterNameCorrectionDialog extends StatefulWidget {
   const _RosterNameCorrectionDialog({
     required this.initialName,
+    required this.readings,
+    required this.unavailable,
+    required this.initialId,
     required this.alternatives,
   });
 
   final String initialName;
+  final List<String> readings;
+  final Set<String> unavailable;
+  final String? initialId;
   final List<String> alternatives;
 
   @override
@@ -382,6 +388,8 @@ class _RosterNameCorrectionDialogState
     text: widget.initialName,
   );
 
+  late String? _selectedId = widget.initialId;
+
   String get _enteredName => _nameController.text;
 
   @override
@@ -392,7 +400,7 @@ class _RosterNameCorrectionDialogState
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Correct roster name'),
+    title: Text(widget.readings.isEmpty ? 'Correct roster name' : 'Review employee'),
     content: SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -427,6 +435,7 @@ class _RosterNameCorrectionDialogState
           TextFormField(
             key: const ValueKey('roster-staff-name-correction'),
             controller: _nameController,
+            onChanged: (_) => setState(() {}),
             autofocus: widget.initialName.trim().isEmpty,
             textCapitalization: TextCapitalization.words,
             decoration: const InputDecoration(
@@ -434,6 +443,27 @@ class _RosterNameCorrectionDialogState
               border: OutlineInputBorder(),
             ),
           ),
+          if (widget.readings.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            const Text('Staff ID on the original roster'),
+            const Text('Select an exact match only. Leave blank to continue without an ID.'),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final reading in widget.readings)
+                  ChoiceChip(
+                    key: ValueKey('review-id-$reading'),
+                    label: Text(reading),
+                    selected: _selectedId == reading,
+                    onSelected: widget.unavailable.contains(reading)
+                        ? null
+                        : (selected) => setState(() => _selectedId = selected ? reading : null),
+                  ),
+              ],
+            ),
+            if (widget.unavailable.isNotEmpty)
+              const Text('Repeated or incomplete IDs cannot identify this employee.'),
+          ],
         ],
       ),
     ),
@@ -448,9 +478,9 @@ class _RosterNameCorrectionDialogState
             ? null
             : () {
                 FocusScope.of(context).unfocus();
-                Navigator.of(context).pop(_enteredName.trim());
+                Navigator.of(context).pop((_enteredName.trim(), _selectedId));
               },
-        child: const Text('Save name'),
+        child: Text(widget.readings.isEmpty ? 'Save name' : 'Confirm employee'),
       ),
     ],
   );
@@ -6945,7 +6975,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     for (final entry in indexed) {
       final label = entry.$2.label;
       if (label.toLowerCase().contains(query) ||
-          entry.$2.staffId?.toLowerCase() == query) {
+          entry.$2.staffId?.toLowerCase() == query ||
+          (entry.$2.staffId == null &&
+              entry.$2.staffIdReadings.any((id) => id.toLowerCase() == query))) {
         matches.add(entry);
         continue;
       }
@@ -7033,14 +7065,26 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .where((value) => value.isNotEmpty)
         .toSet()
         .toList(growable: false);
-    final correctedName = await showDialog<String>(
+    final readings = rowToCorrect.staffIdReadings;
+    final singlePosition = hasSingleStaffIdPosition(rowToCorrect.nameObservations, readings);
+    final unavailable = <String>{
+      for (final reading in readings)
+        if (!singlePosition || !isScannedStaffIdentifier(reading) || currentTable.rows.any((other) =>
+            !identical(other, rowToCorrect) &&
+            (other.staffId == reading || other.staffIdReadings.contains(reading))))
+          reading,
+    };
+    final corrected = await showDialog<(String, String?)>(
       context: context,
       builder: (_) => _RosterNameCorrectionDialog(
         initialName: rowToCorrect.label,
+        readings: readings,
+        unavailable: unavailable,
+        initialId: rowToCorrect.staffId,
         alternatives: alternatives,
       ),
     );
-    final name = correctedName?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final name = corrected?.$1.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (name == null || name.isEmpty || !mounted) return;
     // The route can restore the last search focus after the dialog pops.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -7057,7 +7101,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       labelNeedsReview: false,
       nameObservations: row.nameObservations,
       rowId: row.rowId,
-      staffId: row.staffId,
+      staffId: corrected?.$2,
       staffIdReadings: row.staffIdReadings,
       nameConflicts: row.nameConflicts,
       nameEvidenceRevision: row.nameEvidenceRevision,
@@ -7152,10 +7196,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       value: index,
       contentPadding: stack ? EdgeInsets.zero : null,
       title: Text(row.label),
-      subtitle: row.staffIdReadings.isNotEmpty
+      subtitle: row.staffId == null && row.staffIdReadings.isNotEmpty
           ? Text(
               'Staff ID needs review · ${row.staffIdReadings.join(' / ')}. '
-              'Check the name. These readings will not be used as an ID.',
+              'Review the employee before continuing.',
             )
           : row.labelNeedsReview
           ? const Text(
@@ -7172,7 +7216,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             ),
     );
     final key = ValueKey('correct-roster-staff-name-$index');
-    final tooltip = 'Correct name ${row.label}';
+    final action = row.staffIdReadings.isEmpty ? 'Correct name' : 'Review employee';
+    final tooltip = '$action ${row.label}';
     final edit = _loading || _saving
         ? null
         : () => _correctRosterStaffName(index);
@@ -7185,7 +7230,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             key: key,
             onPressed: edit,
             icon: const Icon(Icons.edit_outlined),
-            label: Text('Correct name', semanticsLabel: tooltip),
+            label: Text(action, semanticsLabel: tooltip),
           ),
         ],
       );
@@ -9638,11 +9683,18 @@ RosterGridRow _decodeRosterRow(
       ? confirmedName
       : detectedLabel ?? savedLabel;
   final rawConflicts = _draftList(map['nameConflicts']);
+  final readings = _draftList(map['staffIdReadings']).whereType<String>().toList();
+  final id = _draftString(map['staffId']);
   return RosterGridRow(
     label: label,
     rowId: _draftString(map['rowId']) ?? '',
-    staffId: _draftString(map['staffId']),
-    staffIdReadings: _draftList(map['staffIdReadings']).whereType<String>().toList(),
+    staffId: evidenceChanged ||
+            (readings.isNotEmpty && (!confirmationIsCurrent || id == null ||
+                !isScannedStaffIdentifier(id) || !readings.contains(id) ||
+                !hasSingleStaffIdPosition(observations, readings)))
+        ? null
+        : id,
+    staffIdReadings: readings,
     labelNeedsReview:
         evidenceChanged ||
         (!confirmationIsCurrent &&
