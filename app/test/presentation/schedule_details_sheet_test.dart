@@ -40,6 +40,74 @@ void main() {
         .setMockMethodCallHandler(widgetSnapshotChannel, null);
   });
 
+  for (final category in [WorkCategory.shift, WorkCategory.callOut]) {
+    testWidgets('previous year work detail and overtime keep ${category.name}', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(360, 1300));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await PreferencesRepository(db).set24HourTime(true);
+      final shift = ScheduleItem(
+        id: 'night-cover',
+        kind: ScheduleKind.work,
+        workCategory: category,
+        title: 'Night cover',
+        startDate: const CivilDate(2031, 12, 31),
+        timeZoneId: 'UTC',
+        intervals: [
+          EventInterval.sameDay(startMinute: 1320, endMinute: 1380),
+          const EventInterval(
+            startDayOffset: 1,
+            endDayOffset: 1,
+            startMinute: 60,
+            endMinute: 120,
+          ),
+        ],
+      );
+      await ScheduleRepository(db).save(shift);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+          child: MaterialApp(
+            home: Consumer(
+              builder: (context, ref, _) => TextButton(
+                onPressed: () => showScheduleDetails(
+                  context,
+                  ref,
+                  shift,
+                  clock: () => DateTime(2032, 1, 3),
+                ),
+                child: const Text('Open previous shift'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open previous shift'));
+      await tester.pumpAndSettle();
+      final overview = find.byKey(const ValueKey('schedule-details-overview'));
+      final date = MaterialLocalizations.of(tester.element(overview))
+          .formatFullDate(shift.startDate.toDateTime());
+      expect(
+        find.descendant(of: overview, matching: find.text(date)),
+        findsOneWidget,
+      );
+      await _tapDetailAction(tester, 'Add overtime hours');
+      final dialog = find.byType(AlertDialog);
+      for (final label in ['22:00', '01:00 +1d', date]) {
+        expect(
+          find.descendant(of: dialog, matching: find.textContaining(label)),
+          findsOneWidget,
+        );
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('call-out waits for tracking before showing a roster estimate', (
     tester,
   ) async {
@@ -3918,6 +3986,7 @@ void main() {
                     ref,
                     item,
                     occurrenceDate: oldDate,
+                    clock: () => DateTime(2026, 11, 8),
                   ),
                   child: const Text('Open moved event'),
                 ),

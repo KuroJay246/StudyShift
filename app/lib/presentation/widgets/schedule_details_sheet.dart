@@ -162,12 +162,15 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     int? trackedMinutes,
     bool pendingHours, {
     required bool fromSavedIntervals,
+    required String dateLabel,
+    required bool use24Hour,
   }) async {
     final draft = await showDialog<_OvertimeSubmissionDraft>(
       context: context,
       builder: (context) => _OvertimeHoursDialog(
         shift: shift,
-        date: date,
+        dateLabel: dateLabel,
+        use24Hour: use24Hour,
         current: current,
         standardDayMinutes: standardDayMinutes,
         overtimeMultiplier: overtimeMultiplier,
@@ -846,10 +849,6 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final actualFinishDate = actualFinish == null
         ? null
         : detailItem.startDate.addDays(actualFinish.endDayOffset);
-    final actualFinishDateLabel =
-        actualFinishDate == null || actualFinishDate == detailItem.startDate
-        ? ''
-        : ' · ${localizations.formatMediumDate(DateTime(actualFinishDate.year, actualFinishDate.month, actualFinishDate.day))}';
     final occurrenceCoworkerRows =
         ref.watch(workOccurrenceCoworkersProvider).asData?.value ??
         const <WorkOccurrenceCoworkers>[];
@@ -1052,6 +1051,15 @@ class _ScheduleDetailsPage extends ConsumerWidget {
       detailDate.month,
       detailDate.day,
     );
+    String displayDate(DateTime date) =>
+        detailItem.kind == ScheduleKind.work && date.year != now.year
+            ? localizations.formatFullDate(date)
+            : localizations.formatMediumDate(date);
+    final dateLabel = displayDate(startDate);
+    final actualFinishDateLabel =
+        actualFinishDate == null || actualFinishDate == detailItem.startDate
+        ? ''
+        : ' · ${displayDate(actualFinishDate.toDateTime())}';
     final timeResolution = ref
         .read(scheduleQueriesProvider)
         .resolveOccurrence(EventOccurrence(item: detailItem, date: detailDate));
@@ -1078,7 +1086,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         TimeOfDay.fromDateTime(local),
         alwaysUse24HourFormat: use24Hour,
       );
-      return '${localizations.formatMediumDate(local)} · $time';
+      return '${displayDate(local)} · $time';
     }
 
     final timeIssues = timeResolution.issues
@@ -1296,6 +1304,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                         callOutActualMinutes,
                         pendingHours,
                         fromSavedIntervals: fromSavedIntervals,
+                        dateLabel: dateLabel,
+                        use24Hour: use24Hour,
                       )
                     : null,
                 icon: const Icon(Icons.more_time_rounded),
@@ -1417,6 +1427,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                         callOutActualMinutes,
                                         pendingHours,
                                         fromSavedIntervals: fromSavedIntervals,
+                                        dateLabel: dateLabel,
+                                        use24Hour: use24Hour,
                                       );
                                     }
                                   : null,
@@ -1739,7 +1751,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                               ),
                             _DetailRow(
                               icon: Icons.calendar_today_outlined,
-                              text: localizations.formatMediumDate(startDate),
+                              text: dateLabel,
                               trailing: detailItem.supportsCompletionTracking
                                   ? _StatusPill(
                                       label: detailStatusLabel,
@@ -3541,7 +3553,8 @@ String _callOutEstimateSource(int extraMinutes) => extraMinutes > 0
 class _OvertimeHoursDialog extends StatefulWidget {
   const _OvertimeHoursDialog({
     required this.shift,
-    required this.date,
+    required this.dateLabel,
+    required this.use24Hour,
     required this.current,
     required this.standardDayMinutes,
     required this.overtimeMultiplier,
@@ -3554,7 +3567,8 @@ class _OvertimeHoursDialog extends StatefulWidget {
   });
 
   final ScheduleItem shift;
-  final CivilDate date;
+  final String dateLabel;
+  final bool use24Hour;
   final WorkOvertimeAdjustment? current;
   final int? standardDayMinutes;
   final double overtimeMultiplier;
@@ -3655,19 +3669,6 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
     ),
   );
 
-  String _timeLabel(BuildContext context, int minute) =>
-      MaterialLocalizations.of(context).formatTimeOfDay(
-        TimeOfDay(hour: (minute % 1440) ~/ 60, minute: minute % 60),
-      );
-
-  String _scheduledTimes(BuildContext context) => widget.shift.intervals
-      .map((interval) {
-        final overnight = interval.endDayOffset > interval.startDayOffset;
-        final end = _timeLabel(context, interval.endMinute);
-        return '${_timeLabel(context, interval.startMinute)} – $end${overnight ? ' (+1 day)' : ''}';
-      })
-      .join('  ·  ');
-
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
@@ -3693,9 +3694,6 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
             overtimeMinutes: combinedDailyOvertimeMinutes,
             standardDayMinutes: widget.standardDayMinutes,
           );
-    final dateLabel = MaterialLocalizations.of(context).formatMediumDate(
-      DateTime(widget.date.year, widget.date.month, widget.date.day),
-    );
 
     return AlertDialog(
       scrollable: compact,
@@ -3735,8 +3733,13 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                     [
                       if (widget.shift.code?.isNotEmpty == true)
                         widget.shift.code!,
-                      dateLabel,
-                      _scheduledTimes(context),
+                      widget.dateLabel,
+                      for (final interval in widget.shift.intervals)
+                        formatInterval(
+                          interval,
+                          use24Hour: widget.use24Hour,
+                          relativeToOccurrence: true,
+                        ),
                       '${_hoursText(WorkHoursSummary.sumIntervalMinutes(widget.shift.intervals))} rostered',
                     ].join(' · '),
                   ),
