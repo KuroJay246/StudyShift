@@ -35,14 +35,18 @@ String formatInterval(
   EventInterval interval, {
   required bool use24Hour,
   bool includeEndDay = true,
+  bool relativeToOccurrence = false,
 }) {
   final start = formatMinute(interval.startMinute, use24Hour: use24Hour);
   final end = formatMinute(interval.endMinute, use24Hour: use24Hour);
-  final daySuffix =
-      includeEndDay && interval.endDayOffset > interval.startDayOffset
-      ? ' +${interval.endDayOffset - interval.startDayOffset}d'
-      : '';
-  return '$start – $end$daySuffix';
+  // A later split block may lie entirely on the following civil day.
+  // Only rows anchored to the occurrence date need both offsets.
+  final origin = relativeToOccurrence ? 0 : interval.startDayOffset;
+  final startDay = interval.startDayOffset - origin;
+  final endDay = interval.endDayOffset - origin;
+  final startSuffix = startDay > 0 ? ' +${startDay}d' : '';
+  final endSuffix = includeEndDay && endDay > 0 ? ' +${endDay}d' : '';
+  return '$start$startSuffix – $end$endSuffix';
 }
 
 bool preferenceUses24Hour(AppPreferences? preferences, BuildContext context) =>

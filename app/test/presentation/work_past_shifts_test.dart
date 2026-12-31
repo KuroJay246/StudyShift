@@ -416,6 +416,15 @@ void main() {
     expect(find.text('Past shifts'), findsOneWidget);
     expect(find.text('Upcoming shifts'), findsNothing);
     expect(find.textContaining('2h rostered'), findsOneWidget);
+    const nextDay = '1:00 AM +1d – 2:00 AM +1d';
+    expect(find.textContaining(nextDay), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp(RegExp.escape(nextDay))),
+      findsOneWidget,
+    );
+    await tester.tap(find.text(shift.title));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(' / $nextDay'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

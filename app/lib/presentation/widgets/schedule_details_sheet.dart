@@ -1880,6 +1880,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                       (interval) => formatInterval(
                                         interval,
                                         use24Hour: use24Hour,
+                                        relativeToOccurrence:
+                                            detailItem.kind == ScheduleKind.work,
                                       ),
                                     )
                                     .join(' / '),

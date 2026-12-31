@@ -3441,7 +3441,15 @@ class _ScheduleCollectionPageState
               else if (reviewTime)
                 'Time needs review'
               else
-                intervals.map((i) => formatInterval(i, use24Hour: use24)).join('\n'),
+                intervals
+                    .map(
+                      (i) => formatInterval(
+                        i,
+                        use24Hour: use24,
+                        relativeToOccurrence: isWork,
+                      ),
+                    )
+                    .join('\n'),
               if (isWork && code != null && code.isNotEmpty && intervals.length <= 1)
                 'Code $code',
             ].join(' · ');
@@ -3670,7 +3678,11 @@ class _ScheduleCollectionPageState
                             if (entry.item.workCategory == WorkCategory.callOut)
                               'Call-out',
                             for (final block in entry.item.intervals)
-                              formatInterval(block, use24Hour: use24),
+                              formatInterval(
+                                block,
+                                use24Hour: use24,
+                                relativeToOccurrence: true,
+                              ),
                             _hoursLabel(minutes),
                           ].join(' · ')),
                           trailing: const Icon(Icons.chevron_right_rounded),
@@ -3950,7 +3962,11 @@ class _ScheduleCollectionPageState
                                   '${_hoursLabel(scheduled)} rostered',
                                 ].join(' · '),
                                 for (final block in entry.item.intervals)
-                                  formatInterval(block, use24Hour: use24),
+                                  formatInterval(
+                                    block,
+                                    use24Hour: use24,
+                                    relativeToOccurrence: true,
+                                  ),
                                 if (actual != null) '${_hoursLabel(actual)} tracked',
                 if (actual == null && completedOccurrenceKeys.contains(
                     '${entry.item.id}|${entry.date}'))
