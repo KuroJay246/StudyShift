@@ -10,11 +10,23 @@ class WidgetSnapshotStore {
   final MethodChannel _channel;
   // Matches the saveSnapshot channel's Kotlin String.length guard.
   static const maxCodeUnits = 64000;
+  int _nextGeneration = 0;
   int _generation = 0;
   late Future<void> _latest;
 
-  Future<void> save(String snapshotJson) =>
-      _latest = _save(snapshotJson, ++_generation);
+  /// Reserve before asynchronous reads. An unfinished or failed read must
+  /// not cancel the last complete snapshot's pending native retry.
+  int reserveGeneration() => ++_nextGeneration;
+
+  Future<void> save(String snapshotJson, {int? generation}) {
+    final requested = generation ?? reserveGeneration();
+    assert(requested > 0 && requested <= _nextGeneration);
+    // If another refresh already published, report that write's result
+    // instead of overwriting it with data from the slower, older read.
+    if (requested <= _generation) return _latest;
+    _generation = requested;
+    return _latest = _save(snapshotJson, requested);
+  }
 
   Future<void> _save(String snapshotJson, int generation) async {
     if (snapshotJson.length > maxCodeUnits) {

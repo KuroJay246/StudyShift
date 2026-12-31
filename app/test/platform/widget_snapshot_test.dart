@@ -1019,7 +1019,10 @@ void main() {
             }
             return true;
           });
-      await store.save('first');
+      final first = store.save('first');
+      // A newer read that fails before save cannot cancel this retry.
+      store.reserveGeneration();
+      await first;
       expect(calls, ['first', 'first']);
       await Future.wait([store.save('older'), store.save('latest')]);
       expect(calls, ['first', 'first', 'older', 'latest']);

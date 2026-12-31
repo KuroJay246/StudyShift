@@ -39,8 +39,9 @@ class _DelayedSchedule extends ScheduleRepository {
   @override
   Future<List<ScheduleItem>> getItems() async {
     reads++;
+    final items = await super.getItems();
     await release.future;
-    return super.getItems();
+    return items;
   }
 }
 
@@ -126,6 +127,58 @@ void main() {
       expect(tile.selected, isTrue);
     });
   }
+
+  testWidgets('late manual widget reads cannot erase a newer saved shift', (
+    tester,
+  ) async {
+    const channel = MethodChannel('app.shiftstudy/widget_snapshot');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final writes = <List<dynamic>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      writes.add(jsonDecode(call.arguments as String)['today'] as List);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final schedule = _DelayedSchedule(db);
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(db),
+        scheduleRepositoryProvider.overrideWithValue(schedule),
+      ],
+    );
+    addTearDown(db.close);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: AdvancedSettingsPage()),
+      ),
+    );
+    final refresh = find.text('Refresh home-screen widgets');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(schedule.reads, 1);
+
+    // Leave the old lookup in flight while the passive sync publishes
+    // a later, committed edit through the same Android bridge.
+    final now = DateTime.now();
+    final shift = ScheduleItem(
+      id: 'synthetic-later-shift',
+      title: 'Synthetic desk shift',
+      kind: ScheduleKind.work,
+      startDate: CivilDate.fromDateTime(now),
+      intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 540)],
+    );
+    await schedule.save(shift);
+    await container.read(widgetSnapshotPublisherProvider).publish([shift], now);
+    expect(writes.single.single['id'], shift.id);
+    schedule.release.complete();
+    await tester.pumpAndSettle();
+    expect(writes.last.single['id'], shift.id);
+    expect(writes, hasLength(1));
+  });
 
   for (final widgets in [true, false]) {
     final title = widgets ? 'Refresh home-screen widgets' : 'Refresh reminders';

@@ -11,6 +11,24 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun slowLauncherRedrawDoesNotSkipAStartCrossedDuringTheBatch() {
+        val start = epoch("2034-03-07T09:00:00Z")
+        val shift = listOf(start to (start + 3_600_000))
+        var now = start - 100
+        var boundary: Long? = null
+        val complete = refreshWidgetBatch(
+            targets = listOf({ intArrayOf(1) }),
+            update = { now += 200 },
+            reschedule = { reference ->
+                boundary = nextWidgetProjectionRefreshAt(shift, reference, false, ZoneId.of("UTC"))
+            },
+            nowMillis = { now },
+        )
+        assertEquals(true, complete)
+        assertEquals(start, boundary)
+    }
+
+    @Test
     fun redrawFailureKeepsOtherInstancesAndNextBoundaryAndCanRecover() {
         val calls = mutableListOf<String>()
         var failing = true

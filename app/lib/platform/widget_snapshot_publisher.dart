@@ -16,6 +16,7 @@ class WidgetSnapshotPublisher {
   Future<void> publish(
     Iterable<ScheduleItem> items,
     DateTime now, {
+    int? generation,
     List<WorkOvertimeAdjustment> overtimeAdjustments = const [],
     List<WorkSession> workSessions = const [],
     String? Function(ScheduleItem item)? overtimeEmployerForItem,
@@ -32,6 +33,7 @@ class WidgetSnapshotPublisher {
     );
     return store.save(
       snapshot.encode(maxCodeUnits: WidgetSnapshotStore.maxCodeUnits),
+      generation: generation,
     );
   }
 }

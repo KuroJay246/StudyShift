@@ -39,8 +39,12 @@ internal val projectedWidgetEventLists = listOf("today", "upcoming")
 internal fun refreshWidgetBatch(
     targets: List<() -> IntArray>,
     update: (Int) -> Unit,
-    reschedule: () -> Unit,
+    reschedule: (Long) -> Unit,
+    nowMillis: () -> Long = System::currentTimeMillis,
 ): Boolean {
+    // A slow launcher can cross a shift boundary or midnight while redrawing.
+    // Select the next edge from the first render so it cannot be skipped.
+    val batchStart = nowMillis()
     var complete = true
     for (lookup in targets) {
         val ids = try {
@@ -58,7 +62,7 @@ internal fun refreshWidgetBatch(
         }
     }
     return try {
-        reschedule()
+        reschedule(batchStart)
         complete
     } catch (_: Exception) {
         false
@@ -77,7 +81,7 @@ internal object ScheduleWidgetRefreshScheduler {
     const val ACTION_BOUNDARY = "app.shiftstudy.action.WIDGET_BOUNDARY"
     private const val REQUEST_CODE = 7842
 
-    fun reschedule(context: Context) {
+    fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()) {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val operation = pendingIntent(context)
         val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
@@ -102,7 +106,7 @@ internal object ScheduleWidgetRefreshScheduler {
             ?.let {
                 nextWidgetProjectionRefreshAt(
                     intervals = it,
-                    nowMillis = System.currentTimeMillis(),
+                    nowMillis = referenceMillis,
                     refreshCountdown = hasCountdownWidget(widgetTypes),
                 )
             }
@@ -166,7 +170,7 @@ internal object ScheduleWidgetRefreshScheduler {
         val complete = refreshWidgetBatch(
             targets = targets,
             update = { ScheduleWidgetViews.update(context, manager, it) },
-            reschedule = { reschedule(context) },
+            reschedule = { reschedule(context, it) },
         )
         if (!complete) Log.w("StudyShiftWidget", "Widget refresh incomplete")
         return complete

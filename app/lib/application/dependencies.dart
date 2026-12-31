@@ -240,12 +240,15 @@ Future<void> refreshWidgetSnapshot(WidgetRef ref) async {
   final sessionRepository = ref.read(workSessionRepositoryProvider);
   final preferencesRepository = ref.read(preferencesRepositoryProvider);
   final publisher = ref.read(widgetSnapshotPublisherProvider);
+  // Passive sync may publish a newer edit while these reads are pending.
+  final generation = publisher.store.reserveGeneration();
   final items = await repository.getItems();
   final overtimeAdjustments = await overtimeRepository.getAll();
   final workSessions = await sessionRepository.getAll();
   final preferences = await preferencesRepository.load();
   await _publishWidgetSnapshot(
     publisher: publisher,
+    generation: generation,
     items: items,
     now: DateTime.now(),
     overtimeAdjustments: overtimeAdjustments,
@@ -256,6 +259,7 @@ Future<void> refreshWidgetSnapshot(WidgetRef ref) async {
 
 Future<void> _publishWidgetSnapshot({
   required WidgetSnapshotPublisher publisher,
+  int? generation,
   required Iterable<ScheduleItem> items,
   required DateTime now,
   required List<WorkOvertimeAdjustment> overtimeAdjustments,
@@ -264,6 +268,7 @@ Future<void> _publishWidgetSnapshot({
 }) => publisher.publish(
   items,
   now,
+  generation: generation,
   overtimeAdjustments: overtimeAdjustments,
   workSessions: workSessions,
   overtimeEmployerForItem: (item) => preferences?.overtimeEmployerFor(
