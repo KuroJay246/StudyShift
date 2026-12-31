@@ -47,6 +47,7 @@ void main() {
       DateTime? suggest({
         String file = title,
         String header = 'Roster JUN',
+        int firstDay = 2,
         bool missingWeekday = false,
         bool recovered = false,
         bool printedYear = false,
@@ -57,7 +58,7 @@ void main() {
           columns: [
             for (var i = 0; i < 5; i++)
               RosterGridColumn(
-                dayNumber: i + 2,
+                dayNumber: i + firstDay,
                 weekday: missingWeekday && i == 3 ? null : i + 1,
                 needsDateConfirmation: recovered && i == 3,
                 year: printedYear ? 2025 : null,
@@ -87,6 +88,16 @@ void main() {
       expect(suggest(missingWeekday: true), isNull);
       expect(suggest(recovered: true), isNull);
       expect(suggest(printedYear: true), isNull);
+      DateTime? firstWeek(String header) => suggest(
+        file: 'March 1st till 5th 2032.pdf',
+        firstDay: 1,
+        header: header,
+      );
+      expect(firstWeek('MAR'), DateTime(2032, 3));
+      expect(firstWeek('March 1st till 5th'), DateTime(2032, 3));
+      expect(firstWeek('March 8th till 12th'), isNull);
+      expect(firstWeek('March 1st till April5th'), isNull);
+      expect(firstWeek('Mar 1 to 5 / Mar 1 to 6'), isNull);
     },
   );
 

@@ -3261,7 +3261,14 @@ class RosterGridImportParser {
   }
 
   static final _headingMonth = RegExp(
-    r'\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\b',
+    '\\b(${_monthNamePattern.pattern})\\b',
+    caseSensitive: false,
+  );
+  static final _namedDateRange = RegExp(
+    '\\b(${_monthNamePattern.pattern})'
+    r'\s+([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s*(?:to|till?|through|until|[-–—])\s*'
+    '(?:(${_monthNamePattern.pattern})\\s*)?'
+    r'([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b',
     caseSensitive: false,
   );
 
@@ -3315,6 +3322,16 @@ class RosterGridImportParser {
         RegExp(r'\b(?:19|20)\d{2}\b').hasMatch(heading)) {
       return null;
     }
+    // A month can agree even when a printed range covers another week.
+    // Do not suggest a year if any named range contradicts the date grid.
+    for (final range in _namedDateRange.allMatches(heading)) {
+      if (_monthNumber(range[1]!) != month ||
+          int.parse(range[2]!) != start ||
+          (range[3] != null && _monthNumber(range[3]!) != month) ||
+          int.parse(range[4]!) != end) {
+        return null;
+      }
+    }
     for (final (i, column) in columns.indexed) {
       if (column.dayNumber != start + i ||
           (column.month != null && column.month != month) ||
@@ -3366,12 +3383,7 @@ class RosterGridImportParser {
       rows,
       dateRowIndex,
     ).replaceAll(RegExp(r'\s+'), ' ').trim();
-    const month =
-        r'(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)';
-    final match = RegExp(
-      '\\b($month)\\s+([1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\s*(?:to|till?|through|until|[-–—])\\s*(?:($month)\\s*)?([1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\b',
-      caseSensitive: false,
-    ).firstMatch(text);
+    final match = _namedDateRange.firstMatch(text);
     if (match == null) return null;
     final startMonth = _monthNumber(match.group(1)!);
     final endMonth = match.group(3) == null
@@ -3423,7 +3435,7 @@ class RosterGridImportParser {
         .take(dateRowIndex - start)
         .map((row) => row.map((token) => token.text).join(' '))
         .join(' ');
-    if (_hasExplicitNamedDateRange(nearby)) return nearby;
+    if (_namedDateRange.hasMatch(nearby)) return nearby;
 
     // PDF text and OCR can split a title, subtitle and schedule heading into
     // separate physical rows. If the nearest two rows omit the title, look
@@ -3444,7 +3456,7 @@ class RosterGridImportParser {
           .skip(preceding.length - count)
           .map((row) => row.map((token) => token.text).join(' '))
           .join(' ');
-      if (_hasExplicitNamedDateRange(text) &&
+      if (_namedDateRange.hasMatch(text) &&
           _monthNamePattern.hasMatch(text) &&
           RegExp(r'\b(?:19|20)\d{2}\b').hasMatch(text)) {
         return text;
@@ -3452,11 +3464,6 @@ class RosterGridImportParser {
     }
     return nearby;
   }
-
-  bool _hasExplicitNamedDateRange(String text) => RegExp(
-    r'\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s+(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s*(?:to|till?|through|until|[-–—])\s*(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s*)?(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b',
-    caseSensitive: false,
-  ).hasMatch(text);
 
   int? _monthNumber(String text) {
     final value = text.toLowerCase().substring(0, 3);
