@@ -2566,6 +2566,12 @@ class _ScheduleCollectionPageState
               ),
             )
             .toList();
+        // An overnight split can be between blocks after midnight. Use the
+        // already resolved occurrence, not just its original civil date.
+        final continuing = {
+          for (final entry in allUpcoming)
+            if (entry.date.compareTo(today) < 0) (entry.item.id, entry.date),
+        };
         final workFilters = const [
           'Shifts',
           'Call-outs',
@@ -2719,7 +2725,9 @@ class _ScheduleCollectionPageState
                 if (!matchesHistoryFilter(entry)) return false;
                 final key = '${entry.item.id}|${entry.date}';
                 if (activeOccurrenceKeys.contains(key)) return false;
-                if (entry.date.compareTo(today) < 0) return true;
+                if (entry.date.compareTo(today) < 0) {
+                  return !continuing.contains((entry.item.id, entry.date));
+                }
                 if (completedOccurrenceKeys.contains(key)) return true;
                 if (entry.item.hasNoTime) {
                   return false;
@@ -3274,9 +3282,7 @@ class _ScheduleCollectionPageState
           final pending = actual == null && !completedOccurrenceKeys.contains(key);
           final label = actual != null
               ? 'Tracked'
-              : pending
-              ? 'Estimated'
-              : hours.doubleDayMinutes > 0 ? 'Worked' : 'Total';
+              : 'Estimated';
           return [
             'Rostered: ${_hoursLabel(hours.scheduledMinutes)}',
             if (overtimeFor(entry) > 0)
@@ -3501,9 +3507,8 @@ class _ScheduleCollectionPageState
             );
             // Use the full card width for intervals and status on phones.
             final stack =
-                isWork &&
-                (MediaQuery.sizeOf(context).width < 480 ||
-                    MediaQuery.textScalerOf(context).scale(14) > 18);
+                MediaQuery.sizeOf(context).width < (isWork ? 480 : 360) ||
+                MediaQuery.textScalerOf(context).scale(14) > 18;
             final content = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -3518,13 +3523,11 @@ class _ScheduleCollectionPageState
                   )
                 else
                   dateText,
-                if (isWork)
-                  SizedBox(
-                    height: stack ? StudyShiftSpacing.x2 : StudyShiftSpacing.x1,
-                  ),
+                SizedBox(
+                  height: stack ? StudyShiftSpacing.x2 : StudyShiftSpacing.x1,
+                ),
                 if (showTitle) Text(title, style: theme.textTheme.titleMedium),
-                if (showTitle && isWork)
-                  const SizedBox(height: StudyShiftSpacing.x1),
+                if (showTitle) const SizedBox(height: StudyShiftSpacing.x1),
                 Text(
                   timing,
                   style: theme.textTheme.bodyMedium?.copyWith(

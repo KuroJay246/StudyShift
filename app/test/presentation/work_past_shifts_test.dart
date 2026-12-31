@@ -367,6 +367,58 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('overnight split moves to history only after the last block', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final shift = ScheduleItem(
+      id: 'crossing',
+      kind: ScheduleKind.work,
+      title: 'Night inventory',
+      startDate: CivilDate(2032, 8, 31),
+      timeZoneId: 'UTC',
+      intervals: [
+        EventInterval.sameDay(startMinute: 1320, endMinute: 1380),
+        const EventInterval(
+          startDayOffset: 1,
+          endDayOffset: 1,
+          startMinute: 60,
+          endMinute: 120,
+        ),
+      ],
+    );
+    await ScheduleRepository(database).save(shift);
+    final container = ProviderContainer(
+      overrides: [scheduleDatabaseProvider.overrideWith((ref) => database)],
+    );
+    addTearDown(container.dispose);
+    Future<void> openAt(DateTime now) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(body: WorkPage(clock: () => now)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(shift.title), findsOneWidget);
+    }
+
+    await openAt(DateTime.utc(2032, 9, 1, 0, 30));
+    expect(find.text('Upcoming shifts'), findsOneWidget);
+    expect(find.text('Past shifts'), findsNothing);
+    await openAt(DateTime.utc(2032, 9, 1, 2));
+    expect(find.text('Past shifts'), findsOneWidget);
+    expect(find.text('Upcoming shifts'), findsNothing);
+    expect(find.textContaining('2h rostered'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('hides the upcoming heading when only past shifts exist', (
     tester,
   ) async {
