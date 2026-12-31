@@ -1191,6 +1191,24 @@ void main() {
         .singleWhere((row) => row['candidateKey'] == '0-2');
     expect(assigned['profile'], state['manualSupervisorProfiles'].first);
     expect(revised['selectedManualSupervisorCandidateKeys'], isNot(contains('0-1')));
+    // A different person now occupies one previously reviewed row.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    final changed = jsonDecode(platformDraft.single!);
+    final reassigned = changed['state']['rosterDetection']['candidates'][0]['rows'][2];
+    reassigned['label'] = reassigned['detectedLabel'] = 'Replacement Worker';
+    platformDraft[0] = jsonEncode(changed);
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    final checked = jsonDecode(platformDraft.single!)['state'];
+    expect(checked['selectedManualSupervisorCandidateKeys'], ['0-3']);
+    expect(checked['manualSupervisorCandidateProfiles'], hasLength(1));
+    expect(checked['unassignedSupervisorProfiles'], contains(
+      isA<Map>().having((p) => p['name'], 'name', 'Example Lead'),
+    ));
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 

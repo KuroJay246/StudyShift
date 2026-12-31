@@ -487,6 +487,7 @@ class _ImportRow {
     required this.proposal,
     required this.included,
     this.existing,
+    this.requiresLinkReview = false,
     this.ambiguousMatch = false,
     this.coworkerOnly = false,
     this.sameCodeCoworkers,
@@ -502,6 +503,7 @@ class _ImportRow {
   final ScheduleImportProposal proposal;
   final bool included;
   final ScheduleItem? existing;
+  final bool requiresLinkReview;
   final bool ambiguousMatch;
   final bool coworkerOnly;
   final bool? sameCodeCoworkers;
@@ -520,6 +522,7 @@ class _ImportRow {
   _ImportRow copyWith({
     ScheduleImportProposal? proposal,
     bool? included,
+    bool? requiresLinkReview,
     bool? coworkerOnly,
     bool? sameCodeCoworkers,
     bool? requiresCoworkerReplacementConfirmation,
@@ -530,6 +533,7 @@ class _ImportRow {
     proposal: proposal ?? this.proposal,
     included: included ?? this.included,
     existing: existing,
+    requiresLinkReview: requiresLinkReview ?? this.requiresLinkReview,
     ambiguousMatch: ambiguousMatch,
     coworkerOnly: coworkerOnly ?? this.coworkerOnly,
     sameCodeCoworkers: sameCodeCoworkers ?? this.sameCodeCoworkers,
@@ -1128,6 +1132,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         (_sourceType != ScheduleImportSourceType.batch &&
             _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode);
     final changedTimes = !listEquals(original.timeWindows, corrected.timeWindows);
+    final changedAssignment =
+        original.assignmentDetails.trim() != corrected.assignmentDetails.trim() ||
+        !setEquals(original.flightIds.toSet(), corrected.flightIds.toSet()) ||
+        original.assignmentRole != corrected.assignmentRole;
     final changedScope = original.code != corrected.code ||
         _rosterEmployerKey(original.employer) !=
             _rosterEmployerKey(corrected.employer) ||
@@ -1146,7 +1154,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         item.title != _rosterEventTitle(original, workplace: _savedWorkplace) ||
         (item.codeMeaning ?? '') != original.assignmentDetails ||
         !listEquals(item.intervals, _rosterIntervals(original))) {
-      return changedTimes || changedScope ? row.copyWith(included: false) : row;
+      if (!changedTimes && !changedScope && !changedAssignment) return row;
+      // A later checkbox tap must never resurrect obsolete derived links.
+      // The saved assignment remains independently owned by the repository.
+      return row.copyWith(
+        included: false,
+        requiresLinkReview: row.associations.isNotEmpty || row.coworkerOnly,
+      );
     }
     return row.copyWith(
       proposal: ScheduleImportProposal(
@@ -2448,6 +2462,58 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _manualRosterSupervisorProfiles[candidate.key] = selected.first;
       }
     });
+  }
+
+  Map<String, String> _supervisorEvidence() {
+    final tables = _rosterDetection?.candidates;
+    if (tables == null || _selectedRosterTable < 0 ||
+        _selectedRosterTable >= tables.length) return {};
+    final table = tables[_selectedRosterTable];
+    final result = <String, String>{};
+    for (final (index, row) in table.rows.indexed) {
+      final key = '$_selectedRosterTable-$index';
+      if (!_selectedManualRosterSupervisorCandidateKeys.contains(key) ||
+          row.labelNeedsReview) continue;
+      result[key] = sha256.convert(utf8.encode(jsonEncode([
+        _sourceName, _openRosterPdfDigest, table.page, row.rowId,
+        _normalizeStaffName(row.label), row.nameEvidenceRevision,
+        row.confirmedNameEvidenceRevision, row.markers,
+        for (final cell in row.cells) cell.text,
+      ]))).toString();
+    }
+    return result;
+  }
+
+  void _recheckSupervisorEvidence(Map<String, Object?> prior) {
+    final current = _supervisorEvidence();
+    final rows = _rosterDetection?.candidates;
+    final labels = <String, String>{
+      if (rows != null && _selectedRosterTable >= 0 && _selectedRosterTable < rows.length)
+        for (final (i, row) in rows[_selectedRosterTable].rows.indexed)
+          '$_selectedRosterTable-$i': _normalizeStaffName(row.label),
+    };
+    final invalid = <String>{};
+    for (final key in _selectedManualRosterSupervisorCandidateKeys) {
+      final profile = _manualRosterSupervisorProfiles[key];
+      if (!current.containsKey(key) ||
+          (prior.containsKey(key) && prior[key] != current[key]) ||
+          (profile != null && labels[key] != _normalizeStaffName(profile.name))) {
+        invalid.add(key);
+      }
+    }
+    if (invalid.isEmpty) return;
+    for (final key in invalid) {
+      _selectedManualRosterSupervisorCandidateKeys.remove(key);
+      _rosterSupervisorProfileChoices.remove(key);
+      final profile = _manualRosterSupervisorProfiles.remove(key);
+      if (profile != null && !_unassignedSupervisorProfiles.contains(profile)) {
+        _unassignedSupervisorProfiles.add(profile);
+      }
+    }
+    _notices = [
+      ..._notices,
+      const ScheduleImportNotice('Roster identity changed. Review affected supervisors again.'),
+    ];
   }
 
   List<SupervisorProfile> _selectedManualRosterSupervisors() => [
@@ -5271,6 +5337,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   Future<void> _importSelected() async {
     if (_saving || _loading) return;
+    if (_rows.any((row) => row.included && row.requiresLinkReview)) {
+      setState(() => _error = 'Recheck the changed assignment against its roster before saving linked shifts.');
+      return;
+    }
     final partial = _pendingCells;
     final indexes = _confirmedRowIndexes();
     final selected = [for (final i in indexes) _rows[i]];
@@ -6085,7 +6155,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     ),
                 ],
                 onChanged: (value) => setState(() {
+                  final prior = _supervisorEvidence();
                   _selectedRosterTable = value ?? 0;
+                  _recheckSupervisorEvidence(prior);
                   _rosterDateOverrides = const {};
                   _rosterDatesConfirmed = false;
                   _partialRosterDatesAcknowledged = false;
@@ -6432,12 +6504,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       unmatchedTextRows: currentTable.unmatchedTextRows,
     );
     setState(() {
+      final prior = _supervisorEvidence();
       _rosterDetection = RosterGridDetection(
         candidates,
         sourceMatrix: detection.sourceMatrix,
         sourceText: detection.sourceText,
         sourceTokens: detection.sourceTokens,
       );
+      _recheckSupervisorEvidence(prior);
     });
   }
 
@@ -8153,6 +8227,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ],
     'selectedManualSupervisorCandidateKeys':
         _selectedManualRosterSupervisorCandidateKeys.toList(),
+    'supervisorEvidence': _supervisorEvidence(),
     'manualSupervisorProfileChoices': _rosterSupervisorProfileChoices,
     // Keep the previous fields for drafts written by older app versions.
     'manualSupervisorProfiles': _manualRosterSupervisorProfiles.values
@@ -8369,6 +8444,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ).entries)
           if (entry.value is String) entry.key: entry.value as String,
       });
+    _recheckSupervisorEvidence(_draftMap(state['supervisorEvidence'] ?? const {}));
     _rosterSupervisorSearch = _draftString(state['supervisorSearch']) ?? '';
     _selectedRosterRow = _draftInt(state['selectedRosterRow']);
     _rosterStaffSearch = _draftString(state['rosterStaffSearch']) ?? '';
@@ -8566,6 +8642,7 @@ Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   },
   'included': row.included,
   'existing': row.existing == null ? null : encodeReviewedItem(row.existing!),
+  if (row.requiresLinkReview) 'requiresLinkReview': true,
   'ambiguous': row.ambiguousMatch,
   'coworkerOnly': row.coworkerOnly,
   if (row.sameCodeCoworkers != null)
@@ -8598,6 +8675,7 @@ _ImportRow _decodeImportRow(Object? value) {
     existing: row['existing'] == null
         ? null
         : _decodeScheduleItem(row['existing']),
+    requiresLinkReview: row['requiresLinkReview'] == true,
     ambiguousMatch: row['ambiguous'] == true,
     coworkerOnly: row['coworkerOnly'] == true,
     sameCodeCoworkers: row['sameCodeCoworkers'] as bool?,
@@ -9189,12 +9267,13 @@ class _ProposalCard extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   value: row.included,
-                  onChanged: !enabled || row.ambiguousMatch
+                  onChanged: !enabled || row.ambiguousMatch || row.requiresLinkReview
                       ? null
                       : (value) => onSelected(value ?? false),
                   title: Text(item.title),
                   subtitle: Text([
                     localizations.formatFullDate(date),
+                    if (row.requiresLinkReview) 'Assignment changed. Review the original roster again.',
                     if (checkTime) 'Check ${item.code} times',
                     time,
                     if (item.title.trim().toLowerCase() != category.toLowerCase())
