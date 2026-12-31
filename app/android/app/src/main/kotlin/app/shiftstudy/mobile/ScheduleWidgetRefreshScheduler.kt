@@ -25,26 +25,42 @@ internal fun shouldRefreshAllWidgets(action: String?): Boolean = action in setOf
 internal fun hasCountdownWidget(widgetTypes: Collection<Int>): Boolean =
     widgetTypes.any { it == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT }
 
+// A failed lookup does not prove a countdown was removed. Keep uncertainty
+// separate from the IDs we actually found, including on an empty scan.
+internal class WidgetScanStatus {
+    var complete = true
+        private set
+    private var countdownUnknown = false
+
+    fun missing(defaultType: Int) {
+        complete = false
+        if (defaultType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) countdownUnknown = true
+    }
+
+    fun needsCountdown(types: Collection<Int>): Boolean =
+        types.isNotEmpty() && (countdownUnknown || hasCountdownWidget(types))
+}
+
 internal fun installedWidgetTypes(
     idsForProvider: (Class<out ScheduleWidgetProvider>) -> IntArray,
     savedType: (id: Int, defaultType: Int) -> Int,
-    onIncomplete: () -> Unit = {},
+    onIncomplete: (Int) -> Unit = {},
 ): List<Int> = buildList {
     // Keep the same failure isolation as the redraw loop. A partial scan can
     // still schedule the next boundary for every readable launcher instance.
     for (provider in ScheduleWidgetProvider.widgetProviders) {
+        val defaultType = ScheduleWidgetProvider.defaultType(provider.name)
         val ids = try {
             idsForProvider(provider)
         } catch (_: Exception) {
-            onIncomplete()
+            onIncomplete(defaultType)
             continue
         }
-        val defaultType = ScheduleWidgetProvider.defaultType(provider.name)
         for (id in ids) {
             val type = try {
                 savedType(id, defaultType)
             } catch (_: Exception) {
-                onIncomplete()
+                onIncomplete(defaultType)
                 continue
             }
             add(widgetTypeForProvider(provider.name, type))
@@ -160,13 +176,13 @@ internal object ScheduleWidgetRefreshScheduler {
             ScheduleWidgetConfigureActivity.PREFERENCES,
             Context.MODE_PRIVATE,
         )
-        var scanComplete = true
+        val scan = WidgetScanStatus()
         val widgetTypes = installedWidgetTypes(
             idsForProvider = { widgetManager.getAppWidgetIds(android.content.ComponentName(context, it)) },
             savedType = { id, defaultType ->
                 widgetPreferences.getInt(ScheduleWidgetConfigureActivity.typeKey(id), defaultType)
             },
-            onIncomplete = { scanComplete = false },
+            onIncomplete = scan::missing,
         )
         val snapshot = if (widgetTypes.isEmpty()) null else
             context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
@@ -176,7 +192,7 @@ internal object ScheduleWidgetRefreshScheduler {
             ?.let {
                 it.next(
                     nowMillis = referenceMillis,
-                    refreshCountdown = hasCountdownWidget(widgetTypes),
+                    refreshCountdown = scan.needsCountdown(widgetTypes),
                 )
             }
 
@@ -186,12 +202,12 @@ internal object ScheduleWidgetRefreshScheduler {
                 // Android can defer inexact alarms while idle. The provider's
                 // 30-minute update remains the fallback on restricted devices.
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation)
-                if (scanComplete) lastBoundaryMillis = boundary
-            } else if (scanComplete) {
+                if (scan.complete) lastBoundaryMillis = boundary
+            } else if (scan.complete) {
                 // An incomplete scan cannot prove the last widget was removed.
                 manager.cancel(operation)
             }
-            scanComplete
+            scan.complete
         }
     }
 

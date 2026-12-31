@@ -136,17 +136,44 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun incompleteNextLookupCannotPostponeCountdownWhenWeekStillLoads() {
+        val now = epoch("2034-02-01T10:30:45Z")
+        val event = (now + 75_000L) to (now + 195_000L)
+        for (missing in listOf(ScheduleWidgetProvider::class.java, MonthWidgetProvider::class.java)) {
+            val scan = WidgetScanStatus()
+            val types = installedWidgetTypes(
+                idsForProvider = { provider ->
+                    when (provider) {
+                        missing -> error("provider unavailable")
+                        WeekWidgetProvider::class.java -> intArrayOf(7)
+                        else -> intArrayOf()
+                    }
+                },
+                savedType = { _, defaultType -> defaultType },
+                onIncomplete = scan::missing,
+            )
+            assertEquals(false, scan.complete)
+            assertEquals(listOf(ScheduleWidgetConfigureActivity.TYPE_WEEK), types)
+            assertEquals(
+                if (missing == ScheduleWidgetProvider::class.java) now + 15_000L else event.first,
+                nextWidgetRefreshAt(listOf(event), now, scan.needsCountdown(types)),
+            )
+        }
+    }
+
+    @Test
     fun unreadableSavedTypeDoesNotHideAnotherInstalledWidget() {
-        var incomplete = false
+        val scan = WidgetScanStatus()
         val types = installedWidgetTypes(
             idsForProvider = { if (it == ScheduleWidgetProvider::class.java) intArrayOf(1, 2) else intArrayOf() },
             savedType = { id, _ ->
                 if (id == 1) error("preference unreadable")
                 ScheduleWidgetConfigureActivity.TYPE_WEEK
             },
-            onIncomplete = { incomplete = true },
+            onIncomplete = scan::missing,
         )
-        assertEquals(true, incomplete)
+        assertEquals(false, scan.complete)
+        assertEquals(true, scan.needsCountdown(types))
         assertEquals(listOf(ScheduleWidgetConfigureActivity.TYPE_WEEK), types)
     }
 
