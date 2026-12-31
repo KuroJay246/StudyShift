@@ -12,6 +12,41 @@ import java.util.concurrent.TimeoutException
 
 class ScheduleOcrRenderingTest {
     @Test
+    fun sparseRuledRosterRecoversOnlyContinuousBorders() {
+        val vertical = setOf(10, 90, 230, 340, 460, 590)
+        val horizontal = setOf(50, 90, 130, 170, 210, 250)
+        val grey = 0xff888888.toInt()
+        val raster = object : PixelRaster {
+            override val width = 600
+            override val height = 340
+            var ruled = true
+            override fun readRow(y: Int, pixels: IntArray) {
+                pixels.fill(-1)
+                if (ruled && y in 50..250) {
+                    for (x in vertical) pixels[x] = grey
+                    if (y in horizontal) pixels.fill(grey, 10, 591)
+                }
+                if (y == 70) pixels.fill(0xff000000.toInt(), 30, 56)
+                if (y == 300) pixels.fill(grey, 10, 591) // unrelated underline
+            }
+        }
+        val grid = detectRuledRoster(raster)!!
+        assertEquals(vertical, grid.columns.toSet())
+        assertEquals(horizontal, grid.rows.toSet())
+        val pixels = IntArray(raster.width)
+        for (y in 0 until raster.height) {
+            raster.readRow(y, pixels)
+            grid.clearRow(y, pixels)
+            val expected = IntArray(raster.width) { -1 }
+            if (y == 70) expected.fill(0xff000000.toInt(), 30, 56)
+            if (y == 300) expected.fill(grey, 10, 591)
+            assertTrue(pixels.contentEquals(expected))
+        }
+        raster.ruled = false
+        assertNull(detectRuledRoster(raster))
+    }
+
+    @Test
     fun retiredWorkerCannotContinuePdfRecognitionOrDeliverTimeoutFallback() {
         val old = OcrServiceLifetime()
         val page = OcrDocument("Synthetic page", emptyList())

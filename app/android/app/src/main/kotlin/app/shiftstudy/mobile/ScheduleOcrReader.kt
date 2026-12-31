@@ -289,6 +289,23 @@ internal object ScheduleOcrReader {
         } else {
             OcrStrip(0, height)
         }
+        // Preserve original visual evidence before preparing the disposable
+        // PDF bitmap shared by the page and strip recognition passes.
+        val visualRegions = if (rosterTable) {
+            detectCandidateFillRegions(asPixelRaster(), page, visualSource)
+        } else {
+            emptyList()
+        }
+        if (rosterTable && visualSource == "renderedPdfPixels" && isMutable) {
+            detectRuledRoster(asPixelRaster())?.let { grid ->
+                val pixels = IntArray(width)
+                for (y in grid.rows.first()..grid.rows.last()) {
+                    getPixels(pixels, 0, width, 0, y, width, 1)
+                    grid.clearRow(y, pixels)
+                    setPixels(pixels, 0, width, 0, y, width, 1)
+                }
+            }
+        }
         val input = if (bounds.top == 0 && bounds.bottomExclusive == height) this
             else Bitmap.createBitmap(this, 0, bounds.top, width, bounds.bottomExclusive - bounds.top)
         var isolatedGrid = false
@@ -320,11 +337,6 @@ internal object ScheduleOcrReader {
         }
         val deduplicated = deduplicateOcrTokens(tokens)
         requireTokenLimit(deduplicated.size, MAX_TOKENS)
-        val visualRegions = if (rosterTable) {
-            detectCandidateFillRegions(asPixelRaster(), page, visualSource)
-        } else {
-            emptyList()
-        }
         val tokensWithVisuals = if (visualRegions.isEmpty() || deduplicated.isEmpty()) {
             deduplicated
         } else {
@@ -558,6 +570,83 @@ internal interface PixelRaster {
     val width: Int
     val height: Int
     fun readRow(y: Int, pixels: IntArray)
+}
+
+/** Restrict OCR cleanup to thin intersecting neutral-grey rules. Never
+ * extrapolate cells from these coordinates or use them as staff evidence. */
+internal data class RuledRoster(val rows: List<Int>, val columns: List<Int>) {
+    fun clearRow(y: Int, pixels: IntArray) {
+        if (y !in rows.first()..rows.last()) return
+        if (rows.binarySearch(y) >= 0) {
+            for (x in columns.first()..columns.last()) {
+                if (isGreyRule(pixels[x])) pixels[x] = -1
+            }
+        } else {
+            for (x in columns) if (isGreyRule(pixels[x])) pixels[x] = -1
+        }
+    }
+}
+
+private fun isGreyRule(pixel: Int): Boolean {
+    val grey = pixel and 255
+    return grey in 75..215 && pixel == (0xff000000.toInt() or (grey * 0x010101))
+}
+
+internal fun detectRuledRoster(raster: PixelRaster): RuledRoster? {
+    val width = raster.width
+    val height = raster.height
+    if (width < 240 || height < 120) return null
+    val pixels = IntArray(width)
+    val vertical = IntArray(width)
+    val longest = IntArray(width)
+    val tops = IntArray(width)
+    val lefts = IntArray(height)
+    val lengths = IntArray(height)
+    for (y in 0 until height) {
+        raster.readRow(y, pixels)
+        var run = 0
+        for (x in pixels.indices) {
+            if (!isGreyRule(pixels[x])) {
+                run = 0
+                vertical[x] = 0
+                continue
+            }
+            run++
+            vertical[x]++
+            if (run > lengths[y]) {
+                lengths[y] = run
+                lefts[y] = x - run + 1
+            }
+            if (vertical[x] > longest[x]) {
+                longest[x] = vertical[x]
+                tops[x] = y - vertical[x] + 1
+            }
+        }
+    }
+    val columns = longest.indices.filter { longest[it] >= height / 3 }
+    if (columns.size < 4 || columns.last() - columns.first() < width / 2) return null
+    val top = columns.maxOf { tops[it] }
+    val bottom = columns.minOf { tops[it] + longest[it] - 1 }
+    val rows = (top..bottom).filter {
+        lefts[it] <= columns.first() && lefts[it] + lengths[it] > columns.last()
+    }
+    fun thinSpacedRules(lines: List<Int>): Boolean {
+        var count = 0
+        var thickness = 0
+        var previous = -100
+        for (line in lines) {
+            if (line > previous + 1) {
+                if (line - previous < 10) return false
+                count++
+                thickness = 0
+            }
+            if (++thickness > 4) return false
+            previous = line
+        }
+        return count >= 4
+    }
+    if (!thinSpacedRules(columns) || !thinSpacedRules(rows)) return null
+    return RuledRoster(rows, columns)
 }
 
 /** Finds only large, contiguous non-paper color regions. These are candidate
