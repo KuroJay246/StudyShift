@@ -4395,7 +4395,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   WorkCodeLegend? _changedSavedAssignment(
     WorkCodeLegend incoming,
     Iterable<WorkCodeLegend> saved,
-  ) {
+  ) => _changedSavedAssignments(incoming, saved).firstOrNull;
+
+  Iterable<WorkCodeLegend> _changedSavedAssignments(
+    WorkCodeLegend incoming,
+    Iterable<WorkCodeLegend> saved,
+  ) sync* {
     String code(String value) =>
         value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
     String details(String value) =>
@@ -4417,10 +4422,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (previous.isEmpty && refs.isEmpty) continue;
       if (previous != details(incoming.assignmentDetails) ||
           !setEquals(refs, references(incoming))) {
-        return entry;
+        yield entry;
       }
     }
-    return null;
+  }
+
+  // A checkmark only approves the directory details reviewed with this
+  // proposal. Keep a fingerprint in the draft, not a second directory copy.
+  String? _replacementReviewKey(WorkCodeLegend proposal) {
+    final previous = _changedSavedAssignments(
+      proposal,
+      _savedRosterLegends,
+    ).toList();
+    if (previous.isEmpty) return null;
+    previous.sort((a, b) => a.id.compareTo(b.id));
+    final reviewed = [_encodeLegend(proposal), ...previous.map(_encodeLegend)];
+    return sha256.convert(utf8.encode(jsonEncode(reviewed))).toString();
   }
 
   bool _sameLegendAssignment(WorkCodeLegend left, WorkCodeLegend right) {
@@ -7652,6 +7669,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .map((cell) => cell.toJson())
         .toList(),
     'selectedRosterLegendIds': _selectedRosterLegendIds.toList(),
+    'reviewedReplacements': {
+      for (final proposal in _rosterLegendProposals)
+        if (_selectedRosterLegendIds.contains(proposal.id))
+          proposal.id: ?_replacementReviewKey(proposal),
+    },
     'rosterLegendProposals': _rosterLegendProposals.map(_encodeLegend).toList(),
     'rosterLegendConflicts': _rosterLegendConflicts.map(_encodeLegend).toList(),
     'replaceMatches': _replaceMatches,
@@ -7827,6 +7849,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterLegendProposals = _draftList(state['rosterLegendProposals'])
         .map((value) => _decodeLegend(_draftMap(value)))
         .toList();
+    final reviewed = state['reviewedReplacements'];
+    for (final proposal in _rosterLegendProposals) {
+      if (!_selectedRosterLegendIds.contains(proposal.id)) continue;
+      final key = _replacementReviewKey(proposal);
+      if (key != null && (reviewed is! Map || reviewed[proposal.id] != key)) {
+        _selectedRosterLegendIds.remove(proposal.id);
+      }
+    }
     _rosterLegendConflicts = _draftList(state['rosterLegendConflicts'])
         .map((value) => _decodeLegend(_draftMap(value)))
         .toList();

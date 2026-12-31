@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/data/work_code_legend_repository.dart';
+import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/presentation/screens/schedule_import_page.dart';
 
 const _ics = '''BEGIN:VCALENDAR
@@ -187,6 +189,90 @@ void main() {
     expect(find.text('Choose a file'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
+
+  testWidgets(
+    'resumed code replacement requires review after a directory edit',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final directory = WorkCodeLegendRepository(database);
+      const original = WorkCodeLegend(
+        id: 'local',
+        code: 'D4',
+        employer: 'Synthetic clinic',
+        assignmentDetails: 'Ward reception',
+      );
+      await directory.save(original);
+      final proposals = [
+        for (final code in ['D4', 'D5'])
+          {
+            'id': 'proposal-$code',
+            'code': code,
+            'employer': 'Synthetic clinic',
+            'assignmentDetails': 'Outpatient desk',
+            'effectiveStart': '2034-03-01',
+            'effectiveEnd': '2034-03-05',
+            'windows': [
+              {'start': 480, 'end': 960, 'endDayOffset': 0},
+            ],
+          },
+      ];
+      platformDraft[0] = jsonEncode({
+        'version': 1,
+        'state': {
+          'step': 'review',
+          'sourceName': 'staff.pdf',
+          'sourceType': 'pdfOcr',
+          'rosterLegendProposalsBySource': {'staff.pdf': proposals},
+          'rosterLegendConflictsBySource': {},
+          'rosterLegendConflictPeersBySource': {},
+          'rosterDateOverrides': {},
+          'manualSupervisorProfileChoices': {},
+          'rosterLegendProposals': proposals,
+          'selectedRosterLegendIds': ['proposal-D4', 'proposal-D5'],
+        },
+      });
+      final code = find.widgetWithText(CheckboxListTile, 'D4');
+      Future<void> resume({required bool selected}) async {
+        await tester.pumpWidget(draftApp(database));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Resume import'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(code);
+        await tester.pumpAndSettle();
+        expect(tester.widget<CheckboxListTile>(code).value, selected);
+        expect(
+          tester
+              .widget<CheckboxListTile>(
+                find.widgetWithText(CheckboxListTile, 'D5'),
+              )
+              .value,
+          isTrue,
+        );
+      }
+
+      Future<void> pause() async {
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+
+      // Older drafts cannot prove the displayed meaning was approved.
+      await resume(selected: false);
+      await tester.tap(code);
+      await tester.pumpAndSettle();
+      await pause();
+      await resume(selected: true);
+      await pause();
+      await directory.save(original.copyWith(assignmentDetails: 'Lab intake'));
+      await resume(selected: false);
+      expect(find.textContaining('Lab intake'), findsOneWidget);
+      expect(
+        (await directory.getItems()).single.assignmentDetails,
+        'Lab intake',
+      );
+    },
+  );
 
   testWidgets(
     'a draft that cannot be decoded stays saved until explicit discard',
