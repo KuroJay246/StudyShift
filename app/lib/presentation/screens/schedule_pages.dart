@@ -563,10 +563,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       error: (error, _) {
                         if (following && error is PlatformException) {
                           if (error.code == 'location_permission_denied') {
-                            return TextButton.icon(
-                              onPressed: () => _openWeatherSettings(context),
-                              icon: const Icon(Icons.location_off_outlined),
-                              label: const Text('Manage location access'),
+                            return _manageLocationAccess(
+                              () => _openWeatherSettings(context),
                             );
                           }
                           return _WeatherUnavailableSummary(
@@ -844,6 +842,12 @@ class _TodayPageState extends ConsumerState<TodayPage>
   String _greeting(int localHour, bool? isDay) =>
       greetingForWeather(localHour: localHour, isDay: isDay);
 
+  Widget _manageLocationAccess(VoidCallback onPressed) => TextButton.icon(
+    onPressed: onPressed,
+    icon: const Icon(Icons.location_off_outlined),
+    label: const Text('Manage location access'),
+  );
+
   void _openWeatherDetails(BuildContext context, bool use24Hour) {
     showModalBottomSheet<void>(
       context: context,
@@ -883,14 +887,19 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     Wrap(
                       alignment: WrapAlignment.center,
                       children: [
-                        FilledButton.tonal(
-                          onPressed: retry,
-                          child: const Text('Retry'),
-                        ),
-                        TextButton(
-                          onPressed: chooseLocation,
-                          child: const Text('Choose location'),
-                        ),
+                        if (error is PlatformException &&
+                            error.code == 'location_permission_denied')
+                          _manageLocationAccess(chooseLocation)
+                        else ...[
+                          FilledButton.tonal(
+                            onPressed: retry,
+                            child: const Text('Retry'),
+                          ),
+                          TextButton(
+                            onPressed: chooseLocation,
+                            child: const Text('Choose location'),
+                          ),
+                        ],
                       ],
                     ),
                   ],

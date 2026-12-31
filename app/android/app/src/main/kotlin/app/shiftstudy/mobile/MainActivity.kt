@@ -1233,7 +1233,12 @@ class MainActivity : FlutterActivity() {
 
             val timeout = Runnable {
                 val cached = recentFix()
-                if (cached != null) respond(cached) else request.fail("location_timeout")
+                if (cached != null) {
+                    respond(cached)
+                } else {
+                    // Access can change while the provider is still waiting.
+                    request.fail(foregroundWeatherError(weatherFixes.resumed, ::permitted) ?: "location_timeout")
+                }
             }
             val slowFix = Runnable { request.onSlowFix(::networkEnabled) }
             val fallback: (() -> Unit)? = if (

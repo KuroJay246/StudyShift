@@ -2109,10 +2109,25 @@ void main() {
         find.bySemanticsLabel(RegExp('Swipe to change location')),
         findsNothing,
       );
+      await tester.tap(find.byKey(const ValueKey('today-weather-place-pager')));
+      await tester.pumpAndSettle();
       // A revoked permission cannot be repaired by retrying the same fix.
       denied = true;
-      container.invalidate(weatherReadingProvider);
+      await tester.tap(find.byTooltip('Refresh weather'));
       await tester.pumpAndSettle();
+      expect(find.text('Retry'), findsNothing);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Manage location access'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Open app settings'), findsOneWidget);
+      expect(requests, 3);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('Location unavailable · Retry'), findsNothing);
       await tester.tap(find.text('Manage location access'));
       await tester.pumpAndSettle();
