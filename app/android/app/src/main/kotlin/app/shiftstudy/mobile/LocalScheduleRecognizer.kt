@@ -17,7 +17,11 @@ internal data class LocalWord(val text: String, val boundingBox: Rect, val confi
 internal data class LocalText(val text: String, val words: List<LocalWord>)
 
 /** One recognizer per document. Only the bundled language model is written to storage. */
-internal class LocalScheduleRecognizer(context: Context, private val maxChars: Int) : AutoCloseable {
+internal class LocalScheduleRecognizer(
+    context: Context,
+    private val maxChars: Int,
+    private val lifetime: OcrServiceLifetime,
+) : AutoCloseable {
     private val api = TessBaseAPI()
     private val timer = Executors.newSingleThreadScheduledExecutor()
 
@@ -33,6 +37,7 @@ internal class LocalScheduleRecognizer(context: Context, private val maxChars: I
     }
 
     fun recognize(bitmap: Bitmap, roster: Boolean, cell: Boolean = false): LocalText {
+        lifetime.ensureActive()
         api.setPageSegMode(
             when {
                 cell -> TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
@@ -61,6 +66,7 @@ internal class LocalScheduleRecognizer(context: Context, private val maxChars: I
                 synchronized(lock) { finished = true }
                 timeout.cancel(false)
             }
+            lifetime.ensureActive()
             if (expired) throw TimeoutException()
             val iterator = api.getResultIterator() ?: return LocalText("", emptyList())
             try {

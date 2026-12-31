@@ -7,9 +7,40 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeoutException
 
 class ScheduleOcrRenderingTest {
+    @Test
+    fun retiredWorkerCannotContinuePdfRecognitionOrDeliverTimeoutFallback() {
+        val old = OcrServiceLifetime()
+        val page = OcrDocument("Synthetic page", emptyList())
+        var attempts = 0
+        assertThrows(InterruptedIOException::class.java) {
+            combinePdfTextWithRasterOrFallback(page, old) {
+                attempts++
+                old.retire()
+                throw TimeoutException("Client disconnected during recognition")
+            }
+        }
+        assertThrows(InterruptedIOException::class.java) {
+            combinePdfTextWithRasterOrFallback(null, old) {
+                attempts++
+                page
+            }
+        }
+        assertEquals(1, attempts)
+        val disconnected = OcrServiceLifetime()
+        assertThrows(InterruptedIOException::class.java) {
+            combinePdfTextWithRasterOrFallback(null, disconnected) {
+                disconnected.retire()
+                page
+            }
+        }
+        val retry = OcrServiceLifetime()
+        assertEquals(page, combinePdfTextWithRasterOrFallback(null, retry) { page })
+    }
+
     @Test
     fun denseRosterNormalizesEachObservationOnce() {
         val cells = List(512) { i ->

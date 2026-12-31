@@ -15,10 +15,25 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.util.concurrent.TimeoutException
 
+internal class OcrServiceLifetime {
+    @Volatile var retired = false
+        private set
+
+    fun retire() {
+        retired = true
+    }
+
+    fun ensureActive() {
+        if (retired) throw InterruptedIOException("Document reader closed.")
+    }
+}
+
 internal class ScheduleOcrService : Service() {
+    private val lifetime = OcrServiceLifetime()
     private lateinit var worker: HandlerThread
     private lateinit var messenger: Messenger
 
@@ -36,11 +51,15 @@ internal class ScheduleOcrService : Service() {
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     override fun onDestroy() {
+        // The last client can unbind while a native pass is still running.
+        // quitSafely alone drains queued messages and cannot stop that pass.
+        lifetime.retire()
         worker.quitSafely()
         super.onDestroy()
     }
 
     private fun extract(request: Message) {
+        if (lifetime.retired) return
         val replyTo = request.replyTo ?: return
         val data = request.data
         val name = data.getString(KEY_NAME)
@@ -57,8 +76,11 @@ internal class ScheduleOcrService : Service() {
                 name,
                 rosterTable = data.getBoolean(KEY_ROSTER_TABLE),
                 forceVisualVerification = data.getBoolean(KEY_FORCE_VISUAL_VERIFICATION),
+                lifetime = lifetime,
             )
+            lifetime.ensureActive()
             val layout = document.tokens.toJsonWithinLimit(MAX_PIPE_LAYOUT_CHARS)
+            lifetime.ensureActive()
             result.data.putString(KEY_EXTRACTION_ID, document.extractionRunId)
             result.data.putBoolean(
                 KEY_VISUAL_VERIFICATION_INCOMPLETE,
@@ -75,6 +97,7 @@ internal class ScheduleOcrService : Service() {
                 writeOcrPayload(output, document.text, layout)
             }
         } catch (error: Exception) {
+            if (lifetime.retired) return
             Log.w(TAG, "Schedule OCR failed (${error.javaClass.simpleName}).")
             // Never resend a closed descriptor. An interrupted stream also
             // reports failure to the reader, whose completion guard runs once.

@@ -33,16 +33,20 @@ internal object ScheduleOcrReader {
         name: String,
         rosterTable: Boolean = false,
         forceVisualVerification: Boolean = false,
+        lifetime: OcrServiceLifetime = OcrServiceLifetime(),
     ): OcrDocument {
         val resolver = context.contentResolver
         var recognizer: LocalScheduleRecognizer? = null
         val getRecognizer = {
-            recognizer ?: LocalScheduleRecognizer(context, MAX_TEXT_CHARS).also { recognizer = it }
+            lifetime.ensureActive()
+            recognizer ?: LocalScheduleRecognizer(context, MAX_TEXT_CHARS, lifetime).also { recognizer = it }
         }
         val extractionRunId = UUID.randomUUID().toString()
         return try {
             val text = when (name.substringAfterLast('.', "").lowercase()) {
-                "pdf" -> extractPdf(resolver, uri, getRecognizer, rosterTable, forceVisualVerification, extractionRunId)
+                "pdf" -> extractPdf(
+                    resolver, uri, getRecognizer, rosterTable, forceVisualVerification, extractionRunId, lifetime,
+                )
                 "png", "jpg", "jpeg", "webp", "bmp" -> extractImage(
                     resolver,
                     uri,
@@ -132,6 +136,7 @@ internal object ScheduleOcrReader {
         rosterTable: Boolean,
         forceVisualVerification: Boolean,
         extractionRunId: String,
+        lifetime: OcrServiceLifetime,
     ): OcrDocument {
         val descriptor = resolver.openFileDescriptor(uri, "r")
             ?: throw IOException("The selected PDF could not be opened.")
@@ -146,6 +151,7 @@ internal object ScheduleOcrReader {
                 // pages before spending spare pixels on the first strips.
                 val documentPixels = if (rosterTable && renderer.pageCount > 1) {
                     (0 until renderer.pageCount).sumOf { index ->
+                        lifetime.ensureActive()
                         renderer.openPage(index).use { page ->
                             val size = page.ocrRasterSize()
                             size.width.toLong() * size.height
@@ -155,6 +161,7 @@ internal object ScheduleOcrReader {
                 var ocrWorkPixels = 0L
                 var visualVerificationIncomplete = false
                 for (index in 0 until renderer.pageCount) {
+                    lifetime.ensureActive()
                     if (text.length >= MAX_TEXT_CHARS) {
                         throw IOException(
                             "This PDF contains too much text to read safely. " +
@@ -226,10 +233,10 @@ internal object ScheduleOcrReader {
                         val document = when (extractionStrategy) {
                             PdfExtractionStrategy.TEXT_LAYER -> requireNotNull(textLayer)
                             PdfExtractionStrategy.ROSTER_HYBRID ->
-                                combinePdfTextWithRasterOrFallback(textLayer, rasterDocument)
+                                combinePdfTextWithRasterOrFallback(textLayer, lifetime, rasterDocument)
                             PdfExtractionStrategy.RASTER_OCR,
                             PdfExtractionStrategy.ROSTER_RASTER_OCR,
-                            -> rasterDocument()
+                            -> combinePdfTextWithRasterOrFallback(null, lifetime, rasterDocument)
                         }
                         visualVerificationIncomplete =
                             visualVerificationIncomplete || document.visualVerificationIncomplete
@@ -896,14 +903,19 @@ private fun normalizeOcrReading(text: String): String =
 
 internal fun combinePdfTextWithRasterOrFallback(
     textLayer: OcrDocument?,
+    lifetime: OcrServiceLifetime = OcrServiceLifetime(),
     rasterRecognition: () -> OcrDocument,
 ): OcrDocument {
-    if (textLayer == null) return rasterRecognition()
-    return try {
-        combineOcrDocuments(textLayer, rasterRecognition())
-    } catch (_: TimeoutException) {
-        textLayer.copy(visualVerificationIncomplete = true)
+    lifetime.ensureActive()
+    val raster = try {
+        rasterRecognition()
+    } catch (timeout: TimeoutException) {
+        lifetime.ensureActive()
+        if (textLayer == null) throw timeout
+        return textLayer.copy(visualVerificationIncomplete = true)
     }
+    lifetime.ensureActive()
+    return if (textLayer == null) raster else combineOcrDocuments(textLayer, raster)
 }
 
 internal data class OcrPixelSize(val width: Int, val height: Int)
