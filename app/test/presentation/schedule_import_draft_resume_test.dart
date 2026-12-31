@@ -1262,6 +1262,132 @@ void main() {
   });
 
   testWidgets(
+    'partial save retains unresolved evidence across interrupted cleanup',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      selectedFile
+        ..clear()
+        ..addAll({
+          'name': 'synthetic-unknown-roster.csv',
+          'bytes': Uint8List.fromList(
+            utf8.encode(
+              'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'
+              'Synthetic Owner,X,QZ,QZ\n',
+            ),
+          ),
+        });
+
+      Widget app() => ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      );
+
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      final employee = find.byWidgetPredicate(
+        (widget) =>
+            widget is RadioListTile<int> &&
+            widget.title is Text &&
+            (widget.title! as Text).data == 'Synthetic Owner',
+      );
+      await tester.tap(employee);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue').last);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Step 4 of 4 · Review changes'), findsOneWidget);
+      expect(platformDraft[0], isNotNull);
+      final stored = jsonDecode(platformDraft[0]!) as Map<String, Object?>;
+      final state = stored['state'] as Map<String, Object?>;
+
+      expect(state['rows'], hasLength(1), reason: state['unresolvedRosterCells'].toString());
+      final save = find.byKey(const ValueKey('smart-import-save-confirmed'));
+      expect(save, findsOneWidget);
+      final add = find.byKey(const ValueKey('smart-import-add-file'));
+      await tester.scrollUntilVisible(add, 250,
+          scrollable: find.descendant(
+            of: find.byKey(const ValueKey('smart-import-list')),
+            matching: find.byType(Scrollable),
+          ).first);
+      expect(tester.widget<OutlinedButton>(add).onPressed, isNull);
+      var storageFull = true;
+      final writes = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(draftChannel, (call) async {
+        if (call.method == 'load') return platformDraft.single;
+        if (call.method == 'save') {
+          if (storageFull) return false;
+          writes.add(call.arguments as String);
+          platformDraft[0] = writes.last;
+          return true;
+        }
+        if (call.method == 'clear') platformDraft[0] = null;
+        return true;
+      });
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final repository = ScheduleRepository(database);
+      expect(await repository.getItems(), isEmpty);
+      storageFull = false;
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final before = (await repository.getItems()).single;
+      expect(find.textContaining('shifts need review'), findsOneWidget);
+      expect(save, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      // Restore the checkpoint written immediately before SQLite committed.
+      platformDraft[0] = writes.firstWhere((v) => v.contains('partialCommit'));
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettle();
+      final remaining = jsonDecode(platformDraft.single!)['state'] as Map;
+      expect(remaining['rows'], isEmpty);
+      expect(remaining['draftId'], isNot(state['draftId']));
+      expect(remaining['unresolvedRosterCells'], state['unresolvedRosterCells']);
+      expect((await repository.getItems()).single.id, before.id);
+      await tester.scrollUntilVisible(add, 250,
+          scrollable: find.descendant(
+            of: find.byKey(const ValueKey('smart-import-list')),
+            matching: find.byType(Scrollable),
+          ).first);
+      expect(tester.widget<OutlinedButton>(add).onPressed, isNull);
+      await tester.tap(find.text('Review shifts'));
+      await tester.pumpAndSettle();
+      for (final i in [0, 1]) {
+        final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+        await tester.ensureVisible(correction);
+        await tester.pumpAndSettle();
+        await tester.tap(correction);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const ValueKey('roster-cell-correction-code')), 'OFF');
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('confirm-roster-cell-correction')));
+        await tester.pumpAndSettle();
+        await tester.tap(i == 0 ? save : find.text('Save changes'));
+        await tester.pumpAndSettle();
+        final items = await repository.getItems();
+        expect(items.map((item) => item.id).toSet(), hasLength(i + 2));
+        expect(items.any((item) => item.id == before.id), isTrue);
+      }
+      expect(platformDraft.single, isNull);
+    },
+  );
+
+  testWidgets(
     'resumes a review draft containing only unresolved roster cells',
     (tester) async {
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());

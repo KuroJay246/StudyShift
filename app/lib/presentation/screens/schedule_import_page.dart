@@ -674,6 +674,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   String? _rosterTimeZoneId;
   List<_RosterCellReview> _unresolvedRosterCells = const [];
   final _draftStore = const ScheduleImportDraftStore();
+  bool _preparedPartial = false;
+  bool _continuingReview = false;
+  bool get _pendingCells => _unresolvedRosterCells.any((cell) => !cell.isResolved);
   String? _draftId;
   bool _legacyDraft = false;
 
@@ -786,6 +789,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (!mounted) return;
       if (result.status == ScheduleImportDraftLoadStatus.available &&
           result.state != null) {
+        var resumePartial = false;
         final id = result.state!['draftId'];
         if (id != null) {
           try {
@@ -796,7 +800,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 .read(scheduleRepositoryProvider)
                 .wasImportDraftCommitted(id);
             if (!mounted) return;
-            if (committed) {
+            resumePartial = committed && result.state!.containsKey('partialCommit');
+          if (committed && !resumePartial) {
               final cleared = await _clearDraft();
               if (!mounted) return;
               setState(() {
@@ -852,7 +857,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     .getItems();
                 if (!mounted) return;
               }
-              setState(() => _decodeDraftState(result.state!));
+              setState(() {
+                _decodeDraftState(result.state!);
+                if (resumePartial) _retainOutstandingReview(result.state!['partialCommit']);
+              });
               restored = true;
             } on Object catch (_) {
               if (mounted) {
@@ -970,6 +978,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   void _clearStagedImportFields() {
     _earlierParserVersion = null;
     _draftId = null;
+    _preparedPartial = false;
+    _continuingReview = false;
     _legacyDraft = false;
     _openRosterPdfDigest = null;
     _step = _SmartImportStep.chooseFile;
@@ -1030,6 +1040,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       return;
     }
     if (_loading || _saving) return;
+    if (_step == _SmartImportStep.review && _continuingReview) {
+      _confirmLeavingImport();
+      return;
+    }
     switch (_step) {
       case _SmartImportStep.review:
         setState(() {
@@ -1348,6 +1362,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   };
 
   Future<void> _selectFile({bool appendToBatch = false}) async {
+    if (_pendingCells) {
+      setState(() => _error = 'Review or skip the remaining shifts before adding a file.');
+      return;
+    }
     if (_draftRecoveryPending) {
       final discard = await showDialog<bool>(
         context: context,
@@ -5182,17 +5200,69 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
   }
 
+  Set<int> _confirmedRowIndexes() {
+    final pendingIds = {
+      for (final cell in _unresolvedRosterCells)
+        if (!cell.isResolved && cell.correctedCode != null)
+          _rosterCorrectionItemId(cell, cell.correctedCode!),
+    };
+    return {
+      for (final (i, row) in _rows.indexed)
+        if (row.included && !row.ambiguousMatch &&
+            !pendingIds.contains(row.proposal.item.id)) i,
+    };
+  }
+
+  // Indices belong only to the immutable checkpoint saved before SQLite.
+  // Rotate the receipt identity before accepting another transaction.
+  void _retainOutstandingReview(Object? checkpoint) {
+    final receipt = _draftMap(checkpoint);
+    final applied = _draftList(receipt['rows']).cast<int>().toSet();
+    final codes = _draftList(receipt['codes']).cast<String>().toSet();
+    final supervisors = _draftList(receipt['supervisors']).cast<String>().toSet();
+    if (applied.isEmpty || !_pendingCells ||
+        applied.any((i) => i < 0 || i >= _rows.length)) {
+      throw const FormatException('Incomplete partial import checkpoint.');
+    }
+    _rows = [
+      for (final (i, row) in _rows.indexed)
+        if (!applied.contains(i)) row,
+    ];
+    _unresolvedRosterCells = [
+      for (final cell in _unresolvedRosterCells)
+        if (!cell.isResolved) cell,
+    ];
+    _correctedCellIndex = null;
+    _rosterLegendProposals = [
+      for (final entry in _rosterLegendProposals)
+        if (!codes.contains(entry.id)) entry,
+    ];
+    _rosterLegendProposalsBySource.updateAll((_, entries) => [
+      for (final entry in entries)
+        if (!codes.contains(entry.id)) entry,
+    ]);
+    _selectedRosterLegendIds = _selectedRosterLegendIds.difference(codes);
+    _supervisorProposals = [
+      for (final profile in _supervisorProposals)
+        if (!supervisors.contains(profile.id)) profile,
+    ];
+    _selectedSupervisorIds = _selectedSupervisorIds.difference(supervisors);
+    _manualRosterSupervisorProfiles.clear();
+    _selectedManualRosterSupervisorCandidateKeys.clear();
+    _rosterSupervisorProfileChoices.clear();
+    _continuingReview = true;
+    _draftId = _newDraftId();
+  }
+
   Future<void> _importSelected() async {
-    if (_unresolvedRosterCells.any((cell) => !cell.isResolved)) {
-      setState(
-        () => _error =
-            'Resolve or exclude every uncertain roster entry before saving.',
-      );
+    if (_saving || _loading) return;
+    final partial = _pendingCells;
+    final indexes = _confirmedRowIndexes();
+    final selected = [for (final i in indexes) _rows[i]];
+    if (partial && (!_draftStoreAvailable || selected.isEmpty)) {
+      setState(() => _error = 'Finish reviewing the remaining shifts before saving.');
       return;
     }
-    final selected = _rows
-        .where((row) => row.included && !row.ambiguousMatch)
-        .toList();
     final selectedCodeDefinitions = _rosterLegendProposals
         .where((entry) => _selectedRosterLegendIds.contains(entry.id))
         .toList(growable: false);
@@ -5372,13 +5442,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .where((profile) => savedSupervisorIds.add(profile.id))
           .toList(growable: false);
       final skippedBeforeSave =
-          skippedDuplicateCount +
+          (partial ? 0 : skippedDuplicateCount) +
           skippedCells +
           (selectedSupervisors.length - supervisorsToSave.length);
-      // Bind a pre-receipt draft before its first commit, even when Save
-      // is tapped before the normal autosave timer fires.
-      if (_legacyDraft) {
-        await _draftStore.save(_encodeDraftState());
+      // Persist before SQLite even if the autosave timer has not fired.
+      // A retry after failure must replace the previous prepared subset.
+      final checkpoint = partial ? <String, Object?>{
+        'rows': indexes.toList(),
+        'codes': selectedCodeDefinitions.map((e) => e.id).toList(),
+        'supervisors': selectedSupervisors.map((e) => e.id).toList(),
+      } : null;
+      if (_legacyDraft || partial || _continuingReview || _preparedPartial) {
+        _preparedPartial = partial;
+        await _draftStore.save({
+          ..._encodeDraftState(),
+          if (checkpoint != null) 'partialCommit': checkpoint,
+        });
         if (!mounted) return;
         _legacyDraft = false;
       }
@@ -5415,17 +5494,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             historyDraft: ScheduleImportHistoryDraft(
               sourceType: sourceType,
               parserVersion: _earlierParserVersion ?? sourceType.parserVersion,
-              proposedCount: _rows.length + skippedCells + proposedDirectoryCount,
-              rejectedCount: rejectedCount + unselectedDirectoryCount,
+              proposedCount: partial
+                  ? selected.length + skippedCells + selectedCodeDefinitions.length + selectedSupervisors.length
+                  : _rows.length + skippedCells + proposedDirectoryCount,
+              rejectedCount: partial ? 0 : rejectedCount + unselectedDirectoryCount,
               skippedCount: skippedBeforeSave,
               warningsCount: _notices.length,
               importedAt: DateTime.now().toUtc(),
             ),
           );
       // Retire the committed draft before a system prompt can suspend the app.
-      _discardingDraft = true;
       _draftSaveTimer?.cancel();
-      final draftCleared = await _clearDraft();
+      _discardingDraft = !partial;
+      if (checkpoint != null && mounted) {
+        setState(() => _retainOutstandingReview(checkpoint));
+      }
+      final draftCleared = partial || await _clearDraft();
       if (!mounted) return;
       ref.invalidate(scheduleItemsProvider);
       ref.invalidate(workOccurrenceCoworkersProvider);
@@ -5450,7 +5534,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
       if (mounted) {
-        Navigator.pop(context);
+        if (!partial) Navigator.pop(context);
         messenger.showSnackBar(
           SnackBar(
             duration: Duration(seconds: draftCleared && reminderWarning == null ? 4 : 8),
@@ -6667,7 +6751,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       },
       child: _loading && _processingStopwatch.isRunning
           ? _processingOverlay(context)
-          : page,
+          : AbsorbPointer(absorbing: _saving, child: page),
     );
   }
 
@@ -6986,6 +7070,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ),
           children: [
             _stepProgress(4, 'Review changes'),
+            if (_continuingReview)
+              const _NoticeCard(
+                icon: Icons.check_circle_outline,
+                message: 'Confirmed entries saved. Continue reviewing the remaining entries.',
+              ),
             if (_earlierParserVersion != null)
               _NoticeCard(
                 icon: Icons.info_outline,
@@ -7125,7 +7214,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               ),
               OutlinedButton.icon(
                 key: const ValueKey('smart-import-add-file'),
-                onPressed: _loading || _saving
+                onPressed: _loading || _saving || _pendingCells
                     ? null
                     : () => _selectFile(appendToBatch: _hasBatchEntries),
                 icon: const Icon(Icons.add_rounded),
@@ -7438,32 +7527,44 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   StudyShiftSpacing.pageMargin,
                   StudyShiftSpacing.x3,
                 ),
-                child: FilledButton.icon(
-                  key: !hasChanges
-                      ? const ValueKey('smart-import-review-shifts')
-                      : const ValueKey('smart-import-save-changes'),
-                  onPressed: _saving || _loading
-                      ? null
-                      : pendingRosterReviewCount > 0
-                      ? _showPendingShifts
-                      : _importSelected,
-                  icon: _saving
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(
-                          pendingRosterReviewCount > 0
-                              ? Icons.fact_check_outlined
-                              : Icons.check_rounded,
-                        ),
-                  label: Text(
-                    _saving
-                        ? 'Saving changes…'
-                        : pendingRosterReviewCount > 0
-                        ? 'Review shifts'
-                        : 'Save changes',
-                  ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (pendingRosterReviewCount > 0 && _draftStoreAvailable && _confirmedRowIndexes().isNotEmpty)
+                      OutlinedButton(
+                        key: const ValueKey('smart-import-save-confirmed'),
+                        onPressed: _saving || _loading ? null : _importSelected,
+                        child: const Text('Save confirmed entries only'),
+                      ),
+                    FilledButton.icon(
+                      key: !hasChanges
+                          ? const ValueKey('smart-import-review-shifts')
+                          : const ValueKey('smart-import-save-changes'),
+                      onPressed: _saving || _loading
+                          ? null
+                          : pendingRosterReviewCount > 0
+                          ? _showPendingShifts
+                          : _importSelected,
+                      icon: _saving
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              pendingRosterReviewCount > 0
+                                  ? Icons.fact_check_outlined
+                                  : Icons.check_rounded,
+                            ),
+                      label: Text(
+                        _saving
+                            ? 'Saving changes…'
+                            : pendingRosterReviewCount > 0
+                            ? 'Review shifts'
+                            : 'Save changes',
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -7982,6 +8083,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   Map<String, Object?> _encodeDraftState() => {
     'draftId': _draftId ??= _newDraftId(),
+    if (_continuingReview) 'continuingReview': true,
     'parserVersion': _earlierParserVersion ?? _sourceType?.parserVersion,
     if (_sourceType == ScheduleImportSourceType.pdfOcr &&
         _earlierParserVersion == null &&
@@ -8096,7 +8198,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   };
 
   void _decodeDraftState(Map<String, Object?> state) {
+    _preparedPartial = state.containsKey('partialCommit');
     _draftId = state['draftId'] as String?;
+    _continuingReview = state['continuingReview'] == true;
     _legacyDraft = _draftId == null;
     final step = _draftEnum(_SmartImportStep.values, state['step']);
     if (step == null) {
