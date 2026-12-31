@@ -11,6 +11,60 @@ import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/schedule_pages.dart';
 
 void main() {
+  testWidgets(
+    'Work history keeps short employers distinct in matching titles',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 1800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final roster = ScheduleRepository(database);
+      for (final (day, employer, code) in [
+        (8, 'ST', null),
+        (9, 'CO', null),
+        (10, 'Studio', 'OP'),
+      ]) {
+        await roster.save(
+          ScheduleItem(
+            id: 'stock-$day',
+            kind: ScheduleKind.work,
+            workCategory: WorkCategory.shift,
+            title: code ?? 'Stock count',
+            employerName: employer,
+            code: code,
+            startDate: CivilDate(2032, 9, day),
+            timeZoneId: 'UTC',
+            intervals: [
+              EventInterval.sameDay(startMinute: 540, endMinute: 900),
+            ],
+            isCompleted: true,
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWith((ref) => database)],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: WorkPage(clock: () => DateTime(2032, 9, 11, 12)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Stock count'), findsNWidgets(2));
+      for (final employer in ['ST', 'CO']) {
+        expect(find.text(employer), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp(', $employer,')), findsOneWidget);
+      }
+      expect(find.text('Studio OP'), findsOneWidget);
+      expect(find.text('Studio'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+    },
+  );
+
   for (final unavailable in ['tracking', 'overtime']) {
     testWidgets('Work keeps the roster and retries missing $unavailable', (
       tester,

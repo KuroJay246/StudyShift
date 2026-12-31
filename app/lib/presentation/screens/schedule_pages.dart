@@ -3419,12 +3419,24 @@ class _ScheduleCollectionPageState
             ].join(' · ');
             final location = item.location?.trim();
             final employer = item.employerName?.trim();
+            // Only suppress an explicit label or generated employer/code title.
+            // A short employer name can also occur inside an unrelated word.
+            bool titleNamesEmployer(String name) {
+              if (!showTitle) return false;
+              final label = name.toLowerCase();
+              if (normalizedTitle == label) return true;
+              final rosterCode = item.code?.trim().toLowerCase();
+              if (rosterCode == null || rosterCode.isEmpty) return false;
+              final prefix = '$label $rosterCode';
+              return normalizedTitle == prefix ||
+                  normalizedTitle.startsWith('$prefix - ');
+            }
+
             final details = [
               if (isWork &&
                   employer != null &&
                   employer.isNotEmpty &&
-                  (!showTitle ||
-                      !normalizedTitle.contains(employer.toLowerCase())))
+                  !titleNamesEmployer(employer))
                 employer,
               if (isWork &&
                   code != null &&
