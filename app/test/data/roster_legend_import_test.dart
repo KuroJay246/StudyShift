@@ -47,6 +47,16 @@ void main() {
         contains(alternate),
       );
     }
+    // A second reading of the code occupies the same column and must
+    // never be promoted to a task name.
+    expect(
+      details([token('Rl', .061, .095, RecognitionSource.fullPageOcr)]),
+      'Packing Team',
+    );
+    expect(
+      details([token('Day', .095, .119, RecognitionSource.pdfText)]),
+      'Day Packing Team',
+    );
     final noise = token('paccxkingteam', .35, .57, RecognitionSource.regionOcr);
     expect(details([noise]), 'Packing Team');
     expect(

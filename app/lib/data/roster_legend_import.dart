@@ -309,6 +309,15 @@ class RosterLegendImportParser {
         : _joinAdjacentCodeFragments(codeCluster, codeToken);
     final tokensAfterCode = sorted
         .where((token) => token.centerX > codeToken.centerX)
+        // A wider OCR box can put another reading of the same code just
+        // right of its printed center. Keep it in the original observations
+        // for cell review, never in the assignment or reference fields.
+        .where(
+          (token) =>
+              token.centerX >= timeStart ||
+              token.centerX >= codeToken.right ||
+              !_codePattern.hasMatch(_normalize(token.text)),
+        )
         .where((token) => !_clippedAssignmentPrefix(token, sorted))
         .where((token) => !_fusedAssignmentReading(token, sorted))
         .toList();
