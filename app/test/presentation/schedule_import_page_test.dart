@@ -1678,8 +1678,11 @@ date,title,category,start,end,time_zone,location
     },
   );
 
-  testWidgets('renamed revised grid keeps the selected staff ID and saved plan',
-      (tester) async {
+  Future<void> exerciseRosterRevision(
+    WidgetTester tester, {
+    required bool dayOff,
+    bool blank = false,
+  }) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
     await PreferencesRepository(database).setPlannerPersonalization(
@@ -1695,7 +1698,10 @@ date,title,category,start,end,time_zone,location
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(fileChannel, (call) async {
       final rows = [
-        '001-A,Synthetic Owner,AV,X,X',
+        if (dayOff && revised)
+          blank ? '001-A,Synthetic Owner,,X,X' : '001-A,Synthetic Owner,X,X,X'
+        else
+          '001-A,Synthetic Owner,AV,X,X',
         '01-A,Synthetic Owner,X,AV,X',
       ];
       final csv = [
@@ -1720,7 +1726,7 @@ date,title,category,start,end,time_zone,location
     ));
     for (final round in [0, 1, 2]) {
       final update = round > 0;
-      tracked = round == 2;
+      tracked = !dayOff && round == 2;
       revised = update;
       await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
@@ -1734,9 +1740,58 @@ date,title,category,start,end,time_zone,location
       await tester.tap(find.text('Staff ID 001-A'));
       await tester.pumpAndSettle();
       await showBuildRosterReview(tester);
-      if (update) expect(find.textContaining('1 planned time update'), findsWidgets);
+      if (blank && update) {
+        expect(find.text('Review shifts'), findsOneWidget);
+        expect(find.textContaining('day off change to confirm'), findsNothing);
+        expect((await repository.getItems()).singleWhere((item) => item.id == savedId)
+            .intervals.single.startMinute, 480);
+        await tester.tap(find.text('Review shifts'));
+        await tester.pumpAndSettle();
+        final correct = find.byKey(const ValueKey('correct-roster-cell-0'));
+        await tester.ensureVisible(correct);
+        await tester.pumpAndSettle();
+        await tester.tap(correct);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const ValueKey('roster-cell-correction-code')), 'X');
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('confirm-roster-cell-correction')));
+        await tester.pumpAndSettle();
+      }
+      if (dayOff && round == 2) {
+        expect(find.byKey(const ValueKey('smart-import-save-changes')), findsNothing);
+        expect(await repository.getItems(), hasLength(3));
+        break;
+      }
+      if (update && !dayOff) {
+        expect(find.textContaining('1 planned time update'), findsWidgets);
+      }
       await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
       await tester.pumpAndSettle();
+      if (dayOff && update) {
+        expect(find.text('Replace planned work with a day off?'), findsOneWidget);
+        await tester.tap(find.text('Back to review'));
+        await tester.pumpAndSettle();
+        final afterCancel = await repository.getItems();
+        expect(afterCancel, hasLength(3));
+        final kept = afterCancel.singleWhere((item) => item.id == savedId);
+        expect(kept.code, 'AV');
+        expect(kept.intervals.single.startMinute, 480);
+        expect(kept.notes, 'Keep this note');
+        await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm day off'));
+        await tester.pumpAndSettle();
+        final afterSave = await repository.getItems();
+        expect(afterSave, hasLength(3));
+        final converted = afterSave.singleWhere((item) => item.id == savedId);
+        expect(converted.workCategory, WorkCategory.dayOff);
+        expect(converted.startDate, CivilDate(2034, 5, 12));
+        expect(converted.intervals, isEmpty);
+        expect(converted.notes, 'Keep this note');
+        expect(converted.importProvenance!.sourceName, 'amended.csv');
+        if (blank) break;
+        continue;
+      }
       if (tracked) {
         expect(find.text('Change the plan for tracked work?'), findsOneWidget);
         await tester.tap(find.text('Back to review'));
@@ -1771,7 +1826,16 @@ date,title,category,start,end,time_zone,location
         expect(shift.importProvenance!.sourceName, 'amended.csv');
       }
     }
-  });
+  }
+
+  testWidgets('renamed revised grid keeps the selected staff ID and saved plan',
+      (tester) => exerciseRosterRevision(tester, dayOff: false));
+
+  testWidgets('blank stays unresolved until a day off correction is confirmed',
+      (tester) => exerciseRosterRevision(tester, dayOff: true, blank: true));
+
+  testWidgets('explicit day off replaces only the confirmed planned occurrence',
+      (tester) => exerciseRosterRevision(tester, dayOff: true));
 
   testWidgets('two explicit same-role observations require separate decisions', (
     tester,

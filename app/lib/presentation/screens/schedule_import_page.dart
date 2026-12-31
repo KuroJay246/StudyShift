@@ -513,6 +513,8 @@ class _ImportRow {
   final bool planRevision;
   bool get revisesPlan => planRevision && existing != null &&
       !coworkerOnly && canReviseRosterPlan(existing!, proposal.item);
+  bool get replacesShiftWithDayOff => existing?.workCategory == WorkCategory.shift &&
+      proposal.item.isDayOff && sameRosterPersonDay(existing!, proposal.item);
   String get decisionId => correctionCellId ?? proposal.item.id;
   final bool requiresLinkReview;
   final bool ambiguousMatch;
@@ -3906,6 +3908,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final existingOcrItems = existingItems
           .where(_canMatchOcrProposal)
           .toList();
+      final staffDays = <String, List<ScheduleItem>>{};
+      for (final saved in existingItems) {
+        if (!rosterDays.contains(saved.startDate)) continue;
+        final key = rosterPersonDayKey(saved);
+        if (key != null) staffDays.putIfAbsent(key, () => []).add(saved);
+      }
       final matchedIds = <String>{};
       final proposals = <_ImportRow>[];
       final unresolved = <_RosterCellReview>[];
@@ -3947,19 +3955,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         final normalizedCell = cell.rawCode.trim().toUpperCase();
         final staff = table.rows[selectedRow];
         final staffId = staff.labelNeedsReview ? null : staff.staffId;
-        ScheduleItem identify(ScheduleItem item) {
-          if (staffId == null || _rosterEmployerKey(item.employerName).isEmpty) {
-            return item;
-          }
-          final source = item.importProvenance!;
-          return item.copyWith(importProvenance: ScheduleImportProvenance(
-            format: source.format,
-            uid: rosterPlanUid(item, staffId),
-            sourceName: source.sourceName,
-            sourceText: source.sourceText,
-            importedAt: source.importedAt,
-          ));
-        }
         // A regular weekly file can reuse the same name, row and column.
         // Keep old IDs only for the very same saved occurrence.
         String cellKey(String text, String? employer) {
@@ -3988,7 +3983,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (_isOffMarker(normalizedCell)) {
           final sourceText = 'Roster cell ${cell.rawCode}';
           final key = cellKey(sourceText, _savedWorkplace);
-          final item = identify(ScheduleItem(
+          final item = _identifyRosterItem(staffId, ScheduleItem(
             id: 'roster-ocr-$key',
             kind: ScheduleKind.work,
             title: 'Day off',
@@ -4010,6 +4005,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             item: item,
             sourceText: sourceText,
           );
+          final replacement = _reviewDayOff(
+            item, staffDays[rosterPersonDayKey(item)], matchedIds,
+            occurrenceCoworkersByKey,
+          );
+          if (replacement != null) {
+            proposals.add(replacement);
+            continue;
+          }
           final reviewRow = _ocrReviewRow(
             proposal,
             byId: byId,
@@ -4115,7 +4118,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ));
         final key = cellKey(sourceText, legend.employer);
         final title = _rosterEventTitle(legend, workplace: _savedWorkplace);
-        final item = identify(ScheduleItem(
+        final item = _identifyRosterItem(staffId, ScheduleItem(
           id: 'roster-ocr-$key',
           kind: ScheduleKind.work,
           title: title,
@@ -4343,14 +4346,55 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
   }
 
-  bool _isOffMarker(String raw) => const {
-    'X',
-    'OFF',
-    'REST',
-    'DAY OFF',
-    'D/O',
-    'DO',
-  }.contains(raw.trim().toUpperCase());
+  ScheduleItem _identifyRosterItem(String? staffId, ScheduleItem item) {
+    if (staffId == null || _rosterEmployerKey(item.employerName).isEmpty) {
+      return item;
+    }
+    final source = item.importProvenance!;
+    return item.copyWith(
+      importProvenance: ScheduleImportProvenance(
+        format: source.format,
+        uid: rosterPlanUid(item, staffId),
+        sourceName: source.sourceName,
+        sourceText: source.sourceText,
+        importedAt: source.importedAt,
+      ),
+    );
+  }
+
+  // Only explicit roster markers and user-corrected cells arrive here.
+  // A repeated day off keeps its original ID even after a plan conversion.
+  _ImportRow? _reviewDayOff(
+    ScheduleItem item,
+    List<ScheduleItem>? plans,
+    Set<String> matchedIds,
+    Map<String, WorkOccurrenceCoworkers> assignments,
+  ) {
+    if (!item.isDayOff || plans == null || plans.isEmpty) return null;
+    final saved = plans.length == 1 ? plans.single : null;
+    final repeated = saved?.isDayOff == true;
+    final candidate = saved == null || repeated
+        ? saved ?? item
+        : rosterDayOffReplacement(saved, item);
+    final eligible = saved != null &&
+        !repeated &&
+        !matchedIds.contains(saved.id) &&
+        !assignments.containsKey('${saved.id}|${saved.startDate}') &&
+        canConvertRosterPlanToDayOff(saved, candidate);
+    if (saved != null) matchedIds.add(saved.id);
+    return _ImportRow(
+      proposal: ScheduleImportProposal(
+        item: candidate,
+        sourceText: item.importProvenance!.sourceText,
+      ),
+      existing: saved,
+      sourceName: _sourceName,
+      included: eligible && !_visualVerificationIncomplete,
+      ambiguousMatch: !repeated && !eligible,
+    );
+  }
+
+  bool _isOffMarker(String raw) => isExplicitRosterDayOff(raw);
 
   _ImportRow _withDirectorySnapshot(
     _ImportRow row,
@@ -4682,7 +4726,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         : lowerSourceName.endsWith('.xlsx')
         ? 'xlsx-roster-table'
         : 'image-ocr';
-    final item = ScheduleItem(
+    final staff = table != null && selectedRow != null &&
+            selectedRow >= 0 && selectedRow < table.rows.length
+        ? table.rows[selectedRow]
+        : null;
+    final staffId = offMarker && staff?.labelNeedsReview == false ? staff?.staffId : null;
+    final item = _identifyRosterItem(staffId, ScheduleItem(
       id: correctionItemId,
       kind: ScheduleKind.work,
       title: offMarker
@@ -4703,23 +4752,28 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         sourceText: correctedSource,
         importedAt: DateTime.now().toUtc(),
       ),
-    );
+    ));
     final existingItems = await ref.read(scheduleRepositoryProvider).getItems();
     final coworkerRows = existingItems.where(_canMatchOcrProposal).toList();
     final occurrenceAssignments = await ref
         .read(workOccurrenceCoworkerRepositoryProvider)
         .getAll();
-    final matched = _ocrReviewRow(
+    final assignments = {
+      for (final assignment in occurrenceAssignments)
+        '${assignment.shiftItemId}|${assignment.occurrenceDate}': assignment,
+    };
+    final plans = offMarker && rosterPersonDayKey(item) != null
+        ? existingItems.where((saved) => sameRosterPersonDay(saved, item)).toList()
+        : null;
+    final matched = _reviewDayOff(item, plans, <String>{}, assignments) ??
+        _ocrReviewRow(
       ScheduleImportProposal(item: item, sourceText: correctedSource),
       associationReview: associationReview,
       byId: {for (final savedItem in existingItems) savedItem.id: savedItem},
       unusedExistingOcrItems: coworkerRows,
       matchedOcrIds: <String>{},
       rosterProposal: true,
-      occurrenceCoworkersByKey: {
-        for (final assignment in occurrenceAssignments)
-          '${assignment.shiftItemId}|${assignment.occurrenceDate}': assignment,
-      },
+      occurrenceCoworkersByKey: assignments,
       sourceName: sourceName,
     );
     final reviewRow = _withDirectorySnapshot(
@@ -5506,8 +5560,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       allDay: item.allDay,
       isCompleted: item.isCompleted,
       importProvenance: item.importProvenance,
-      reminderMinutesBefore:
-          item.reminderMinutesBefore ?? existing.reminderMinutesBefore,
+      reminderMinutesBefore: item.hasNoTime
+          ? null
+          : item.reminderMinutesBefore ?? existing.reminderMinutesBefore,
     );
   }
 
@@ -5716,6 +5771,45 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _error = null;
     });
     try {
+      final daysOff = [
+        for (final row in selected)
+          if (row.replacesShiftWithDayOff) row,
+      ];
+      if (daysOff.isNotEmpty) {
+        final use24 = preferenceUses24Hour(ref.read(appPreferencesProvider).value, context);
+        final allowed = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            scrollable: true,
+            title: const Text('Replace planned work with a day off?'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('The revised roster marks the following work as off. '
+                    'The planned hours and shift reminders will be removed. Your notes will stay.'),
+                for (final row in daysOff)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text([
+                      '${row.existing!.startDate} · ${row.existing!.title}',
+                      row.existing!.intervals.map((part) =>
+                          formatInterval(part, use24Hour: use24)).join(' / '),
+                      'Roster code ${row.proposal.item.code} · Day off',
+                    ].join('\n')),
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('Back to review')),
+              FilledButton(onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('Confirm day off')),
+            ],
+          ),
+        );
+        if (!mounted || allowed != true) return;
+      }
       final automatic = {
         for (final row in selected)
           if (row.revisesPlan) row.proposal.item.id,
@@ -5755,7 +5849,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
       final eventDuplicateCount = selected
-          .where((row) => row.existing != null && !row.coworkerOnly && !row.revisesPlan)
+          .where((row) => row.existing != null && !row.coworkerOnly && !row.revisesPlan && !row.replacesShiftWithDayOff)
           .length;
       if (_replaceMatches && eventDuplicateCount > 0) {
         final confirmed = await showDialog<bool>(
@@ -5905,6 +5999,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 profile.id: savedProfiles.containsKey(profile.id) ? profile : null,
             },
             supervisorProfiles: supervisorsToSave,
+            confirmedDayOffIds: {for (final row in daysOff) row.proposal.item.id},
             automaticPlanIds: automatic,
             confirmedTrackedPlanIds: tracked.keys.toSet(),
             reviewedSessionIds: tracked,
@@ -8224,15 +8319,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       !row.ambiguousMatch &&
       !row.coworkerOnly &&
       !row.revisesPlan &&
+      !row.replacesShiftWithDayOff &&
       row.existing != null;
 
   String _reviewRowSummary(List<_ImportRow> rows) {
     final selected = rows.where((row) => row.included && !row.ambiguousMatch);
     final newCount = selected.where((row) => row.existing == null).length;
+    final cancellations = selected.where((row) => row.replacesShiftWithDayOff).length;
     final revisions = selected.where((row) => row.revisesPlan).length;
     final matches = rows.where(_selectedEventMatch).length;
-    if (matches > 0 || revisions > 0) {
+    if (matches > 0 || revisions > 0 || cancellations > 0) {
       return [
+        if (cancellations > 0) '$cancellations day off change${cancellations == 1 ? '' : 's'} to confirm',
         if (revisions > 0) '$revisions planned time update${revisions == 1 ? '' : 's'}',
         if (newCount > 0) '$newCount new',
         if (matches > 0 && _replaceMatches)
@@ -9702,6 +9800,7 @@ class _ProposalCard extends StatelessWidget {
                   title: Text(item.title),
                   subtitle: Text([
                     localizations.formatFullDate(date),
+                    if (row.replacesShiftWithDayOff) 'Replace scheduled shift after confirmation',
                     if (row.revisesPlan) 'Update planned hours only',
                     if (row.requiresLinkReview) 'Assignment changed. Review the original roster again.',
                     if (checkTime) 'Check ${item.code} times',
@@ -9734,7 +9833,9 @@ class _ProposalCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Ambiguous match: multiple saved events match this import. Review before adding.',
+                      item.isDayOff
+                          ? 'This day off conflicts with saved work. Check the original shift before making changes.'
+                          : 'Ambiguous match: multiple saved events match this import. Review before adding.',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                       ),
