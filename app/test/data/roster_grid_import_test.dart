@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_legend_import.dart';
@@ -38,7 +40,121 @@ List<OcrTextToken> _gridWithMissedHeaders(Set<int> missingIndexes) {
   ];
 }
 
+class _DocumentTokens extends ListBase<OcrTextToken> {
+  final items = <OcrTextToken>[];
+  int reads = 0;
+
+  @override
+  int get length => items.length;
+
+  @override
+  OcrTextToken operator [](int index) {
+    reads++;
+    return items[index];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('Read only');
+
+  @override
+  void operator []=(int index, OcrTextToken token) =>
+      throw UnsupportedError('Read only');
+}
+
+class _MeasuredFill extends OcrVisualRegion {
+  _MeasuredFill(int page, int row, int column)
+    : super(
+        id: 'fill-$page-$row-$column',
+        page: page,
+        left: .14 + column * .028,
+        right: .16 + column * .028,
+        top: .14 + row * .04,
+        bottom: .155 + row * .04,
+        confidence: .95,
+        source: 'synthetic',
+        argb: 0xFF000000,
+      );
+
+  int reads = 0;
+
+  @override
+  double get left {
+    reads++;
+    return super.left;
+  }
+}
+
 void main() {
+  test('multi-page color grid bounds document and fill scans', () {
+    final tokens = _DocumentTokens();
+    final fills = <_MeasuredFill>[];
+    const pages = [5, 2, 7, 1, 4, 3, 6, 0];
+    for (final page in pages) {
+      final colors = [
+        for (var row = 0; row < 2; row++)
+          for (var col = 0; col < 15; col++) _MeasuredFill(page, row, col),
+      ];
+      fills.addAll(colors);
+      final grid = _gridWithMissedHeaders({});
+      for (final token in grid) {
+        tokens.items.add(
+          OcrTextToken(
+            page: page,
+            text: token.text
+                .replaceAll('Staff 1', 'River')
+                .replaceAll('Staff 2', 'Lake'),
+            top: token.top,
+            bottom: token.bottom,
+            left: token.left,
+            right: token.right,
+            visualRegions: token == grid.first ? colors : const [],
+          ),
+        );
+      }
+    }
+    // The only key is on a later page without a staff table.
+    tokens.items.add(
+      const OcrTextToken(
+        page: 8,
+        text: 'Black-filled cell = Training',
+        left: .10,
+        top: .50,
+        right: .70,
+        bottom: .54,
+        visualRegions: [
+          OcrVisualRegion(
+            id: 'swatch',
+            page: 8,
+            left: .05,
+            top: .50,
+            right: .09,
+            bottom: .54,
+            argb: 0xFF000000,
+            confidence: .99,
+            source: 'synthetic',
+          ),
+        ],
+      ),
+    );
+    final tables = const RosterGridImportParser().detect(tokens).candidates;
+    expect(tables.map((table) => table.page), pages);
+    for (final table in tables) {
+      expect(table.rows, hasLength(2));
+      for (final (row, person) in table.rows.indexed) {
+        expect(person.label, row == 0 ? 'Synthetic River' : 'Synthetic Lake');
+        expect(person.cells, hasLength(15));
+        for (final (col, cell) in person.cells.indexed) {
+          expect(cell.text, 'D${(col + 1).toString().padLeft(2, '0')}');
+          expect(cell.visualFills.single.id, 'fill-${table.page}-$row-$col');
+          expect(cell.visualMeaning, 'Training');
+          expect(cell.requiresVisualReview, isFalse);
+        }
+      }
+    }
+    final horizontalReads = fills.fold(0, (n, fill) => n + fill.reads);
+    expect((tokens.reads, horizontalReads), (tokens.length, fills.length * 15));
+  });
+
   test(
     'PDF suggestion rejects conflicting headings, years and missing weekdays',
     () {

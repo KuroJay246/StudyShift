@@ -866,26 +866,46 @@ class RosterGridImportParser {
         'The roster contains too much text to review.',
       );
     }
-    final documentVisualLegendMappings = {
-      ..._extractVisualLegendMappings(tokens),
-      ...visualLegendMappings,
-    };
-    final candidates = <RosterGridCandidate>[];
-    for (final page in tokens.map((token) => token.page).toSet()) {
-      final pageTokens = tokens.where((token) => token.page == page).toList();
+    // Collect every page once in encounter order. A key on a later page
+    // can explain an earlier table, so finish reading keys before matching.
+    final byPage = <int, List<OcrTextToken>>{};
+    for (final token in tokens) {
+      (byPage[token.page] ??= []).add(token);
+    }
+    final pages = <(int, List<List<OcrTextToken>>, List<OcrVisualRegion>)>[];
+    final documentVisualLegendMappings = <int, String>{};
+    for (final entry in byPage.entries) {
       final visualRegions = <String, OcrVisualRegion>{};
-      for (final token in pageTokens) {
+      final legendRegions = <String, OcrVisualRegion>{};
+      for (final token in entry.value) {
         for (final region in [
           ...token.visualRegions,
           for (final observation in token.corroboratingObservations)
             ...observation.visualRegions,
         ]) {
-          if (region.page == page) visualRegions[region.id] = region;
+          if (region.page != entry.key) continue;
+          visualRegions[region.id] = region;
+          // A later low-confidence observation must not erase an earlier key.
+          if (region.confidence >= .8) legendRegions[region.id] = region;
         }
       }
       final rows = _groupRows(
-        pageTokens.where((token) => token.text.trim().isNotEmpty),
+        entry.value.where((token) => token.text.trim().isNotEmpty),
       );
+      if (legendRegions.isNotEmpty) {
+        documentVisualLegendMappings.addAll(
+          _extractVisualLegendMappings(rows, legendRegions.values),
+        );
+      }
+      pages.add((
+        entry.key,
+        rows,
+        visualRegions.values.toList(growable: false),
+      ));
+    }
+    documentVisualLegendMappings.addAll(visualLegendMappings);
+    final candidates = <RosterGridCandidate>[];
+    for (final (page, rows, visualRegions) in pages) {
       for (var index = 0; index < rows.length; index++) {
         if (isManualRecovery && _looksLikeDateRangeTitle(rows[index])) {
           continue;
@@ -1060,7 +1080,7 @@ class RosterGridImportParser {
           rows,
           index,
           centers,
-          visualRegions: visualRegions.values.toList(growable: false),
+          visualRegions: visualRegions,
           visualLegendMappings: documentVisualLegendMappings,
           uncertainGapIndexes: uncertainPhysicalGapIndexes,
           unmatchedTextRows: unmatchedTextRows,
@@ -1086,52 +1106,37 @@ class RosterGridImportParser {
     return RosterGridDetection(List.unmodifiable(_deduplicate(candidates)));
   }
 
-  Map<int, String> _extractVisualLegendMappings(List<OcrTextToken> tokens) {
+  Map<int, String> _extractVisualLegendMappings(
+    List<List<OcrTextToken>> rows,
+    Iterable<OcrVisualRegion> regions,
+  ) {
     final mappings = <int, String>{};
-    for (final page in tokens.map((token) => token.page).toSet()) {
-      final pageTokens = tokens.where((token) => token.page == page).toList();
-      final regions = <String, OcrVisualRegion>{};
-      for (final token in pageTokens) {
-        for (final region in [
-          ...token.visualRegions,
-          for (final evidence in token.corroboratingObservations)
-            ...evidence.visualRegions,
-        ]) {
-          if (region.page == page && region.confidence >= .8) {
-            regions[region.id] = region;
-          }
-        }
-      }
-      final rows = _groupRows(
-        pageTokens.where((token) => token.text.trim().isNotEmpty),
-      );
-      for (final row in rows) {
-        final text = row.map((token) => token.text.trim()).join(' ');
-        final normalized = text.replaceAll(RegExp(r'[-–—]+'), ' ');
-        final colorMatch = _visualColorWordPattern.firstMatch(normalized);
-        final meaningMatch = _visualMeaningPattern.firstMatch(text);
-        if (colorMatch == null || meaningMatch == null) continue;
-        final color = colorMatch.group(1)!.toLowerCase();
-        final meaning = meaningMatch
-            .group(1)!
-            .replaceFirst(RegExp(r'^[\s=:–—−-]+'), '')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-        if (meaning.isEmpty) continue;
-        final top = row.map((token) => token.top).reduce(math.min);
-        final bottom = row.map((token) => token.bottom).reduce(math.max);
-        final rowHeight = bottom - top;
-        if (rowHeight <= 0) continue;
-        final swatches = regions.values.where((region) {
-          final overlap =
-              math.min(bottom, region.bottom) - math.max(top, region.top);
-          return overlap > 0 &&
-              overlap >= rowHeight * .35 &&
-              _argbMatchesNamedColor(region.argb, color);
-        });
-        for (final swatch in swatches) {
-          mappings[swatch.argb] = meaning;
-        }
+    for (final row in rows) {
+      final text = row.map((token) => token.text.trim()).join(' ');
+      final normalized = text.replaceAll(RegExp(r'[-–—]+'), ' ');
+      final colorMatch = _visualColorWordPattern.firstMatch(normalized);
+      final meaningMatch = _visualMeaningPattern.firstMatch(text);
+      if (colorMatch == null || meaningMatch == null) continue;
+      final color = colorMatch.group(1)!.toLowerCase();
+      final meaning = meaningMatch
+          .group(1)!
+          .replaceFirst(RegExp(r'^[\s=:–—−-]+'), '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (meaning.isEmpty) continue;
+      final top = row.map((token) => token.top).reduce(math.min);
+      final bottom = row.map((token) => token.bottom).reduce(math.max);
+      final rowHeight = bottom - top;
+      if (rowHeight <= 0) continue;
+      final swatches = regions.where((region) {
+        final overlap =
+            math.min(bottom, region.bottom) - math.max(top, region.top);
+        return overlap > 0 &&
+            overlap >= rowHeight * .35 &&
+            _argbMatchesNamedColor(region.argb, color);
+      });
+      for (final swatch in swatches) {
+        mappings[swatch.argb] = meaning;
       }
     }
     return mappings;
@@ -2349,6 +2354,14 @@ class RosterGridImportParser {
         firstDateBoundary,
         cells.last.$2,
       );
+      final rowTop = row.map((token) => token.top).reduce(math.min);
+      final rowBottom = row.map((token) => token.bottom).reduce(math.max);
+      // Disjoint rows cannot pass the exact cell-area test below.
+      final rowFills = visualRegions.isEmpty
+          ? visualRegions
+          : visualRegions
+                .where((fill) => fill.top < rowBottom && fill.bottom > rowTop)
+                .toList(growable: false);
       final rowCells = <RosterGridCell>[];
       var populated = false;
       for (final bounds in cells) {
@@ -2375,9 +2388,7 @@ class RosterGridImportParser {
                       RecognitionGeometryOrigin.structuredCell &&
                   (token.left < bounds.$1 || token.right > bounds.$2),
             );
-        final rowTop = row.map((token) => token.top).reduce(math.min);
-        final rowBottom = row.map((token) => token.bottom).reduce(math.max);
-        final cellVisualFills = visualRegions
+        final cellVisualFills = rowFills
             .where((region) {
               final overlapWidth =
                   math.min(bounds.$2, region.right) -
