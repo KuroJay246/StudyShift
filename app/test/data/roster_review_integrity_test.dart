@@ -33,6 +33,34 @@ void main() {
     await repository.save(shift('target'));
   });
 
+  test('draft receipt commits once and rolls back with rejected changes', () async {
+    const first = '0123456789abcdef0123456789abcdef';
+    const second = 'abcdef0123456789abcdef0123456789';
+
+    Future<ScheduleImportResult> commit(String token, String id) =>
+        repository.applyRosterImport(
+          draftId: token,
+          eventItems: [shift(id)],
+          reviewedItems: {id: null},
+          coworkerUpdates: const [],
+          replaceExisting: false,
+        );
+
+    await commit(first, 'one');
+    expect(await repository.wasImportDraftCommitted(first), isTrue);
+    await expectLater(commit(second, 'target'), throwsFormatException);
+    expect(await repository.wasImportDraftCommitted(second), isFalse);
+    expect(await repository.wasImportDraftCommitted(first), isTrue);
+    await expectLater(commit(first, 'replay'), throwsFormatException);
+    expect((await repository.getItems()).map((item) => item.id),
+        unorderedEquals(['target', 'one']));
+
+    await commit(second, 'two');
+    expect(await repository.wasImportDraftCommitted(second), isTrue);
+    expect(await repository.wasImportDraftCommitted(first), isFalse);
+    expect((await database.getPreferences()).length, 1);
+  });
+
   for (final change in ['edited', 'deleted', 'newly occupied']) {
     test('stale roster target ($change) rejects the entire batch', () async {
       final original = (await repository.getItems()).single;

@@ -619,6 +619,17 @@ class ScheduleRepository {
     );
   }
 
+  // A single local draft slot needs only its last successful commit receipt.
+  // This opaque value is independent of history trimming and schedule backups.
+  static const _receiptKey = 'import.lastCommittedDraft';
+
+  Future<bool> wasImportDraftCommitted(String draftId) async {
+    final row = await (database.select(database.preferenceRows)
+          ..where((row) => row.key.equals(_receiptKey)))
+        .getSingleOrNull();
+    return row?.value == draftId;
+  }
+
   /// Commits a reviewed roster's owned events and coworker-only updates
   /// together, without turning coworker rows into new calendar entries.
   /// With a directory snapshot, approvals cover the reviewed dates only.
@@ -635,6 +646,7 @@ class ScheduleRepository {
     List<WorkOccurrenceCoworkers> occurrenceCoworkerUpdates = const [],
     List<WorkCodeLegend> codeDefinitions = const [],
     List<WorkCodeLegend>? reviewedCodeDefinitions,
+    String? draftId,
     List<SupervisorProfile> supervisorProfiles = const [],
     required bool replaceExisting,
     ScheduleImportHistoryDraft? historyDraft,
@@ -721,6 +733,16 @@ class ScheduleRepository {
     var codeDefinitionsSaved = 0;
     var codeDefinitionsSkipped = 0;
     await database.transaction(() async {
+      if (draftId != null) {
+        if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(draftId)) {
+          throw const FormatException('This import draft ID is invalid.');
+        }
+        if (await wasImportDraftCommitted(draftId)) {
+          throw const FormatException('This import was already saved.');
+        }
+        // Rolled back with every other write if validation or storage fails.
+        await database.setPreference(_receiptKey, draftId);
+      }
       final savedItems = await getItems();
       final byId = {for (final item in savedItems) item.id: item};
       // Resuming a draft can race edits, deletions and another import.

@@ -83,6 +83,38 @@ void main() {
       child: const MaterialApp(home: ScheduleImportPage()),
     );
 
+  testWidgets('committed import cannot reopen after interrupted draft cleanup', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = ScheduleRepository(database);
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    final checkpoint = platformDraft.single;
+    expect(checkpoint, isNotNull);
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final before = (await repository.getItems()).single;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    // Simulate process loss after the SQLite commit but before platform clear.
+    platformDraft[0] = checkpoint;
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    expect(find.text('Resume Smart Import?'), findsNothing);
+    expect(find.textContaining('already saved'), findsOneWidget);
+    expect(platformDraft.single, isNull);
+    expect((await repository.getItems()).single.id, before.id);
+    expect(await database.select(database.scheduleImportHistoryRows).get(), hasLength(1));
+  });
+
   testWidgets('unreadable CSV explains recovery without writing a draft', (
     tester,
   ) async {

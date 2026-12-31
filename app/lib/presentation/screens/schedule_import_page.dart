@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -665,6 +666,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   String? _rosterTimeZoneId;
   List<_RosterCellReview> _unresolvedRosterCells = const [];
   final _draftStore = const ScheduleImportDraftStore();
+  String? _draftId;
+  bool _legacyDraft = false;
+
+  String _newDraftId() {
+    final random = Random.secure();
+    return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
   Timer? _draftSaveTimer;
   bool _draftReady = false;
   bool _draftStoreAvailable = false;
@@ -733,6 +742,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
     try {
       await _draftStore.save(_encodeDraftState());
+      _legacyDraft = false;
       if (mounted && _draftNotice != null) {
         setState(() => _draftNotice = null);
       }
@@ -768,6 +778,36 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (!mounted) return;
       if (result.status == ScheduleImportDraftLoadStatus.available &&
           result.state != null) {
+        final id = result.state!['draftId'];
+        if (id != null) {
+          try {
+            if (id is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
+              throw const FormatException('Invalid draft ID');
+            }
+            final committed = await ref
+                .read(scheduleRepositoryProvider)
+                .wasImportDraftCommitted(id);
+            if (!mounted) return;
+            if (committed) {
+              final cleared = await _clearDraft();
+              if (!mounted) return;
+              setState(() {
+                _draftRecoveryPending = !cleared;
+                _draftNotice = cleared
+                    ? 'This import was already saved. No entries were added again.'
+                    : 'This import was already saved. Discard the remaining draft.';
+              });
+              return;
+            }
+          } on Object {
+            if (!mounted) return;
+            setState(() {
+              _draftRecoveryPending = true;
+              _draftNotice = 'Could not verify this import. Reopen Smart Import to retry.';
+            });
+            return;
+          }
+        }
         final resume = await showDialog<bool>(
           context: context,
           barrierDismissible: false,
@@ -920,6 +960,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   void _clearStagedImportFields() {
+    _draftId = null;
+    _legacyDraft = false;
     _openRosterPdfDigest = null;
     _step = _SmartImportStep.chooseFile;
     _rows = const [];
@@ -5247,9 +5289,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           skippedDuplicateCount +
           skippedCells +
           (selectedSupervisors.length - supervisorsToSave.length);
+      // Bind a pre-receipt draft before its first commit, even when Save
+      // is tapped before the normal autosave timer fires.
+      if (_legacyDraft) {
+        await _draftStore.save(_encodeDraftState());
+        if (!mounted) return;
+        _legacyDraft = false;
+      }
       final result = await ref
           .read(scheduleRepositoryProvider)
           .applyRosterImport(
+            draftId: _draftId,
             eventItems: eventItems,
             reviewedItems: {
               for (final row in selected) row.proposal.item.id: row.existing,
@@ -7839,6 +7889,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   Map<String, Object?> _encodeDraftState() => {
+    'draftId': _draftId ??= _newDraftId(),
     'step': _step.name,
     'addShiftReminders': _addShiftReminders,
     'visualVerificationIncomplete': _visualVerificationIncomplete,
@@ -7947,6 +7998,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   };
 
   void _decodeDraftState(Map<String, Object?> state) {
+    _draftId = state['draftId'] as String?;
+    _legacyDraft = _draftId == null;
     final step = _draftEnum(_SmartImportStep.values, state['step']);
     if (step == null) {
       throw const FormatException('Unsupported saved import step.');
