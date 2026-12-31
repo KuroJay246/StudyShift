@@ -87,8 +87,12 @@ class _TodayHeroState extends State<TodayHero>
     duration: const Duration(milliseconds: 2600),
   );
   bool _reduceMotion = false;
+  bool _stackHeader = false;
   bool get _showCelestial =>
-      !widget.compact && widget.isToday && widget.weatherSummary == null;
+      !widget.compact &&
+      !_stackHeader &&
+      widget.isToday &&
+      widget.weatherSummary == null;
   double _weatherDragDistance = 0;
   bool _weatherDragHandled = false;
   int _weatherSwipeDirection = 1;
@@ -97,6 +101,9 @@ class _TodayHeroState extends State<TodayHero>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    // At enlarged sizes reserve the full line for the greeting and date.
+    // The decorative sun and moon use the same space as inline weather.
+    _stackHeader = MediaQuery.textScalerOf(context).scale(28) > 34;
     _syncSkyAnimation();
   }
 
@@ -183,9 +190,7 @@ class _TodayHeroState extends State<TodayHero>
 
     // Keep status and retry controls below the date, in the same space used
     // by the forecast caption. Enlarged type needs its own temperature row.
-    final inlineWeather =
-        widget.weatherCaption != null &&
-        MediaQuery.textScalerOf(context).scale(28) <= 34;
+    final inlineWeather = widget.weatherCaption != null && !_stackHeader;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -201,7 +206,7 @@ class _TodayHeroState extends State<TodayHero>
                 key: ValueKey('today-weather-swipe-gap'),
                 height: 4,
               ),
-              _dateControls(context, compact: widget.weatherSummary != null),
+              _dateControls(context, compact: !_showCelestial),
               if (!inlineWeather && widget.weatherSummary != null) ...[
                 const SizedBox(height: 4),
                 widget.weatherSummary!,

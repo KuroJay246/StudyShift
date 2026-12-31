@@ -95,6 +95,24 @@ void main() {
       );
     });
 
+    testWidgets('enlarged Today text reclaims the decorative sky column', (
+      tester,
+    ) async {
+      await tester.pumpWidget(screen());
+      for (final scale in [1.3, 2.0]) {
+        for (final direction in TextDirection.values) {
+          await tester.pumpWidget(screen(scale: scale, direction: direction));
+          await tester.pump(const Duration(milliseconds: 300));
+          for (final value in [greeting, date]) {
+            final label = tester.renderObject<RenderParagraph>(find.text(value));
+            expect(label.constraints.maxWidth, closeTo(320 - 2 * 16, 1));
+          }
+          expect(tester.binding.transientCallbackCount, 0);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    });
+
     testWidgets('weather state changes keep date and agenda anchored', (
       tester,
     ) async {

@@ -1037,22 +1037,35 @@ class _WeatherPlaceIndicator extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (var index = 0; index < pageCount; index++) ...[
-              if (index > 0) const SizedBox(width: 4),
-              AnimatedContainer(
-                key: ValueKey('today-weather-place-dot-$index'),
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                width: index == pageIndex ? 14 : 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: index == pageIndex
-                      ? colors.primary
-                      : colors.onSurfaceVariant.withValues(alpha: .5),
-                  borderRadius: BorderRadius.circular(99),
+            // Keep the indicator compact even with many saved places.
+            if (pageCount > 5)
+              Flexible(
+                child: Text(
+                  '${pageIndex + 1} / $pageCount',
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: colors.onSurfaceVariant),
                 ),
-              ),
-            ],
+              )
+            else
+              for (var index = 0; index < pageCount; index++) ...[
+                if (index > 0) const SizedBox(width: 4),
+                AnimatedContainer(
+                  key: ValueKey('today-weather-place-dot-$index'),
+                  duration: AppMotion.duration(
+                    context,
+                    const Duration(milliseconds: 180),
+                  ),
+                  curve: Curves.easeOutCubic,
+                  width: index == pageIndex ? 14 : 5,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: index == pageIndex
+                        ? colors.primary
+                        : colors.onSurfaceVariant.withValues(alpha: .5),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              ],
           ],
         ),
       ),

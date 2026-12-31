@@ -1689,6 +1689,68 @@ void main() {
     },
   );
 
+  for (final count in [2, 40]) {
+    testWidgets(
+      'weather indicator respects reduced motion with $count places',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 840);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(database.close);
+        final now = DateTime(2030, 5, 7, 11);
+        final reading = _weatherReading(now);
+        final preferences = AppPreferences(
+          weatherEnabled: true,
+          weatherLocationJson: jsonEncode(encodeWeatherPlace(reading.place)),
+          weatherLocationsJson: jsonEncode([
+            for (int i = 1; i < count; i++)
+              {
+                'name': 'Area $i',
+                'label': 'Area $i',
+                'latitude': i,
+                'longitude': 20,
+              },
+            encodeWeatherPlace(reading.place),
+          ]),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(database),
+              deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+              appPreferencesProvider.overrideWith((ref) async => preferences),
+              weatherReadingProvider.overrideWith((ref) async => reading),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: TodayPage(
+                selectedDay: CivilDate.fromDateTime(now),
+                clock: () => now,
+                onSelectedDateChanged: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.bySemanticsLabel('Weather location $count of $count'),
+          findsOneWidget,
+        );
+        if (count == 2) {
+          final dot = find.byKey(const ValueKey('today-weather-place-dot-1'));
+          expect(tester.widget<AnimatedContainer>(dot).duration, Duration.zero);
+        } else {
+          expect(find.text('$count / $count'), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(Duration.zero);
+      },
+    );
+  }
+
   testWidgets(
     'shows saved opt-in weather in Today in the local display style',
     (tester) async {
