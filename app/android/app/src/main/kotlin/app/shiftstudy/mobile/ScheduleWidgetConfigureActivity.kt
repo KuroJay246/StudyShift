@@ -51,8 +51,15 @@ class ScheduleWidgetConfigureActivity : Activity() {
         outState.putInt("draftOpacity", selectedBackgroundOpacity)
     }
 
+    override fun onRestart() {
+        super.onRestart()
+        // Settings may have changed while this preview was in the back stack.
+        applyStoredScreenPrivacy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyStoredScreenPrivacy()
         setResult(Activity.RESULT_CANCELED)
         widgetId = intent.getIntExtra(
             AppWidgetManager.EXTRA_APPWIDGET_ID,

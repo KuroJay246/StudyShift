@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,7 +30,11 @@ void main() {
     await database.close();
   });
 
-  Future<void> pumpPage(WidgetTester tester, {ThemeData? theme}) async {
+  Future<void> pumpPage(
+    WidgetTester tester, {
+    ThemeData? theme,
+    PreferencesRepository? repository,
+  }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -37,7 +43,7 @@ void main() {
             (ref) async => const AppPreferences(),
           ),
           preferencesRepositoryProvider.overrideWithValue(
-            PreferencesRepository(database),
+            repository ?? PreferencesRepository(database),
           ),
           secureScreenBridgeProvider.overrideWithValue(
             const SecureScreenBridge(supported: true),
@@ -182,6 +188,111 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('a failed screen privacy read leaves Android untouched', (
+    tester,
+  ) async {
+    var requests = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(securityChannel, (call) async {
+          requests++;
+          return true;
+        });
+    await pumpPage(tester, repository: _UnavailablePreferences(database));
+    await tester.tap(find.byKey(const ValueKey('secureScreenSwitch')));
+    await tester.pumpAndSettle();
+    expect(requests, 0);
+    expect(find.text('Screen protection could not be saved.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final secureScreen in [false, true]) {
+    final setting = secureScreen ? 'secure screen' : 'reminder privacy';
+    testWidgets('leaving privacy settings during $setting save is safe', (
+      tester,
+    ) async {
+      final repository = _DelayedPreferences(database);
+      final scope = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          preferencesRepositoryProvider.overrideWithValue(repository),
+          secureScreenBridgeProvider.overrideWithValue(
+            const SecureScreenBridge(supported: true),
+          ),
+          localReminderServiceProvider.overrideWithValue(reminderService),
+        ],
+      );
+      addTearDown(scope.dispose);
+      final nativeValues = <bool>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(securityChannel, (call) async {
+            nativeValues.add(call.arguments as bool);
+            return true;
+          });
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: scope,
+          child: const MaterialApp(home: SecurityPrivacyPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final finder = find.byKey(
+        ValueKey(
+          secureScreen
+              ? 'secureScreenSwitch'
+              : 'hideSensitiveNotificationContentSwitch',
+        ),
+      );
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pump();
+      expect(repository.started, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      repository.release.complete();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final settings = await scope.read(appPreferencesProvider.future);
+      if (secureScreen) {
+        expect(nativeValues, [true]);
+        expect(settings.secureScreenEnabled, isTrue);
+      } else {
+        expect(settings.hideSensitiveNotificationContent, isTrue);
+        expect(reminderService.hideSensitiveContent, isTrue);
+        expect(
+          (reminderService as _SpyLocalReminderService).reconciliationCount,
+          1,
+        );
+      }
+    });
+  }
+}
+
+class _UnavailablePreferences extends PreferencesRepository {
+  _UnavailablePreferences(super.database);
+
+  @override
+  Future<AppPreferences> load() async => throw StateError('synthetic failure');
+}
+
+class _DelayedPreferences extends PreferencesRepository {
+  _DelayedPreferences(super.database);
+  final release = Completer<void>();
+  bool started = false;
+
+  @override
+  Future<void> setHideSensitiveNotificationContent(bool value) async {
+    started = true;
+    await release.future;
+    await super.setHideSensitiveNotificationContent(value);
+  }
+
+  @override
+  Future<void> setSecureScreenEnabled(bool value) async {
+    started = true;
+    await release.future;
+    await super.setSecureScreenEnabled(value);
+  }
 }
 
 class _SpyLocalReminderService extends LocalReminderService {

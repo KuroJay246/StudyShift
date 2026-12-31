@@ -1,6 +1,7 @@
 package app.shiftstudy.mobile
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
@@ -43,6 +44,20 @@ import io.flutter.plugins.pathprovider.PathProviderPlugin
 import java.time.ZoneId
 import java.time.Instant
 
+private const val SECURITY_PREFERENCES = "studyshift_security"
+private const val SECURE_SCREEN_ENABLED = "secure_screen_enabled"
+
+/** Apply the same saved protection to each StudyShift window showing schedule data. */
+internal fun Activity.applyStoredScreenPrivacy() {
+    val secure = getSharedPreferences(SECURITY_PREFERENCES, android.content.Context.MODE_PRIVATE)
+        .getBoolean(SECURE_SCREEN_ENABLED, false)
+    if (secure) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+}
+
 class MainActivity : FlutterActivity() {
     private var backupResult: MethodChannel.Result? = null
     private var backupBytes: ByteArray? = null
@@ -74,11 +89,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         applySplashScreenTheme()
         super.onCreate(savedInstanceState)
-        if (getSharedPreferences(SECURITY_PREFERENCES, MODE_PRIVATE)
-                .getBoolean(SECURE_SCREEN_ENABLED, false)
-        ) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        applyStoredScreenPrivacy()
         publishWidgetPickerPreview()
     }
 
@@ -477,11 +488,7 @@ class MainActivity : FlutterActivity() {
                             if (!saved) {
                                 result.error("save_failed", "Could not save screen privacy setting.", null)
                             } else {
-                                if (enabled) {
-                                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                                } else {
-                                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                                }
+                                applyStoredScreenPrivacy()
                                 result.success(true)
                             }
                         }
@@ -1820,8 +1827,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         const val EXTRA_SCHEDULE_DESTINATION = "app.shiftstudy.schedule_destination"
-        private const val SECURITY_PREFERENCES = "studyshift_security"
-        private const val SECURE_SCREEN_ENABLED = "secure_screen_enabled"
         private const val SAVE_BACKUP_REQUEST = 5311
         private const val OPEN_BACKUP_REQUEST = 5312
         private const val OPEN_CALENDAR_REQUEST = 5313

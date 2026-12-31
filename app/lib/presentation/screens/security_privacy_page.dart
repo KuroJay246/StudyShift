@@ -239,6 +239,8 @@ class SecurityPrivacyPage extends ConsumerWidget {
     WidgetRef ref,
     bool enabled,
   ) async {
+    // The privacy choice also applies to queued reminders after leaving Settings.
+    final scope = ProviderScope.containerOf(context, listen: false);
     final service = ref.read(localReminderServiceProvider);
     final previous = service.hideSensitiveContent;
     service.hideSensitiveContent = enabled;
@@ -257,9 +259,9 @@ class SecurityPrivacyPage extends ConsumerWidget {
       }
       return;
     }
-    ref.invalidate(appPreferencesProvider);
+    scope.invalidate(appPreferencesProvider);
     try {
-      final items = await ref.read(scheduleRepositoryProvider).getItems();
+      final items = await scope.read(scheduleRepositoryProvider).getItems();
       await service.reconcile(items);
     } catch (_) {
       if (context.mounted) {
@@ -280,13 +282,16 @@ class SecurityPrivacyPage extends ConsumerWidget {
     SecureScreenBridge secureScreenBridge,
     bool enabled,
   ) async {
+    final scope = ProviderScope.containerOf(context, listen: false);
     final repository = ref.read(preferencesRepositoryProvider);
-    final previous = (await repository.load()).secureScreenEnabled ?? false;
+    bool? restoreOnFailure;
     try {
+      final previous = (await repository.load()).secureScreenEnabled ?? false;
       await repository.setSecureScreenEnabled(enabled);
+      restoreOnFailure = previous;
       if (!await secureScreenBridge.setEnabled(enabled)) {
         await repository.setSecureScreenEnabled(previous);
-        ref.invalidate(appPreferencesProvider);
+        scope.invalidate(appPreferencesProvider);
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -296,16 +301,20 @@ class SecurityPrivacyPage extends ConsumerWidget {
         }
         return;
       }
-      ref.invalidate(appPreferencesProvider);
+      scope.invalidate(appPreferencesProvider);
     } catch (_) {
-      await repository.setSecureScreenEnabled(previous);
-      ref.invalidate(appPreferencesProvider);
+      var message = 'Screen protection could not be saved.';
+      if (restoreOnFailure != null) {
+        try {
+          await repository.setSecureScreenEnabled(restoreOnFailure);
+        } catch (_) {
+          message = 'Screen protection is uncertain. Check the setting and try again.';
+        }
+      }
+      scope.invalidate(appPreferencesProvider);
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Screen protection could not be saved.'),
-          ),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }
