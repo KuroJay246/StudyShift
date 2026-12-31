@@ -3767,6 +3767,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               in _rosterLegendProposalsBySource[sourceKey] ?? const [])
             definition.id,
         };
+        final priorApprovals = _reviewedReplacements();
         _savedRosterLegends = legends;
         _rosterLegendProposalsBySource[sourceKey] = proposedDefinitions;
         _rosterLegendConflictsBySource[sourceKey] = definitionConflicts;
@@ -3784,6 +3785,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             .intersection(
               _rosterLegendProposals.map((entry) => entry.id).toSet(),
             );
+        // Appending another file refreshes the directory for the entire batch.
+        _recheckReplacements(retainedSelections, priorApprovals);
         _selectedRosterLegendIds = {
           ...retainedSelections,
           ...proposedDefinitions
@@ -4427,6 +4430,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
   }
 
+  Map<String, String> _reviewedReplacements() => {
+    for (final proposal in _rosterLegendProposals)
+      if (_selectedRosterLegendIds.contains(proposal.id))
+        proposal.id: ?_replacementReviewKey(proposal),
+  };
+
+  void _recheckReplacements(Set<String> selected, Object? reviewed) {
+    for (final proposal in _rosterLegendProposals) {
+      if (!selected.contains(proposal.id)) continue;
+      final key = _replacementReviewKey(proposal);
+      if (key != null && (reviewed is! Map || reviewed[proposal.id] != key)) {
+        selected.remove(proposal.id);
+      }
+    }
+  }
+
   // A checkmark only approves the directory details reviewed with this
   // proposal. Keep a fingerprint in the draft, not a second directory copy.
   String? _replacementReviewKey(WorkCodeLegend proposal) {
@@ -4436,7 +4455,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ).toList();
     if (previous.isEmpty) return null;
     previous.sort((a, b) => a.id.compareTo(b.id));
-    final reviewed = [_encodeLegend(proposal), ...previous.map(_encodeLegend)];
+    final reviewed = [
+      encodeReviewedLegend(proposal),
+      ...previous.map(encodeReviewedLegend),
+    ];
     return sha256.convert(utf8.encode(jsonEncode(reviewed))).toString();
   }
 
@@ -5077,6 +5099,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             coworkerUpdates: coworkerUpdates,
             occurrenceCoworkerUpdates: occurrenceCoworkerUpdates,
             codeDefinitions: selectedCodeDefinitions,
+            reviewedCodeDefinitions: _savedRosterLegends,
             supervisorProfiles: supervisorsToSave,
             replaceExisting: _replaceMatches,
             historyDraft: ScheduleImportHistoryDraft(
@@ -7618,17 +7641,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         : _encodePreview(_supplementalTimetablePreview!),
     'rosterLegendProposalsBySource': {
       for (final entry in _rosterLegendProposalsBySource.entries)
-        entry.key: entry.value.map(_encodeLegend).toList(),
+        entry.key: entry.value.map(encodeReviewedLegend).toList(),
     },
     'rosterLegendConflictsBySource': {
       for (final entry in _rosterLegendConflictsBySource.entries)
-        entry.key: entry.value.map(_encodeLegend).toList(),
+        entry.key: entry.value.map(encodeReviewedLegend).toList(),
     },
     'rosterLegendConflictPeersBySource': {
       for (final entry in _rosterLegendConflictPeersBySource.entries)
         entry.key: {
           for (final peerEntry in entry.value.entries)
-            peerEntry.key: peerEntry.value.map(_encodeLegend).toList(),
+            peerEntry.key: peerEntry.value.map(encodeReviewedLegend).toList(),
         },
     },
     'supervisorProposals': _supervisorProposals.map(_encodeSupervisor).toList(),
@@ -7669,13 +7692,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .map((cell) => cell.toJson())
         .toList(),
     'selectedRosterLegendIds': _selectedRosterLegendIds.toList(),
-    'reviewedReplacements': {
-      for (final proposal in _rosterLegendProposals)
-        if (_selectedRosterLegendIds.contains(proposal.id))
-          proposal.id: ?_replacementReviewKey(proposal),
-    },
-    'rosterLegendProposals': _rosterLegendProposals.map(_encodeLegend).toList(),
-    'rosterLegendConflicts': _rosterLegendConflicts.map(_encodeLegend).toList(),
+    'reviewedReplacements': _reviewedReplacements(),
+    'rosterLegendProposals': _rosterLegendProposals
+        .map(encodeReviewedLegend)
+        .toList(),
+    'rosterLegendConflicts': _rosterLegendConflicts
+        .map(encodeReviewedLegend)
+        .toList(),
     'replaceMatches': _replaceMatches,
     'pendingTableName': _pendingTableName,
     'pendingTableType': _pendingTableType?.name,
@@ -7849,14 +7872,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterLegendProposals = _draftList(state['rosterLegendProposals'])
         .map((value) => _decodeLegend(_draftMap(value)))
         .toList();
-    final reviewed = state['reviewedReplacements'];
-    for (final proposal in _rosterLegendProposals) {
-      if (!_selectedRosterLegendIds.contains(proposal.id)) continue;
-      final key = _replacementReviewKey(proposal);
-      if (key != null && (reviewed is! Map || reviewed[proposal.id] != key)) {
-        _selectedRosterLegendIds.remove(proposal.id);
-      }
-    }
+    _recheckReplacements(
+      _selectedRosterLegendIds,
+      state['reviewedReplacements'],
+    );
     _rosterLegendConflicts = _draftList(state['rosterLegendConflicts'])
         .map((value) => _decodeLegend(_draftMap(value)))
         .toList();
@@ -8355,26 +8374,6 @@ RosterGridCell _decodeRosterCell(
   );
 }
 
-Map<String, Object?> _encodeLegend(WorkCodeLegend legend) => {
-  'id': legend.id,
-  'employer': legend.employer,
-  'code': legend.code,
-  'assignmentDetails': legend.assignmentDetails,
-  'flightIds': legend.flightIds,
-  if (legend.assignmentRole != null)
-    'assignmentRole': legend.assignmentRole!.toJson(),
-  'windows': [
-    for (final window in legend.timeWindows)
-      {
-        'start': window.startMinute,
-        'end': window.endMinute,
-        'endDayOffset': window.endDayOffset,
-      },
-  ],
-  'effectiveStart': legend.effectiveStartDate?.toString(),
-  'effectiveEnd': legend.effectiveEndDate?.toString(),
-};
-
 WorkCodeLegend _decodeLegend(Map<String, Object?> map) => WorkCodeLegend(
   id: _draftString(map['id']) ?? '',
   employer: _draftString(map['employer']) ?? '',
@@ -8414,7 +8413,7 @@ EmployeeImportChoice _decodeEmployeeChoice(Map<String, Object?> map) {
 Map<String, Object?> _encodeRosterLegendDetection(
   RosterLegendDetection value,
 ) => {
-  'definitions': value.definitions.map(_encodeLegend).toList(),
+  'definitions': value.definitions.map(encodeReviewedLegend).toList(),
   'hasHeading': value.hasLegendHeading,
   'ignoredRows': value.ignoredRows,
 };

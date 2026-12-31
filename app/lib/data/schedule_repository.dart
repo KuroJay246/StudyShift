@@ -632,6 +632,7 @@ class ScheduleRepository {
     required List<ScheduleItem> coworkerUpdates,
     List<WorkOccurrenceCoworkers> occurrenceCoworkerUpdates = const [],
     List<WorkCodeLegend> codeDefinitions = const [],
+    List<WorkCodeLegend>? reviewedCodeDefinitions,
     List<SupervisorProfile> supervisorProfiles = const [],
     required bool replaceExisting,
     ScheduleImportHistoryDraft? historyDraft,
@@ -871,6 +872,26 @@ class ScheduleRepository {
         if (duplicateIncoming) continue;
 
         definitionsToSave.add(definition);
+      }
+      // Only compare directory scopes this transaction would write. Keep
+      // unrelated edits and the existing skip for newer roster periods.
+      if (reviewedCodeDefinitions != null && definitionsToSave.isNotEmpty) {
+        final scopes = definitionsToSave.map(_rosterCodeIdentity).toSet();
+        String snapshot(List<WorkCodeLegend> entries) {
+          final affected =
+              entries
+                  .where((entry) => scopes.contains(_rosterCodeIdentity(entry)))
+                  .toList()
+                ..sort((a, b) => a.id.compareTo(b.id));
+          return jsonEncode(affected.map(encodeReviewedLegend).toList());
+        }
+
+        if (snapshot(reviewedCodeDefinitions) != snapshot(savedDefinitions)) {
+          throw const FormatException(
+            'Work Directory changed after review. Preview the roster again '
+            'before replacing shift codes.',
+          );
+        }
       }
       for (final reviewed in coworkerUpdates) {
         final current = byId[reviewed.id];
@@ -1152,9 +1173,10 @@ class ScheduleRepository {
   bool _sameExactRosterCodeIdentity(
     WorkCodeLegend left,
     WorkCodeLegend right,
-  ) =>
-      _normalizeRosterCode(left.code) == _normalizeRosterCode(right.code) &&
-      left.employer.trim().toLowerCase() == right.employer.trim().toLowerCase();
+  ) => _rosterCodeIdentity(left) == _rosterCodeIdentity(right);
+
+  (String, String) _rosterCodeIdentity(WorkCodeLegend entry) =>
+      (_normalizeRosterCode(entry.code), entry.employer.trim().toLowerCase());
 
   bool _sameRosterCodeTimes(WorkCodeLegend left, WorkCodeLegend right) {
     final leftWindows = _normalizedWindows(left);

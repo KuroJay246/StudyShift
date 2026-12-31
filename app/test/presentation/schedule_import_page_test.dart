@@ -4851,6 +4851,7 @@ Taylor Reed
     String savedDetails = '',
     bool undated = false,
     bool previousWeek = false,
+    bool firstDayOff = false,
   }) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
@@ -4885,7 +4886,11 @@ Taylor Reed
         'page': 0,
         'confidence': .99,
       },
-      for (final entry in [if (conflict) ('OFF', .12), ('OFF', .29), ('Q7', .46)])
+      for (final entry in [
+        if (conflict || firstDayOff) ('OFF', .12),
+        ('OFF', .29),
+        ('Q7', .46),
+      ])
         {
           'text': entry.$1,
           'left': entry.$2,
@@ -5142,6 +5147,80 @@ Taylor Reed
     },
   );
 
+  for (final append in [false, true]) {
+    testWidgets(
+      'directory edit after approval ${append ? 'clears stale selection on append' : 'blocks the open roster import'}',
+      (tester) async {
+        final database = await reviewQ7Roster(
+          tester,
+          conflict: false,
+          firstDayOff: true,
+          savedDetails: 'Ward reception',
+        );
+        await openImportSection(tester, 'smart-import-group-codes');
+        final code = find.widgetWithText(CheckboxListTile, 'Q7');
+        expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+        await ensureImportListVisible(tester, code);
+        await tester.tap(code);
+        await tester.pumpAndSettle();
+        expect(tester.widget<CheckboxListTile>(code).value, isTrue);
+
+        // A second writer changes the approved record while preview stays open.
+        final directory = WorkCodeLegendRepository(database);
+        final previous = (await directory.getItems()).singleWhere(
+          (entry) => entry.id == 'saved-q7-definition',
+        );
+        await directory.save(
+          previous.copyWith(assignmentDetails: 'Lab intake'),
+        );
+        if (append) {
+          const csv = '''Employee,Nov 1 2035,Nov 2 2035,Nov 3 2035
+Synthetic owner,SB,OFF,SB
+Synthetic coworker,SB,SB,SB
+SHIFT LEGEND,,,
+SB,10:00 AM-4:00 PM,Workshop''';
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(fileChannel, (call) async {
+                expect(call.method, 'openImport');
+                return {
+                  'name': 'additional.csv',
+                  'bytes': Uint8List.fromList(utf8.encode(csv)),
+                };
+              });
+          await jumpToSmartImportListStart(tester);
+          await tester.ensureVisible(find.text('Add another file'));
+          await tester.tap(find.text('Add another file'));
+          await tester.pumpAndSettle();
+          await selectRosterStaffRow(tester, 'Synthetic owner');
+          await showBuildRosterReview(tester);
+          await openImportSection(tester, 'smart-import-group-codes');
+          expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+          expect(find.textContaining('Lab intake'), findsOneWidget);
+          expect(await ScheduleRepository(database).getItems(), isEmpty);
+          return;
+        }
+        final save = find.byKey(const ValueKey('smart-import-save-changes'));
+        await ensureImportListVisible(tester, save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+
+        expect(await ScheduleRepository(database).getItems(), isEmpty);
+        expect(
+          await ScheduleImportHistoryRepository(database).getEntries(),
+          isEmpty,
+        );
+        final current = (await directory.getItems()).singleWhere(
+          (entry) => entry.id == previous.id,
+        );
+        expect(current.assignmentDetails, 'Lab intake');
+        expect(
+          find.textContaining('Work Directory changed after review'),
+          findsOneWidget,
+        );
+      },
+    );
+  }
+
   testWidgets(
     'a later roster period keeps its normal code selection for that employer',
     (tester) async {
@@ -5197,6 +5276,12 @@ Taylor Reed
       expect(original.timeWindows, const [
         WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
       ]);
+      final unrelated = saved.singleWhere(
+        (entry) => entry.id == 'other-employer-q7-definition',
+      );
+      await WorkCodeLegendRepository(database).save(
+        unrelated.copyWith(assignmentDetails: 'Unrelated update'),
+      );
       final save = find.byKey(const ValueKey('smart-import-save-changes'));
       await ensureImportListVisible(tester, save);
       await tester.tap(save);
@@ -5211,6 +5296,10 @@ Taylor Reed
         containsAll([390, 720]),
       );
       final after = await WorkCodeLegendRepository(database).getItems();
+      expect(
+        after.singleWhere((entry) => entry.id == unrelated.id).assignmentDetails,
+        'Unrelated update',
+      );
       expect(
         after.where((entry) => entry.employer == 'Synthetic employer'),
         hasLength(1),
