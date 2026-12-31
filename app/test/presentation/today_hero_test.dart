@@ -307,6 +307,9 @@ void main() {
         final glow = tint.gradient! as RadialGradient;
         final center = glow.center.resolve(TextDirection.ltr);
         expect(center.y.abs() + glow.radius * 2, lessThanOrEqualTo(1));
+        // The intermediate radial stop produced a dotted ring on Android.
+        expect(glow.colors, hasLength(2));
+        expect(glow.colors.first.a, greaterThan(0));
         expect(glow.colors.last.a, 0);
         expect(gradient.colors.first, theme.scaffoldBackgroundColor);
         expect(gradient.colors.last, theme.scaffoldBackgroundColor);

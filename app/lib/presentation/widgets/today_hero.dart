@@ -337,12 +337,12 @@ class _TodayHeroState extends State<TodayHero>
                     // Keep the light behind the trailing sky at every text scale.
                     center: const AlignmentDirectional(.68, 0),
                     radius: .49,
+                    // A continuous fade avoids a bright ring at the midpoint
+                    // on Android while keeping the sky clear behind the text.
                     colors: [
                       light.withValues(alpha: dark ? .18 : .32),
-                      light.withValues(alpha: dark ? .06 : .13),
                       light.withValues(alpha: 0),
                     ],
-                    stops: const [0, .52, 1],
                   ),
                 ),
                 // Only the background extends above the greeting.
