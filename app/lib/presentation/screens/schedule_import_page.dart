@@ -3702,31 +3702,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ),
         );
       }
-      if (dates.isNotEmpty) {
-        final orderedDates = [...dates]..sort((a, b) => a.compareTo(b));
-        final first = DateTime(
-          orderedDates.first.year,
-          orderedDates.first.month,
-          orderedDates.first.day,
-        );
-        final last = DateTime(
-          orderedDates.last.year,
-          orderedDates.last.month,
-          orderedDates.last.day,
-        );
-        final coveredDays = {
-          for (final date in dates) DateTime(date.year, date.month, date.day),
-        };
-        for (
-          var offset = 0;
-          offset <= last.difference(first).inDays;
-          offset++
-        ) {
-          final missingDate = first.add(Duration(days: offset));
-          if (!coveredDays.contains(missingDate)) {
-            unresolved.add(_RosterCellReview(date: missingDate, rawCode: ''));
-          }
-        }
+      for (final day in rosterDateCoverage(dates).missing.values) {
+        unresolved.add(_RosterCellReview(date: day.toDateTime(), rawCode: ''));
       }
       final supplementalPreview = _supplementalTimetablePreview;
       if (supplementalPreview != null &&
@@ -5485,7 +5462,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             selectedTable.columns.length,
             (index) =>
                 _rosterDateOverrides[index] ??
-                firstDate.add(Duration(days: index)),
+                DateTime(firstDate.year, firstDate.month, firstDate.day + index),
           )
         : const <DateTime>[];
     final weekdayMismatchColumns = mappedDates.isEmpty
@@ -5503,26 +5480,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ? null
         : 'Printed weekdays disagree with the selected dates in columns $mismatchColumnLabel'
               '${additionalMismatchCount > 0 ? ' and $additionalMismatchCount more' : ''}. Check the roster dates before continuing.';
-    final detectedDateSpanDays = correctionDates.isEmpty
-        ? 0
-        : correctionDates.last.difference(correctionDates.first).inDays.abs() +
-              1;
-    final coveredDays = correctionDates
-        .map((date) => DateTime(date.year, date.month, date.day))
-        .toSet();
-    final allRosterDays = correctionDates.isEmpty
-        ? const <DateTime>[]
-        : List.generate(
-            detectedDateSpanDays,
-            (index) => DateTime(
-              correctionDates.first.year,
-              correctionDates.first.month,
-              correctionDates.first.day + index,
-            ),
-          );
-    final missingRosterDays = allRosterDays
-        .where((date) => !coveredDays.contains(date))
-        .toList(growable: false);
+    final coverage = rosterDateCoverage(correctionDates);
+    final detectedDateSpanDays = coverage.span;
+    final missingRosterDays = coverage.missing;
     final missingRosterDateCount = missingRosterDays.length;
     final unconfirmedInferredColumns = <int>[
       for (final entry in selectedTable.columns.indexed)
@@ -5776,22 +5736,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                         spacing: 6,
                         runSpacing: 4,
                         children: [
-                          for (
-                            var dayIndex = 0;
-                            dayIndex < allRosterDays.length;
-                            dayIndex++
-                          )
-                            if (!coveredDays.contains(allRosterDays[dayIndex]))
-                              Chip(
-                                key: ValueKey('roster-missing-date-$dayIndex'),
-                                avatar: const Icon(
-                                  Icons.error_outline,
-                                  size: 16,
-                                ),
-                                label: Text(
-                                  '${localizations.formatShortDate(allRosterDays[dayIndex])} · no date column',
-                                ),
+                          for (final entry in missingRosterDays.entries)
+                            Chip(
+                              key: ValueKey('roster-missing-date-${entry.key}'),
+                              avatar: const Icon(
+                                Icons.error_outline,
+                                size: 16,
                               ),
+                              label: Text(
+                                '${localizations.formatShortDate(entry.value.toDateTime())} · no date column',
+                              ),
+                            ),
                           for (
                             var index = 0;
                             index < correctionDates.length;

@@ -1,5 +1,8 @@
 import 'dart:collection';
 
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_legend_import.dart';
@@ -85,6 +88,25 @@ class _MeasuredFill extends OcrVisualRegion {
 }
 
 void main() {
+  test('roster date coverage across clock changes counts calendar days', () {
+    tzdata.initializeTimeZones();
+    final zone = tz.getLocation('America/Halifax');
+    for (final month in [3, 11]) {
+      final dates = [
+        for (var day = 1; day <= 21; day++)
+          tz.TZDateTime(zone, 2033, month, day),
+      ];
+      expect(dates.last.difference(dates.first).inHours, month == 3 ? 479 : 481);
+      final complete = rosterDateCoverage(dates);
+      expect(complete.span, 21);
+      expect(complete.missing, isEmpty);
+      dates.removeAt(13);
+      final partial = rosterDateCoverage(dates.reversed.toList());
+      expect(partial.span, 21);
+      expect(partial.missing, {13: CivilDate(2033, month, 14)});
+    }
+  });
+
   test('multi-page color grid bounds document and fill scans', () {
     final tokens = _DocumentTokens();
     final fills = <_MeasuredFill>[];

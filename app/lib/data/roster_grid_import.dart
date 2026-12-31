@@ -522,6 +522,29 @@ class _RosterDateHeader {
   final int? year;
 }
 
+// Roster columns are civil days, even when local midnights are 23 or 25
+// hours apart. Never convert the source instant into a different time zone.
+int _rosterDayDistance(DateTime start, DateTime end) =>
+    DateTime.utc(end.year, end.month, end.day)
+        .difference(DateTime.utc(start.year, start.month, start.day))
+        .inDays;
+
+({int span, Map<int, CivilDate> missing}) rosterDateCoverage(
+  List<DateTime> dates,
+) {
+  if (dates.isEmpty) return (span: 0, missing: const <int, CivilDate>{});
+  final ordered = [...dates]..sort();
+  final span = _rosterDayDistance(ordered.first, ordered.last) + 1;
+  final first = CivilDate.fromDateTime(ordered.first);
+  final covered = dates.map(CivilDate.fromDateTime).toSet();
+  final missing = <int, CivilDate>{};
+  for (var offset = 0; offset < span; offset++) {
+    final day = first.addDays(offset);
+    if (!covered.contains(day)) missing[offset] = day;
+  }
+  return (span: span, missing: missing);
+}
+
 class _RosterDateRange {
   const _RosterDateRange({required this.start, required this.end});
 
@@ -958,7 +981,7 @@ class RosterGridImportParser {
         if (isManualRecovery &&
             explicitRange != null &&
             dateTokens.length == 2 &&
-            explicitRange.end.difference(explicitRange.start).inDays > 1) {
+            _rosterDayDistance(explicitRange.start, explicitRange.end) > 1) {
           // Two endpoints in a printed period title are not enough to offer a
           // sparse two-column schedule during manual recovery.
           continue;
@@ -3449,7 +3472,7 @@ class RosterGridImportParser {
         endDate.isBefore(startDate)) {
       return null;
     }
-    final span = endDate.difference(startDate).inDays + 1;
+    final span = _rosterDayDistance(startDate, endDate) + 1;
     if (span < 3 || span > 31) return null;
     return _RosterDateRange(start: startDate, end: endDate);
   }
@@ -3693,7 +3716,7 @@ class RosterGridImportParser {
     if (dateTokens.length < 2) {
       return null;
     }
-    final expectedDays = range.end.difference(range.start).inDays + 1;
+    final expectedDays = _rosterDayDistance(range.start, range.end) + 1;
     if (expectedDays < 3 || expectedDays > 31) return null;
 
     final expectedDates = [
@@ -3823,7 +3846,7 @@ class RosterGridImportParser {
           rightDate.day != right.day) {
         return 0;
       }
-      return rightDate.difference(leftDate).inDays;
+      return _rosterDayDistance(leftDate, rightDate);
     }
     if ((left.month == null ||
             right.month == null ||
