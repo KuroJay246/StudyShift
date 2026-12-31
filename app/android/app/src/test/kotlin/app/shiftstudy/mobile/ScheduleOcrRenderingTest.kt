@@ -767,6 +767,35 @@ class ScheduleOcrRenderingTest {
     }
 
     @Test
+    fun expandedRosterStripsShareTheDocumentPixelCeiling() {
+        val limit = 80_000_000L
+        val page = 1_000_000L
+        val budget = rosterStripBudget(page, 8 * page, limit)
+        assertEquals(9_000_000L, budget)
+        fun eightPageCost(size: OcrPixelSize) = 8 * (page + 2L * size.width * size.height)
+        val original = pdfOcrPixelSize(780, 600, maxScale = 3f, maxPixels = budget / 2)
+        assertEquals(75_392_000L, eightPageCost(original))
+        val unbounded = pdfOcrPixelSize(820, 630, maxScale = 3f)
+        assertEquals(82_390_400L, eightPageCost(unbounded))
+        val bounded = pdfOcrPixelSize(820, 630, maxScale = 3f, maxPixels = budget / 2)
+        assertEquals(79_980_480L, eightPageCost(bounded))
+        // A single page and a single combined strip retain their prior resolution.
+        assertEquals(unbounded, pdfOcrPixelSize(820, 630, maxScale = 3f, maxPixels = budget))
+        assertEquals(79_000_000L, rosterStripBudget(page, 0, limit))
+    }
+
+    @Test
+    fun mixedPageSizesCannotSpendTheNextPagesStripBudget() {
+        val limit = 80_000_000L
+        val areas = listOf(1_000_000L, 2_200_000L, 4_300_000L, 6_000_000L)
+        val total = areas.sum()
+        assertTrue(areas.sumOf { it + rosterStripBudget(it, total, limit) } <= limit)
+        // Large selectable pages can bypass OCR. The existing four-pass
+        // admission check still bounds the remaining raster pages.
+        assertEquals(3_000_000L, rosterStripBudget(1_000_000L, 31_000_000L, limit))
+    }
+
+    @Test
     fun `sparse PDF skips only white margins and retains raster footer and page offsets`() {
         val sparse = rosterPdfContentRows(2000) { it !in 150..320 }
         assertEquals(OcrStrip(102, 369), sparse)

@@ -217,7 +217,24 @@ class RosterLegendImportParser {
           )
           .toList();
       if (covered.length < 2) return true;
-      return t.left < covered.first.left || t.right > covered.last.right;
+      if (t.left < covered.first.left || t.right > covered.last.right) {
+        return true;
+      }
+      // Geometry alone cannot dismiss a conflicting role or assignment.
+      // Only tolerate a short, internal OCR insertion in an otherwise
+      // complete phrase. Keep prefixes, suffixes and substitutions visible.
+      final phrase = _normalize(covered.map((w) => w.text).join());
+      final read = _normalize(t.text);
+      if (read == phrase) return false;
+      final extra = read.length - phrase.length;
+      if (extra < 1 || extra > 2) return true;
+      var i = 0;
+      while (i < phrase.length && phrase[i] == read[i]) {
+        i++;
+      }
+      return i == 0 ||
+          i == phrase.length ||
+          phrase.substring(i) != read.substring(i + extra);
     }).toList();
   }
 

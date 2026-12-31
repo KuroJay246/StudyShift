@@ -142,6 +142,16 @@ internal object ScheduleOcrReader {
                 }
                 val text = StringBuilder()
                 val tokens = mutableListOf<OcrTextToken>()
+                // Only dimensions are needed here. Reserve space for later
+                // pages before spending spare pixels on the first strips.
+                val documentPixels = if (rosterTable && renderer.pageCount > 1) {
+                    (0 until renderer.pageCount).sumOf { index ->
+                        renderer.openPage(index).use { page ->
+                            val size = page.ocrRasterSize()
+                            size.width.toLong() * size.height
+                        }
+                    }
+                } else 0L
                 var ocrWorkPixels = 0L
                 var visualVerificationIncomplete = false
                 for (index in 0 until renderer.pageCount) {
@@ -152,11 +162,7 @@ internal object ScheduleOcrReader {
                         )
                     }
                     renderer.openPage(index).use { page ->
-                        val size = pdfOcrPixelSize(
-                            pageWidth = page.width,
-                            pageHeight = page.height,
-                            maxDimension = MAX_PDF_DIMENSION,
-                        )
+                        val size = page.ocrRasterSize()
                         val width = size.width
                         val height = size.height
                         val textLayer = if (
@@ -194,6 +200,9 @@ internal object ScheduleOcrReader {
                                 height = height,
                                 rosterTable = rosterTable,
                                 extractionRunId = extractionRunId,
+                                stripBudget = rosterStripBudget(
+                                    width.toLong() * height, documentPixels, MAX_PDF_OCR_WORK_PIXELS,
+                                ),
                             )
                             // Some Android renderers expose selectable text without any
                             // rectangles. Raster OCR can miss an entire colored row.
@@ -262,6 +271,7 @@ internal object ScheduleOcrReader {
         rosterTable: Boolean = false,
         extractionRunId: String,
         visualSource: String,
+        stripBudget: Long = Long.MAX_VALUE,
     ): OcrDocument = try {
         val bounds = if (rosterTable && visualSource == "renderedPdfPixels") {
             val row = IntArray(width)
@@ -299,7 +309,7 @@ internal object ScheduleOcrReader {
             extractionRunId = extractionRunId,
         ).toMutableList()
         if (rosterTable && !isolatedGrid) {
-            tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds, tokens))
+            tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds, tokens, stripBudget))
         }
         val deduplicated = deduplicateOcrTokens(tokens)
         requireTokenLimit(deduplicated.size, MAX_TOKENS)
@@ -380,6 +390,8 @@ internal object ScheduleOcrReader {
         null
     }
 
+    private fun PdfRenderer.Page.ocrRasterSize() = pdfOcrPixelSize(width, height, MAX_PDF_DIMENSION)
+
     private fun PdfRenderer.Page.toRasterOcrDocument(
         recognizer: LocalScheduleRecognizer,
         pageIndex: Int,
@@ -387,6 +399,7 @@ internal object ScheduleOcrReader {
         height: Int,
         rosterTable: Boolean,
         extractionRunId: String,
+        stripBudget: Long,
     ): OcrDocument {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         return try {
@@ -403,6 +416,7 @@ internal object ScheduleOcrReader {
                 rosterTable = rosterTable,
                 extractionRunId = extractionRunId,
                 visualSource = "renderedPdfPixels",
+                stripBudget = stripBudget,
             )
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
@@ -415,6 +429,7 @@ internal object ScheduleOcrReader {
         extractionRunId: String,
         bounds: OcrStrip,
         words: List<OcrTextToken>,
+        stripBudget: Long,
     ): List<OcrTextToken> {
         val result = mutableListOf<OcrTextToken>()
         // Roster pages often place a dense date grid beside a separate
@@ -422,7 +437,8 @@ internal object ScheduleOcrReader {
         // the unrelated right-hand panel; keep the full-page pass above too.
         val focusedWidth = rosterOcrFocusWidth(width, words = words)
         val inFocus = words.filter { it.left * width < focusedWidth }
-        for (strip in rosterOcrStrips(height, bounds = bounds, words = inFocus)) {
+        val strips = rosterOcrStrips(height, bounds = bounds, words = inFocus)
+        for (strip in strips) {
             val stripHeight = strip.bottomExclusive - strip.top
             val crop = Bitmap.createBitmap(this, 0, strip.top, focusedWidth, stripHeight)
             val size = pdfOcrPixelSize(
@@ -430,6 +446,7 @@ internal object ScheduleOcrReader {
                 crop.height,
                 MAX_STRIP_DIMENSION,
                 maxScale = MAX_STRIP_SCALE,
+                maxPixels = stripBudget / strips.size,
             )
             val scaled = if (size.width == crop.width && size.height == crop.height) {
                 crop
@@ -912,10 +929,21 @@ internal fun pdfTextBoundsPerPageLimit(
     return (maxTotalBounds / pageCount).coerceAtLeast(1)
 }
 
+private const val ROSTER_RASTER_PASSES = 4L
+
 internal fun pdfOcrWorkPixels(width: Int, height: Int, rosterTable: Boolean): Long {
     require(width > 0 && height > 0)
-    val rasterPasses = if (rosterTable) 4L else 1L
+    val rasterPasses = if (rosterTable) ROSTER_RASTER_PASSES else 1L
     return width.toLong() * height.toLong() * rasterPasses
+}
+
+// The existing admission check reserves four raster areas per roster page.
+// One covers the full page. Share spare capacity in proportion to page area.
+// Where some pages bypass OCR, the original admission check still bounds the
+// sum of the minimum allocations for every page actually rendered.
+internal fun rosterStripBudget(pagePixels: Long, documentPixels: Long, limit: Long): Long {
+    val share = limit * pagePixels / maxOf(pagePixels, documentPixels)
+    return maxOf(pagePixels * ROSTER_RASTER_PASSES, share) - pagePixels
 }
 
 // Search only short, unpositioned pages. Accept a rectangle only for the
@@ -1231,17 +1259,24 @@ internal fun pdfOcrPixelSize(
     pageHeight: Int,
     maxDimension: Int = 3000,
     maxScale: Float = 2f,
+    maxPixels: Long = Long.MAX_VALUE,
 ): OcrPixelSize {
-    require(pageWidth > 0 && pageHeight > 0 && maxDimension > 0 && maxScale > 0f)
+    require(pageWidth > 0 && pageHeight > 0 && maxDimension > 0 && maxScale > 0f && maxPixels > 0)
     val scale = minOf(
         maxScale,
         maxDimension.toFloat() / pageWidth,
         maxDimension.toFloat() / pageHeight,
     )
-    return OcrPixelSize(
+    val size = OcrPixelSize(
         width = (pageWidth * scale).toInt().coerceAtLeast(1),
         height = (pageHeight * scale).toInt().coerceAtLeast(1),
     )
+    if (size.width.toLong() * size.height <= maxPixels) return size
+    // Reduce the scale only. Retain the full crop and its page coordinates.
+    val cappedScale = kotlin.math.sqrt(maxPixels.toDouble() / pageWidth / pageHeight)
+    val w = (pageWidth * cappedScale).toInt().coerceIn(1, minOf(size.width.toLong(), maxPixels).toInt())
+    val h = (pageHeight * cappedScale).toInt().coerceIn(1, minOf(size.height.toLong(), maxPixels / w).toInt())
+    return OcrPixelSize(w, h)
 }
 
 internal fun normalizeOcrConfidence(confidence: Float?): Float? =

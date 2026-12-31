@@ -41,6 +41,12 @@ void main() {
             .definitions
             .single
             .assignmentDetails;
+    for (final alternate in ['QA', 'Dispatch', 'PackingTeamEast']) {
+      expect(
+        details([token(alternate, .35, .57, RecognitionSource.regionOcr)]),
+        contains(alternate),
+      );
+    }
     final noise = token('paccxkingteam', .35, .57, RecognitionSource.regionOcr);
     expect(details([noise]), 'Packing Team');
     expect(
