@@ -530,9 +530,10 @@ void main() {
       String? employer = 'Workshop',
       int start = 480,
       String staff = 'staff01',
+      String id = 'roster-ocr-plan',
     }) {
       final plan = ScheduleItem(
-        id: 'roster-ocr-plan',
+        id: id,
         kind: ScheduleKind.work,
         title: 'Service desk',
         startDate: date,
@@ -556,6 +557,183 @@ void main() {
         ),
       );
     }
+
+    ScheduleItem off({
+      String id = 'roster-ocr-plan',
+      String staff = 'staff01',
+    }) {
+      final item = ScheduleItem(
+        id: id,
+        kind: ScheduleKind.work,
+        title: 'Day off',
+        startDate: date,
+        code: 'X',
+        codeMeaning: 'Day off',
+        workCategory: WorkCategory.dayOff,
+        intervals: const [],
+        employerName: 'Workshop',
+      );
+      return item.copyWith(
+        importProvenance: ScheduleImportProvenance(
+          format: 'csv-roster-table',
+          uid: rosterPlanUid(item, staff),
+          sourceName: 'revised.csv',
+          sourceText: 'Roster cell X',
+          importedAt: DateTime.utc(2032, 2, 2),
+        ),
+      );
+    }
+
+    test(
+      'day off requires explicit confirmation despite blanket replacement',
+      () async {
+        final saved = planned();
+        await repository.save(saved);
+        await expectLater(
+          repository.applyRosterImport(
+            draftId: receipt,
+            reviewedItems: {saved.id: saved},
+            eventItems: [off()],
+            coworkerUpdates: const [],
+            replaceExisting: true,
+          ),
+          throwsFormatException,
+        );
+        expect((await repository.getItems()).single.isDayOff, isFalse);
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      },
+    );
+
+    test('day off cannot be inserted beside an identified shift', () async {
+      await repository.save(planned());
+      await expectLater(
+        repository.applyRosterImport(
+          draftId: receipt,
+          eventItems: [off(id: 'roster-ocr-other')],
+          coworkerUpdates: const [],
+          replaceExisting: false,
+        ),
+        throwsFormatException,
+      );
+      expect((await repository.getItems()).single.isDayOff, isFalse);
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
+
+    Future<ScheduleImportResult> convert(
+      ScheduleItem saved, {
+      List<ScheduleItem> extra = const [],
+    }) => repository.applyRosterImport(
+      draftId: receipt,
+      reviewedItems: {saved.id: saved, for (final item in extra) item.id: null},
+      eventItems: [...extra, off()],
+      confirmedDayOffIds: {saved.id},
+      coworkerUpdates: const [],
+      replaceExisting: false,
+    );
+
+    test('confirmed day off preserves identity and notes but retires the shift reminder', () async {
+      final saved = planned().copyWith(
+        notes: 'Personal note',
+        reminderMinutesBefore: 15,
+      );
+      await repository.save(saved);
+      await repository.save(planned(id: 'another', staff: 'staff001'));
+      expect((await convert(saved)).replaced, 1);
+      final items = await repository.getItems();
+      expect(items, hasLength(2));
+      final changed = items.singleWhere((item) => item.id == saved.id);
+      expect(changed.isDayOff, isTrue);
+      expect(changed.intervals, isEmpty);
+      expect(changed.reminderMinutesBefore, isNull);
+      expect(changed.notes, saved.notes);
+      expect(changed.importProvenance!.uid, off().importProvenance!.uid);
+      expect(
+        items.singleWhere((item) => item.id == 'another').isDayOff,
+        isFalse,
+      );
+      expect(await repository.wasImportDraftCommitted(receipt), isTrue);
+      await expectLater(convert(saved), throwsFormatException);
+      await expectLater(
+        repository.applyRosterImport(
+          eventItems: [saved],
+          reviewedItems: {saved.id: changed},
+          coworkerUpdates: const [],
+          replaceExisting: true,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        (await repository.getItems())
+            .singleWhere((item) => item.id == saved.id)
+            .isDayOff,
+        isTrue,
+      );
+    });
+
+    test('confirmed day off rejects a second shift arriving after review or in batch', () async {
+      final saved = planned();
+      final second = planned(id: 'late', start: 900);
+      await repository.save(saved);
+      await expectLater(convert(saved, extra: [second]), throwsFormatException);
+      expect((await repository.getItems()).single.id, saved.id);
+      await repository.save(second);
+      await expectLater(convert(saved), throwsFormatException);
+      expect(
+        (await repository.getItems()).where((item) => item.isDayOff),
+        isEmpty,
+      );
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
+
+    test('confirmed day off rejects active work and rolls back an independent insertion', () async {
+      final saved = planned();
+      await repository.save(saved);
+      final sessions = WorkSessionRepository(db);
+      final session = await sessions.startScheduled(
+        saved,
+        date,
+        startedAt: DateTime.utc(2032, 2, 24, 8),
+      );
+      await expectLater(
+        convert(
+          saved,
+          extra: [planned(id: 'other', staff: 'staff02')],
+        ),
+        throwsFormatException,
+      );
+      expect((await repository.getItems()).single.isDayOff, isFalse);
+      expect((await sessions.getAll()).single.id, session.id);
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
+
+    test(
+      'confirmed day off rejects old approval after a manual change',
+      () async {
+        final saved = planned();
+        await repository.save(saved.copyWith(notes: 'Keep me'));
+        await expectLater(convert(saved), throwsFormatException);
+        expect((await repository.getItems()).single.notes, 'Keep me');
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      },
+    );
+
+    test('confirmed day off never clears completion, actual work, or attached links', () async {
+      for (final saved in [
+        planned().copyWith(isCompleted: true),
+        planned().copyWith(
+          isCompleted: true,
+          actualIntervals: [
+            EventInterval.sameDay(startMinute: 480, endMinute: 780),
+          ],
+        ),
+        planned().copyWith(coworkers: ['Demo lead']),
+      ]) {
+        await repository.save(saved);
+        await expectLater(convert(saved), throwsFormatException);
+        expect((await repository.getItems()).single.isDayOff, isFalse);
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      }
+    });
 
     test('matching item ID cannot move or erase an employer', () async {
       final saved = planned();

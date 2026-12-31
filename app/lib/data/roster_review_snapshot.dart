@@ -148,6 +148,85 @@ bool rosterStaffConflict(ScheduleItem saved, ScheduleItem incoming) {
   return left != null && right != null && left != right;
 }
 
+// Index by scoped staff identity and civil date before inspecting planned
+// tasks. Multiple items on one date are not proof of which task was removed.
+String? rosterPersonDayKey(ScheduleItem item) {
+  final person = _planPerson(item);
+  final scope = _rosterScope(item.employerName);
+  if (person == null || scope.isEmpty || item.kind != ScheduleKind.work) {
+    return null;
+  }
+  return '${item.startDate}|$person|$scope';
+}
+
+bool sameRosterPersonDay(ScheduleItem saved, ScheduleItem incoming) {
+  final key = rosterPersonDayKey(saved);
+  return key != null && key == rosterPersonDayKey(incoming);
+}
+
+bool isExplicitRosterDayOff(String raw) => const {
+  'X', 'OFF', 'REST', 'DAY OFF', 'D/O', 'DO',
+}.contains(raw.trim().toUpperCase());
+
+bool canConvertRosterPlanToDayOff(
+  ScheduleItem saved,
+  ScheduleItem incoming, {
+  DateTime? now,
+}) {
+  if (!sameRosterPersonDay(saved, incoming) ||
+      saved.id != incoming.id ||
+      saved.workCategory != WorkCategory.shift ||
+      saved.intervals.isEmpty ||
+      saved.timeZoneId == null ||
+      saved.isCompleted ||
+      saved.actualIntervals != null ||
+      saved.coworkers.isNotEmpty ||
+      saved.recurrence != null ||
+      !incoming.isDayOff ||
+      !isExplicitRosterDayOff(incoming.code ?? '') ||
+      incoming.recurrence != null ||
+      incoming.coworkers.isNotEmpty ||
+      incoming.timeZoneId != null ||
+      incoming.reminderMinutesBefore != null ||
+      !saved.importProvenance!.uid.endsWith('-${_planStamp(saved)}') ||
+      !incoming.importProvenance!.uid.endsWith('-${_planStamp(incoming)}')) {
+    return false;
+  }
+  final start = saved.intervals.map((part) => part.startEpochMinute)
+      .reduce((a, b) => a < b ? a : b);
+  final instant = CivilTimeResolver().resolve(
+    saved.startDate.addDays(start ~/ 1440),
+    start % 1440,
+    saved.timeZoneId!,
+  ).select(null);
+  return instant != null && instant.isAfter(now ?? DateTime.now().toUtc());
+}
+
+/// No scheduled time or shift reminder survives conversion. The original ID
+/// and personal annotations stay attached to the reviewed day.
+ScheduleItem rosterDayOffReplacement(ScheduleItem saved, ScheduleItem incoming) =>
+    ScheduleItem(
+      id: saved.id,
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.dayOff,
+      title: 'Day off',
+      code: incoming.code,
+      codeMeaning: incoming.codeMeaning,
+      startDate: saved.startDate,
+      intervals: const [],
+      importProvenance: incoming.importProvenance,
+      employerName: saved.employerName,
+      departmentName: saved.departmentName,
+      jobRole: saved.jobRole,
+      location: saved.location,
+      notes: saved.notes,
+      reportingInstruction: saved.reportingInstruction,
+      supervisorName: saved.supervisorName,
+      supervisorPhone: saved.supervisorPhone,
+      contactName: saved.contactName,
+      contactPhone: saved.contactPhone,
+    );
+
 /// Narrow timing-only revision. Keep manual edits, independent assignments,
 /// actuals and sourced coworker links out of implicit revisions.
 bool canReviseRosterPlan(

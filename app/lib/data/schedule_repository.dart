@@ -638,6 +638,7 @@ class ScheduleRepository {
     required List<ScheduleItem> eventItems,
     Set<String> automaticPlanIds = const {},
     Set<String> confirmedTrackedPlanIds = const {},
+    Set<String> confirmedDayOffIds = const {},
     Map<String, String> reviewedSessionIds = const {},
     Map<String, ScheduleItem?>? reviewedItems,
     Map<(String, CivilDate), List<String>?>? reviewedOccurrenceNames,
@@ -664,9 +665,16 @@ class ScheduleRepository {
         'The roster import contains a shift without source information or a duplicate shift.',
       );
     }
-    final revisionIds = {...automaticPlanIds, ...confirmedTrackedPlanIds};
+    final revisionIds = {
+      ...automaticPlanIds,
+      ...confirmedTrackedPlanIds,
+      ...confirmedDayOffIds,
+    };
     if (!eventIds.containsAll(revisionIds) ||
-        automaticPlanIds.any(confirmedTrackedPlanIds.contains) ||
+        revisionIds.length !=
+            automaticPlanIds.length +
+                confirmedTrackedPlanIds.length +
+                confirmedDayOffIds.length ||
         revisionIds.any((id) => reviewedItems?[id] == null) ||
         confirmedTrackedPlanIds.any((id) => reviewedSessionIds[id] == null) ||
         occurrenceCoworkerUpdates.any(
@@ -766,6 +774,7 @@ class ScheduleRepository {
       }
       final savedItems = await getItems();
       final byId = {for (final item in savedItems) item.id: item};
+      _validateDayOffScope(savedItems, eventItems);
       // Resuming a draft can race edits, deletions and another import.
       // Check both shift snapshots and independent dated links before writes.
       if (reviewedItems != null) {
@@ -1088,6 +1097,12 @@ class ScheduleRepository {
             continue;
           }
           final previous = byId[item.id]!;
+          final convertToDayOff = confirmedDayOffIds.contains(item.id);
+          if (previous.isDayOff != item.isDayOff && !convertToDayOff) {
+            throw const FormatException(
+              'A day off and a work shift cannot replace each other without a separate review.',
+            );
+          }
           final employer = previous.employerName?.trim().toLowerCase();
           if (previous.kind == ScheduleKind.work &&
               ((employer != null &&
@@ -1124,17 +1139,22 @@ class ScheduleRepository {
             if (hasHistory ||
                 !sessionMatches ||
                 datedLink != null ||
-                !canReviseRosterPlan(previous, item)) {
+                !(convertToDayOff
+                    ? canConvertRosterPlanToDayOff(previous, item)
+                    : canReviseRosterPlan(previous, item))) {
               throw const FormatException(
                 'This shift or its linked records changed. Review the planned hours again.',
               );
             }
-            // A timing-only revision owns neither user edits nor tracked facts.
+            // Derive both revisions from the stored item. The incoming
+            // roster cannot change unrelated user-managed information.
             await save(
-              previous.copyWith(
-                intervals: item.intervals,
-                importProvenance: item.importProvenance,
-              ),
+              convertToDayOff
+                  ? rosterDayOffReplacement(previous, item)
+                  : previous.copyWith(
+                      intervals: item.intervals,
+                      importProvenance: item.importProvenance,
+                    ),
             );
             replaced++;
             continue;
@@ -1286,6 +1306,36 @@ class ScheduleRepository {
         List.generate(current.intervals.length, (index) => index).every(
           (index) => current.intervals[index] == reviewed.intervals[index],
         );
+  }
+
+  // A second task may appear between review and save, or arrive in the
+  // same batch. Index only affected staff-days, including the original
+  // identity of a shift that is being converted. Never infer a cancellation
+  // from other missing rows or from a name alone.
+  void _validateDayOffScope(
+    List<ScheduleItem> saved,
+    List<ScheduleItem> incoming,
+  ) {
+    final keys = <String, Set<String>>{};
+    final daysOff = <String>{};
+    for (final item in incoming) {
+      final key = rosterPersonDayKey(item);
+      if (key == null) continue;
+      (keys[key] ??= {}).add(item.id);
+      if (item.isDayOff) daysOff.add(key);
+    }
+    if (keys.isEmpty) return;
+    for (final item in saved) {
+      final key = rosterPersonDayKey(item);
+      if (key == null || !keys.containsKey(key)) continue;
+      keys[key]!.add(item.id);
+      if (item.isDayOff) daysOff.add(key);
+    }
+    if (daysOff.any((key) => keys[key]!.length > 1)) {
+      throw const FormatException(
+        'A day off conflicts with another entry for this person and date. Review the roster again.',
+      );
+    }
   }
 
   // Occurrence-level completion, submitted time and corrections can all
