@@ -298,17 +298,35 @@ internal object ScheduleWidgetViews {
     private fun timeFormatter(context: Context): DateTimeFormatter =
         widgetTimeFormatter(DateFormat.is24HourFormat(context))
 
-    fun update(context: Context, manager: AppWidgetManager, widgetId: Int) {
+    private val publications = WidgetPublicationGate()
+
+    fun update(context: Context, manager: AppWidgetManager, widgetId: Int) =
+        publications.publish(
+            widgetId,
+            prepare = { prepareUpdate(context, manager, widgetId) },
+            submit = { manager.updateAppWidget(widgetId, it()) },
+        )
+
+    private fun readSnapshot(context: Context): String? =
+        context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
+            .getString("schedule_snapshot_v1", null)
+
+    private fun prepareUpdate(
+        context: Context,
+        manager: AppWidgetManager,
+        widgetId: Int,
+    ): () -> RemoteViews {
         val options = manager.getAppWidgetOptions(widgetId)
+        // All size variants in one launcher payload use the same saved data.
+        val snapshot = readSnapshot(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             @Suppress("DEPRECATION")
             val sizes = options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
             if (!sizes.isNullOrEmpty()) {
                 val layouts = sizes.associateWith { size ->
-                    render(context, widgetId, size.width, size.height)
+                    prepareRender(context, widgetId, size.width, size.height, snapshot)
                 }
-                manager.updateAppWidget(widgetId, RemoteViews(layouts))
-                return
+                return { RemoteViews(layouts.mapValues { it.value() }) }
             }
         }
 
@@ -316,7 +334,7 @@ internal object ScheduleWidgetViews {
         val (width, height) = scheduleWidgetPreviewBounds(
             allocation.widthDp, allocation.heightDp, 110f, 110f,
         )
-        manager.updateAppWidget(widgetId, render(context, widgetId, width, height))
+        return prepareRender(context, widgetId, width, height, snapshot)
     }
 
     fun renderConfigurationPreview(
@@ -325,15 +343,16 @@ internal object ScheduleWidgetViews {
         widthDp: Float,
         heightDp: Float,
         preview: WidgetConfigurationPreview,
-    ): RemoteViews = render(context, widgetId, widthDp, heightDp, preview)
+    ): RemoteViews = prepareRender(context, widgetId, widthDp, heightDp, readSnapshot(context), preview)()
 
-    private fun render(
+    private fun prepareRender(
         context: Context,
         widgetId: Int,
         widthDp: Float,
         heightDp: Float,
+        snapshot: String?,
         preview: WidgetConfigurationPreview? = null,
-    ): RemoteViews {
+    ): () -> RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.schedule_widget)
         val instancePreferences = context.getSharedPreferences(
             ScheduleWidgetConfigureActivity.PREFERENCES,
@@ -458,8 +477,6 @@ internal object ScheduleWidgetViews {
             else backgroundOpacity / 100f,
         )
 
-        val snapshot = context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
-            .getString("schedule_snapshot_v1", null)
         val content = runCatching { snapshot?.let(::JSONObject) }
             .getOrNull()
             ?.takeIf { isSupportedWidgetSnapshotSchema(it.optInt("schemaVersion")) }
@@ -975,22 +992,26 @@ internal object ScheduleWidgetViews {
         views.setInt(R.id.widget_second_detail, "setMaxLines", 1)
         views.setInt(R.id.widget_third_heading, "setMaxLines", 1)
         views.setInt(R.id.widget_third_detail, "setMaxLines", 1)
+        // FLAG_UPDATE_CURRENT changes an existing widget's destination. Never
+        // bind it in a draft preview or a render superseded before submission.
+        if (preview != null) return { views }
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        if (launch != null) {
-            val destination = when {
-                widgetType == ScheduleWidgetConfigureActivity.TYPE_MONTH -> "week"
-                widgetType == ScheduleWidgetConfigureActivity.TYPE_WORK_SUMMARY -> "work"
-                contentFilter == ScheduleWidgetConfigureActivity.CONTENT_WORK -> "work"
-                contentFilter in setOf(
-                    ScheduleWidgetConfigureActivity.CONTENT_STUDY,
-                    ScheduleWidgetConfigureActivity.CONTENT_CLASSES,
-                    ScheduleWidgetConfigureActivity.CONTENT_DEADLINES,
-                ) -> "study"
-                widgetType == ScheduleWidgetConfigureActivity.TYPE_WEEK -> "week"
-                else -> "today"
-            }
-            launch.putExtra(MainActivity.EXTRA_SCHEDULE_DESTINATION, destination)
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        if (launch == null) return { views }
+        val destination = when {
+            widgetType == ScheduleWidgetConfigureActivity.TYPE_MONTH -> "week"
+            widgetType == ScheduleWidgetConfigureActivity.TYPE_WORK_SUMMARY -> "work"
+            contentFilter == ScheduleWidgetConfigureActivity.CONTENT_WORK -> "work"
+            contentFilter in setOf(
+                ScheduleWidgetConfigureActivity.CONTENT_STUDY,
+                ScheduleWidgetConfigureActivity.CONTENT_CLASSES,
+                ScheduleWidgetConfigureActivity.CONTENT_DEADLINES,
+            ) -> "study"
+            widgetType == ScheduleWidgetConfigureActivity.TYPE_WEEK -> "week"
+            else -> "today"
+        }
+        launch.putExtra(MainActivity.EXTRA_SCHEDULE_DESTINATION, destination)
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        return {
             views.setOnClickPendingIntent(
                 R.id.widget_root,
                 PendingIntent.getActivity(
@@ -1000,8 +1021,8 @@ internal object ScheduleWidgetViews {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            views
         }
-        return views
     }
 
     private fun setTextColors(views: RemoteViews, primary: Int, secondary: Int) {

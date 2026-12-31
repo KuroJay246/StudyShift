@@ -11,6 +11,22 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun lateBackgroundRenderCannotReplaceNewerLauncherState() {
+        val gate = WidgetPublicationGate()
+        val writes = mutableListOf<String>()
+        // Interleave a foreground save with a receiver holding an older render.
+        // The other installed widget must still publish independently.
+        gate.publish(2, prepare = {
+            gate.publish(1, prepare = {
+                gate.publish(1, { "new" }, { writes.add(it) })
+                "old"
+            }, submit = { writes.add(it) })
+            "other"
+        }, submit = { writes.add(it) })
+        assertEquals(listOf("new", "other"), writes)
+    }
+
+    @Test
     fun slowLauncherRedrawDoesNotSkipAStartCrossedDuringTheBatch() {
         val start = epoch("2034-03-07T09:00:00Z")
         val shift = listOf(start to (start + 3_600_000))

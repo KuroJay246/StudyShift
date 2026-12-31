@@ -69,6 +69,28 @@ internal fun refreshWidgetBatch(
     }
 }
 
+// Broadcast refreshes on the executor can finish after a foreground save or
+// resize. Prepare outside the monitor, then submit only the current request.
+// Tokens exist just for in-flight work, independently for each launcher ID.
+internal class WidgetPublicationGate {
+    private val active = mutableMapOf<Int, Any>()
+
+    fun <T> publish(id: Int, prepare: () -> T, submit: (T) -> Unit) {
+        val token = Any()
+        synchronized(active) { active[id] = token }
+        try {
+            val prepared = prepare()
+            synchronized(active) {
+                if (active[id] === token) submit(prepared)
+            }
+        } finally {
+            synchronized(active) {
+                if (active[id] === token) active.remove(id)
+            }
+        }
+    }
+}
+
 private object WidgetRefreshExecutor {
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "studyshift-widget-refresh").apply { isDaemon = true }
@@ -81,7 +103,12 @@ internal object ScheduleWidgetRefreshScheduler {
     const val ACTION_BOUNDARY = "app.shiftstudy.action.WIDGET_BOUNDARY"
     private const val REQUEST_CODE = 7842
 
-    fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()) {
+    private val alarmGate = WidgetPublicationGate()
+
+    fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()) =
+        alarmGate.publish(REQUEST_CODE, { prepareAlarm(context, referenceMillis) }, { it() })
+
+    private fun prepareAlarm(context: Context, referenceMillis: Long): () -> Unit {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val operation = pendingIntent(context)
         val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
@@ -96,8 +123,7 @@ internal object ScheduleWidgetRefreshScheduler {
             },
         )
         if (widgetTypes.isEmpty()) {
-            manager.cancel(operation)
-            return
+            return { manager.cancel(operation) }
         }
         val snapshot = context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
             .getString("schedule_snapshot_v1", null)
@@ -112,14 +138,13 @@ internal object ScheduleWidgetRefreshScheduler {
             }
 
         if (boundary == null) {
-            manager.cancel(operation)
-            return
+            return { manager.cancel(operation) }
         }
 
         // Refresh at the next timed edge, countdown tick or local day boundary.
         // Android can defer inexact alarms while idle; the provider's
         // 30-minute update remains the fallback on battery-restricted devices.
-        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation)
+        return { manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation) }
     }
 
     private fun pendingIntent(context: Context) = PendingIntent.getBroadcast(
@@ -178,7 +203,7 @@ internal object ScheduleWidgetRefreshScheduler {
 
     fun cancel(context: Context) {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        manager.cancel(pendingIntent(context))
+        alarmGate.publish(REQUEST_CODE, { pendingIntent(context) }, { manager.cancel(it) })
     }
 }
 
