@@ -49,6 +49,13 @@ class _WeatherService extends OpenMeteoWeatherService {
   }
 }
 
+class _DelayedPlaceSearch extends _WeatherService {
+  final response = Completer<List<WeatherPlace>>();
+
+  @override
+  Future<List<WeatherPlace>> searchPlaces(String query) => response.future;
+}
+
 class _InterruptedWeatherPreferences extends PreferencesRepository {
   _InterruptedWeatherPreferences(super.database);
 
@@ -236,6 +243,132 @@ void main() {
     await selectLocation();
     expect(service.forecasts, 2);
     expect(find.textContaining('Updated ·'), findsOneWidget);
+  });
+
+  testWidgets('location recovery ignores a late search after a saved choice', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final preferences = PreferencesRepository(database);
+    await preferences.setWeatherLocations(
+      '[{"name":"Lake","label":"Lake","latitude":46,"longitude":12}]',
+    );
+    final service = _DelayedPlaceSearch();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          openMeteoWeatherServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search for a place'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Harbour');
+    await tester.tap(find.text('Search'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final saved = find.text('Lake');
+    await tester.ensureVisible(saved);
+    await tester.pump();
+    await tester.tap(saved);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    service.response.completeError(StateError('Search offline'));
+    await tester.pumpAndSettle();
+    expect(service.forecasts, 1);
+    expect((await preferences.load()).weatherLocationJson, contains('Lake'));
+    expect(find.textContaining('Places could not be searched'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('location recovery handles a missing Android location bridge', (
+    tester,
+  ) async {
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => throw MissingPluginException(),
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final service = _WeatherService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          openMeteoWeatherServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use my location'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use location'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('Choose a place manually'), findsOneWidget);
+    expect(find.text('Search for a place'), findsOneWidget);
+    expect(service.forecasts, 0);
+    expect(
+      (await PreferencesRepository(database).load()).weatherLocationJson,
+      isNull,
+    );
+  });
+
+  testWidgets('location recovery clears only a removed place cache offline', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(460, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final preferences = PreferencesRepository(database);
+    const lake = '{"name":"Lake","label":"Lake","latitude":40,"longitude":11}';
+    const bay = '{"name":"Bay","label":"Bay","latitude":41,"longitude":11}';
+    const hill = '{"name":"Hill","label":"Hill","latitude":42,"longitude":11}';
+    await preferences.activateWeatherPlace(
+      lake,
+      savedPlaces: '[$lake,$bay,$hill]',
+    );
+    final service = _WeatherService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          openMeteoWeatherServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final cached = (await preferences.load()).weatherSnapshotJson;
+    expect(cached, contains('Lake'));
+    service.failForecast = true;
+    Future<void> choose(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await choose(find.byTooltip('Remove Hill'));
+    expect((await preferences.load()).weatherSnapshotJson, cached);
+    await choose(find.text('Bay'));
+    expect((await preferences.load()).weatherSnapshotJson, cached);
+    await choose(find.byTooltip('Remove Lake'));
+    final saved = await preferences.load();
+    expect(saved.weatherLocationJson, contains('Bay'));
+    expect(saved.weatherLocationsJson, isNot(contains('Lake')));
+    expect(saved.weatherSnapshotJson, isNull);
+    expect(service.forecasts, 2);
   });
 
   testWidgets('weather starts offline until a place is searched and selected', (

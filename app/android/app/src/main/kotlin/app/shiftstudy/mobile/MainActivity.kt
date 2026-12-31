@@ -582,8 +582,11 @@ class MainActivity : FlutterActivity() {
                     "getApproximateLocation" -> requestApproximateLocation(result)
                     "requestFollowPermission" -> requestApproximateLocation(result, permissionOnly = true)
                     "getForegroundLocation" -> {
-                        if (!foreground || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                            result.error("location_permission_denied", "Foreground location unavailable.", null)
+                        val error = foregroundWeatherError(foreground) {
+                            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        }
+                        if (error != null) {
+                            result.error(error, "Foreground location unavailable.", null)
                         } else {
                             cancelForegroundFix?.invoke()
                             resolveApproximateLocation(result, following = true)
@@ -1109,11 +1112,12 @@ class MainActivity : FlutterActivity() {
             val message = when (code) {
                 "location_permission_denied" -> "Approximate location permission was denied."
                 "location_timeout" -> "Could not get a location fix. Choose a place manually."
+                "location_interrupted" -> "Location check interrupted."
                 else -> "A location fix is unavailable. Choose a place manually."
             }
             result.error(code, message, null)
         }
-        if (following) cancelForegroundFix = { request.fail() }
+        if (following) cancelForegroundFix = { request.fail("location_interrupted") }
 
         fun permitted() = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED

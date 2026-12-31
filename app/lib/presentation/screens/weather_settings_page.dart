@@ -25,7 +25,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   final _pageController = ScrollController();
   final _firstPlaceResultKey = GlobalKey();
   List<WeatherPlace> _places = const [];
-  bool _searching = false;
+  Object? _activeSearch;
+  bool get _searching => _activeSearch != null;
   bool _saving = false;
   bool _locating = false;
   String? _message;
@@ -76,6 +77,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       'location_permission_denied' => 'Allow approximate location for StudyShift in Android settings, then refresh.',
       'location_timeout' || 'location_unavailable' =>
         'Check that Location is on, then refresh or choose a place.',
+      'location_interrupted' =>
+        'Location check interrupted. Keep StudyShift open and refresh.',
       'location_request_in_progress' =>
         'Wait for the current location check to finish, then refresh.',
       _ => null,
@@ -444,6 +447,13 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     );
   }
 
+  // A saved choice, a device lookup or a new query supersedes old results.
+  // A slow response must not scroll away from the newly selected forecast.
+  void _discardSearch() {
+    _activeSearch = null;
+    _places = const [];
+  }
+
   Future<void> _search() async {
     final entered = await showDialog<String>(
       context: context,
@@ -475,20 +485,21 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     );
     if (entered == null || !mounted) return;
     _oneTimeError = null;
+    _discardSearch();
     if (entered.length < 2) {
       setState(() => _message = 'Enter at least two characters.');
       return;
     }
+    final request = Object();
     setState(() {
-      _searching = true;
+      _activeSearch = request;
       _message = null;
-      _places = const [];
     });
     try {
       final results = await ref
           .read(openMeteoWeatherServiceProvider)
           .searchPlaces(entered);
-      if (!mounted) return;
+      if (!mounted || _activeSearch != request) return;
       setState(() {
         _places = results;
         _message = results.isEmpty ? 'No matching places found.' : null;
@@ -496,7 +507,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       if (results.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           final resultContext = _firstPlaceResultKey.currentContext;
-          if (resultContext != null && mounted) {
+          if (resultContext != null && mounted && identical(_places, results)) {
             Scrollable.ensureVisible(
               resultContext,
               alignment: 0.16,
@@ -507,12 +518,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         });
       }
     } on Object {
-      if (!mounted) return;
+      if (!mounted || _activeSearch != request) return;
       setState(
         () => _message = 'Places could not be searched. Try again later.',
       );
     } finally {
-      if (mounted) setState(() => _searching = false);
+      if (mounted && _activeSearch == request) {
+        setState(() => _activeSearch = null);
+      }
     }
   }
 
@@ -601,6 +614,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     }
     setState(() {
       _saving = true;
+      _discardSearch();
       _message = null;
       _oneTimeError = null;
     });
@@ -664,6 +678,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     setState(() {
       _saving = true;
       _locating = true;
+      _discardSearch();
       _message = null;
       _oneTimeError = null;
     });
@@ -679,6 +694,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           'location_permission_denied' =>
             'Approximate location permission was denied. '
                 'You can choose a place manually.',
+          'location_interrupted' =>
+            'Location check interrupted. Keep StudyShift open and try again.',
           'location_unavailable' || 'location_timeout' =>
             'The device could not get a location fix. Check Location is on, '
                 'or choose a place manually.',
@@ -689,6 +706,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         setState(() {
           _permissionDenied = error.code == 'location_permission_denied';
           _oneTimeError = message;
+        });
+      }
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() {
+          _permissionDenied = false;
+          _oneTimeError =
+              'Device location is unavailable. Choose a place manually.';
         });
       }
     } on FormatException {
@@ -720,7 +745,10 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     setState(() {
       _saving = true;
       _message = null;
-      if (clearLocationError) _oneTimeError = null;
+      if (clearLocationError) {
+        _oneTimeError = null;
+        _discardSearch();
+      }
     });
     try {
       await write(scope.read(preferencesRepositoryProvider));
@@ -740,22 +768,10 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     clearLocationError: true,
   );
 
-  Future<void> _removeSavedPlace(WeatherPlace place) => _savePreference((
-    repository,
-  ) async {
-    final preferences = await repository.load();
-    final places = weatherPlacesFor(preferences)
-        .where((saved) => _placeKey(saved) != _placeKey(place))
-        .toList();
-    final active = _decodeSavedLocation(preferences.weatherLocationJson);
-    await repository.removeWeatherPlace(
-      remainingPlaces: jsonEncode(places.map(encodeWeatherPlace).toList()),
-      removesFixedArea: active != null && _placeKey(active) == _placeKey(place),
-      nextArea: places.isEmpty
-          ? null
-          : jsonEncode(encodeWeatherPlace(places.first)),
-    );
-  }, 'The saved place could not be removed.');
+  Future<void> _removeSavedPlace(WeatherPlace place) => _savePreference(
+    (_) => ref.read(weatherRepositoryProvider).removeSavedPlace(place),
+    'The saved place could not be removed.',
+  );
 
   Future<void> _setMetric(WeatherMetric metric, bool value) => _savePreference(
     (repository) => repository.setWeatherMetric(metric, value),

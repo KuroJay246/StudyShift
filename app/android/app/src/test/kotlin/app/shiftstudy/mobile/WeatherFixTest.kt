@@ -7,6 +7,13 @@ import org.junit.Test
 
 class WeatherFixTest {
     @Test
+    fun pausedFollowRequestDoesNotReportPermissionDenialOrRequestAccess() {
+        assertEquals("location_interrupted", foregroundWeatherError(false) { error("Unexpected check") })
+        assertEquals("location_permission_denied", foregroundWeatherError(true) { false })
+        assertEquals(null, foregroundWeatherError(true) { true })
+    }
+
+    @Test
     fun permissionRevokedDuringRegistrationCancelsTimeoutAndRepliesOnce() {
         val errors = mutableListOf<String>()
         val request = WeatherFixRequest { errors.add(it) }

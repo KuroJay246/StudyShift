@@ -113,6 +113,32 @@ class WeatherRepository {
 
   final Future<WeatherPlace> Function()? followPlace;
 
+  // The offline snapshot may still belong to an inactive place when a new
+  // forecast failed. Forget it only when its own place is removed.
+  Future<void> removeSavedPlace(WeatherPlace place) =>
+      preferences.database.transaction(() async {
+        final current = await preferences.load();
+        final remaining = weatherPlacesFor(current)
+            .where((saved) => !_samePlace(saved, place))
+            .toList();
+        final active = _decodePlace(current.weatherLocationJson);
+        final removesActive = active != null && _samePlace(active, place);
+        await preferences.removeWeatherPlace(
+          remainingPlaces: jsonEncode(
+            remaining.map(encodeWeatherPlace).toList(),
+          ),
+          removesFixedArea: removesActive,
+          nextArea: remaining.isEmpty
+              ? null
+              : jsonEncode(encodeWeatherPlace(remaining.first)),
+        );
+        if (removesActive && remaining.isEmpty) return;
+        final cached = _decodeSnapshot(current.weatherSnapshotJson);
+        if (cached != null && _samePlace(cached.place, place)) {
+          await preferences.clearWeatherSnapshot();
+        }
+      });
+
   // A moving forecast is ephemeral. Never overwrite fixed places, store fixes,
   // or serve a previous town's cached reading as the user's current area.
   Future<WeatherReading?> _follow(bool Function()? isForeground) async {
