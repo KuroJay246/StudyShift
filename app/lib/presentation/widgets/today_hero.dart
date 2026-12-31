@@ -328,14 +328,16 @@ class _TodayHeroState extends State<TodayHero>
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
-                    center: const AlignmentDirectional(.9, .22),
-                    radius: .82,
+                    // Fade to the page surface before either horizontal edge.
+                    // Keep the light behind the trailing sky at every text scale.
+                    center: const AlignmentDirectional(.68, 0),
+                    radius: .49,
                     colors: [
-                      light.withValues(alpha: dark ? .13 : .30),
+                      light.withValues(alpha: dark ? .18 : .32),
                       light.withValues(alpha: dark ? .06 : .13),
                       light.withValues(alpha: 0),
                     ],
-                    stops: const [0, .56, 1],
+                    stops: const [0, .52, 1],
                   ),
                 ),
                 // Only the background extends above the greeting.

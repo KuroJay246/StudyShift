@@ -285,6 +285,13 @@ void main() {
           hour >= 17 || hour < 6 ? findsOneWidget : findsNothing,
         );
         final tint = (box.child! as DecoratedBox).decoration as BoxDecoration;
+        // The sky meets the page surface above and below the greeting.
+        final glow = tint.gradient! as RadialGradient;
+        final center = glow.center.resolve(TextDirection.ltr);
+        expect(center.y.abs() + glow.radius * 2, lessThanOrEqualTo(1));
+        expect(glow.colors.last.a, 0);
+        expect(gradient.colors.first, theme.scaffoldBackgroundColor);
+        expect(gradient.colors.last, theme.scaffoldBackgroundColor);
         return [
           for (final color in gradient.colors)
             Color.alphaBlend(tint.gradient!.colors.first, color),
