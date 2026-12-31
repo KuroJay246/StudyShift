@@ -11,6 +11,48 @@ import 'package:shift_study/domain/work_overtime.dart';
 import 'package:shift_study/presentation/screens/work_hours_page.dart';
 
 void main() {
+  testWidgets('work hours stack measured values at 320dp and double text', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: const WorkHoursPage(
+          shiftTitle: 'Store cover',
+          date: CivilDate(2031, 3, 4),
+          rosteredMinutes: 450,
+          extraMinutes: 60,
+          totalMinutes: null,
+          estimatedMinutes: 510,
+          trainingMinutes: 215,
+          dailySummary: null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('8h 30m')).dy,
+      greaterThanOrEqualTo(
+        tester.getBottomLeft(find.text('Estimated hours worked')).dy,
+      ),
+    );
+    expect(find.text('Total actual hours worked'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Training hours'), 180);
+    expect(
+      tester.getTopLeft(find.text('3h 35m')).dy,
+      greaterThanOrEqualTo(
+        tester.getBottomLeft(find.text('Training hours')).dy,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'standard preview identifies tracked gap work without logged extra',
     (tester) async {

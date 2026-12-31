@@ -116,6 +116,67 @@ void main() {
   );
 
   testWidgets(
+    'reconciliation retry fits a short window without inventing hours',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(320, 208));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      var reads = 0;
+      final isolated = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(db),
+          scheduleItemsProvider.overrideWith(
+            (_) => ++reads == 1
+                ? Stream.error(StateError('synthetic-record-error'))
+                : Stream.value(const <ScheduleItem>[]),
+          ),
+        ],
+      );
+      addTearDown(isolated.dispose);
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: isolated,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(2),
+                padding: const EdgeInsets.only(bottom: 24),
+              ),
+              child: child!,
+            ),
+            home: HourReconciliationPage(start: day, end: day, clock: now),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Calculated hours'), findsNothing);
+      expect(find.textContaining('synthetic-record-error'), findsNothing);
+      final retry = find.text('Try again');
+      await t.ensureVisible(retry);
+      await t.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(reads, 2);
+      expect(find.text('Unable to load hours.'), findsNothing);
+      await t.scrollUntilVisible(
+        find.text('Calculated hours'),
+        75,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Calculated hours'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'A1 M1 R2 R8 Work, shift and widget stay at six hours after independent evidence',
     (t) async {
       await seed();

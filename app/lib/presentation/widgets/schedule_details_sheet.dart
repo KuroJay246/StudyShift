@@ -903,10 +903,15 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final matchedSupervisors = matchedSupervisorsByName.values.toList(
       growable: false,
     );
+    final adjustmentsSnapshot = ref.watch(workOvertimeAdjustmentsProvider);
     final overtimeAdjustments =
-        ref.watch(workOvertimeAdjustmentsProvider).asData?.value ??
-        const <WorkOvertimeAdjustment>[];
+        adjustmentsSnapshot.asData?.value ?? const <WorkOvertimeAdjustment>[];
     final workSessionsSnapshot = ref.watch(workSessionsProvider);
+    // A missing query result cannot tell us whether this shift was tracked
+    // or whether the user recorded additional hours.
+    final hoursReady =
+        workSessionsSnapshot.asData != null &&
+        adjustmentsSnapshot.asData != null;
     final workSessions =
         workSessionsSnapshot.asData?.value ?? const <WorkSession>[];
     WorkSession? workSession;
@@ -1732,6 +1737,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                   : null,
                             ),
                             if (isTrackedShift &&
+                                workSessionsSnapshot.asData != null &&
                                 !occurrenceCompleted &&
                                 timeResolution.intervals.length > 1 &&
                                 activeInterval == null &&
@@ -1873,7 +1879,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                     ? 'Time zone · ${detailItem.timeZoneId}'
                                     : null,
                               ),
-                            if (detailItem.kind == ScheduleKind.work &&
+                            if (hoursReady &&
+                                detailItem.kind == ScheduleKind.work &&
                                 detailItem.workCategory ==
                                     WorkCategory.callOut &&
                                 callOutWorkedMinutes > 0)
@@ -2092,7 +2099,16 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                       ),
                       const SizedBox(height: StudyShiftSpacing.x3),
                     ],
-                    if (hoursSummary != null) ...[
+                    if (isTrackedShift && adjustmentsSnapshot.hasError) ...[
+                      TextButton.icon(
+                        onPressed: () =>
+                            ref.invalidate(workOvertimeAdjustmentsProvider),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Retry extra hours'),
+                      ),
+                      const SizedBox(height: StudyShiftSpacing.x3),
+                    ],
+                    if (hoursReady && hoursSummary != null) ...[
                       Card(
                         key: const ValueKey('schedule-details-hours'),
                         child: Padding(
@@ -2244,7 +2260,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                           ),
                         ),
                       ),
-                    if (overtimeAdjustment != null && hasOvertimeDetails) ...[
+                    if (hoursReady &&
+                        overtimeAdjustment != null &&
+                        hasOvertimeDetails) ...[
                       Card(
                         key: const ValueKey('overtime-details'),
                         clipBehavior: Clip.antiAlias,
@@ -2849,42 +2867,55 @@ class _DetailRow extends StatelessWidget {
   final String? source;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x1),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 20, color: Theme.of(context).colorScheme.primary),
-        const SizedBox(width: StudyShiftSpacing.x3),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(text, style: Theme.of(context).textTheme.bodyMedium),
-              if (secondaryText != null) ...[
-                const SizedBox(height: StudyShiftSpacing.x1),
-                DefaultTextStyle.merge(
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final stackStatus =
+        trailing is _StatusPill &&
+        (MediaQuery.sizeOf(context).width < 360 ||
+            MediaQuery.textScalerOf(context).scale(14) > 17);
+    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x1),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: theme.colorScheme.primary),
+          const SizedBox(width: StudyShiftSpacing.x3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(text, style: theme.textTheme.bodyMedium),
+                if (stackStatus) ...[
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                  trailing!,
+                ],
+                if (source != null) ...[
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                  Text(source!, style: secondaryStyle),
+                ],
+                if (secondaryText != null) ...[
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                  Text(
+                    secondaryText!,
+                    style: source == null
+                        ? secondaryStyle
+                        : theme.textTheme.titleMedium,
                   ),
-                  child: source == null
-                      ? Text(secondaryText!)
-                      : Wrap(
-                          spacing: StudyShiftSpacing.x2,
-                          children: [Text(secondaryText!), Text(source!)],
-                        ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-        if (trailing != null) ...[
-          const SizedBox(width: StudyShiftSpacing.x2),
-          trailing!,
+          if (trailing != null && !stackStatus) ...[
+            const SizedBox(width: StudyShiftSpacing.x2),
+            trailing!,
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class _DetailInfoRow extends StatelessWidget {
@@ -2988,8 +3019,6 @@ class _HoursMetric extends StatelessWidget {
       children: [
         Text(
           label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -2997,8 +3026,6 @@ class _HoursMetric extends StatelessWidget {
         const SizedBox(height: StudyShiftSpacing.x1),
         Text(
           value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: theme.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w700,
           ),
@@ -3402,7 +3429,9 @@ class _StatusPill extends StatelessWidget {
         children: [
           Icon(icon, size: 16),
           const SizedBox(width: 5),
-          Text(label, style: Theme.of(context).textTheme.labelMedium),
+          Flexible(
+            child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+          ),
         ],
       ),
     ),

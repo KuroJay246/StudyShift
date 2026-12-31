@@ -10,6 +10,7 @@ import '../../domain/hour_evidence.dart';
 import '../../domain/pay_profile.dart';
 import '../../domain/schedule.dart';
 import '../../domain/work_overtime.dart';
+import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
 import '../widgets/work_timeline.dart';
 import 'pay_profiles_page.dart';
@@ -490,11 +491,18 @@ class WorkHoursPage extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Card(
-              child: ListTile(
-                leading: Icon(Icons.school_outlined, color: colors.primary),
-                title: const Text('Training hours'),
-                trailing: Text(_formatHours(trainingMinutes)),
-                subtitle: const Text('Shown separately from shift hours.'),
+              child: Padding(
+                padding: const EdgeInsets.all(StudyShiftSpacing.cardPadding),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _HoursRow(
+                      label: 'Training hours',
+                      minutes: trainingMinutes,
+                    ),
+                    const Text('Shown separately from shift hours.'),
+                  ],
+                ),
               ),
             ),
           ],
@@ -521,14 +529,31 @@ class _HoursRow extends StatelessWidget {
         ? Theme.of(context).textTheme.titleMedium
               ?.copyWith(fontWeight: FontWeight.w700)
         : null;
+    final caption = Text(label, style: style);
+    final value = Text(_formatHours(minutes), style: style);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          Expanded(child: Text(label, style: style)),
-          const SizedBox(width: 8),
-          Text(_formatHours(minutes), style: style),
-        ],
+      padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x2),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth <
+              MediaQuery.textScalerOf(context).scale(240)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                caption,
+                const SizedBox(height: StudyShiftSpacing.x1),
+                value,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: caption),
+              const SizedBox(width: StudyShiftSpacing.x2),
+              value,
+            ],
+          );
+        },
       ),
     );
   }

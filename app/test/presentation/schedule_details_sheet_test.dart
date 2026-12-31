@@ -40,6 +40,75 @@ void main() {
         .setMockMethodCallHandler(widgetSnapshotChannel, null);
   });
 
+  testWidgets('call-out waits for tracking before showing a roster estimate', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 780));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final shift = ScheduleItem(
+      id: 'call-review',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.callOut,
+      title: 'Inventory cover',
+      startDate: const CivilDate(2031, 3, 4),
+      timeZoneId: 'UTC',
+      isCompleted: true,
+      intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 795)],
+    );
+    await ScheduleRepository(db).save(shift);
+    var reads = 0;
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(db),
+        workSessionsProvider.overrideWith(
+          (_) => ++reads == 1
+              ? Stream.error(StateError('synthetic-session-read'))
+              : Stream.value(const <WorkSession>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Consumer(
+            builder: (context, ref, _) => Scaffold(
+              body: TextButton(
+                onPressed: () => showScheduleDetails(context, ref, shift),
+                child: const Text('Open cover'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open cover'));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry shift status'), findsOneWidget);
+    expect(find.text('Estimated from roster'), findsNothing);
+    expect(find.text('Time worked'), findsNothing);
+    await tester.tap(find.text('Retry shift status'));
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    final source = find.text('Estimated from roster');
+    expect(source, findsOneWidget);
+    expect(
+      tester.getTopLeft(source).dy,
+      lessThan(tester.getTopLeft(find.text('3h 15m')).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('started call-out stays hidden as session status loads', (
     tester,
   ) async {

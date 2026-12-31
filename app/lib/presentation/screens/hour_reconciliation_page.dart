@@ -10,6 +10,7 @@ import '../../domain/hour_comparison.dart';
 import '../../domain/hour_evidence.dart';
 import '../../domain/schedule.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/local_load_error.dart';
 import '../widgets/schedule_details_sheet.dart';
 import 'hour_entry_page.dart';
 import 'pay_profiles_page.dart';
@@ -275,18 +276,17 @@ class _ReconciliationState extends ConsumerState<HourReconciliationPage> {
     ];
     Widget body;
     if (sources.any((v) => v.hasError)) {
-      body = Center(
-        child: TextButton.icon(
-          onPressed: () {
-            ref.invalidate(_historyProvider);
-            ref.invalidate(scheduleItemsProvider);
-            ref.invalidate(workSessionsProvider);
+      body = LocalLoadError(
+        message: 'Unable to load hours.',
+        onRetry: () {
+          if (history.hasError) ref.invalidate(_historyProvider);
+          if (items.hasError) ref.invalidate(scheduleItemsProvider);
+          if (sessions.hasError) ref.invalidate(workSessionsProvider);
+          if (adjustments.hasError) {
             ref.invalidate(workOvertimeAdjustmentsProvider);
-            ref.invalidate(appPreferencesProvider);
-          },
-          icon: const Icon(Icons.refresh),
-          label: const Text('Unable to load hours. Retry'),
-        ),
+          }
+          if (preferences.hasError) ref.invalidate(appPreferencesProvider);
+        },
       );
     } else if (sources.any((v) => !v.hasValue)) {
       body = const Center(child: CircularProgressIndicator());
