@@ -852,6 +852,7 @@ void main() {
             word('00${j+1}-A', .02, .14 + .02*j),
             if (j == 0) word('O01-A', .021, .14, region: true),
             if (j == 1) word('O01-A', .021, .16, region: true),
+            if (j == 0) word('OO1-A', .022, .14, region: true),
             if (j == 2) word('42', .059, .18),
             word('Taylor', .14, .14 + .02*j),
             word('Sample', .19, .14 + .02*j),
@@ -883,9 +884,11 @@ void main() {
     expect(tester.widget<ChoiceChip>(fragment).onSelected, isNull);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('roster-staff-search')), '001-A');
+    await tester.enterText(find.byKey(const ValueKey('roster-staff-search')), 'OO1-A');
     await tester.pumpAndSettle();
     expect(find.text('Taylor Sample'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('roster-staff-option-0')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('correct-roster-staff-name-0')));
     await tester.pumpAndSettle();
     tester.view
@@ -914,6 +917,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Staff ID 001-A'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Continue')).onPressed, isNotNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     await mount();

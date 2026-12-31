@@ -7121,6 +7121,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     setState(() {
       final prior = _supervisorEvidence();
+      // Keep an explicitly selected row visible when its corrected name or
+      // identifier no longer matches the query that found the scanned row.
+      if (_selectedRosterRow == rowIndex &&
+          _rosterStaffSearch.isNotEmpty &&
+          !_visibleRosterStaffRows(candidates[_selectedRosterTable])
+              .rows.any((entry) => entry.$1 == rowIndex)) {
+        final query = rows[rowIndex].staffId ?? name;
+        _rosterStaffSearch = query;
+        _rosterStaffSearchController.value = TextEditingValue(
+          text: query,
+          selection: TextSelection.collapsed(offset: query.length),
+        );
+      }
       _rosterDetection = RosterGridDetection(
         candidates,
         sourceMatrix: detection.sourceMatrix,
@@ -7803,7 +7816,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _NoticeCard(error: true, message: _error!),
             ],
             _stepProgress(4, 'Review changes'),
-            if (_pendingConflicts)
+            if (_pendingConflicts && !studyOnly)
               const _NoticeCard(
                 icon: Icons.people_outline,
                 message: 'Review linked work or uncertain matches. Save the other entries or exclude each change to keep the saved schedule.',
@@ -7966,7 +7979,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 label: const Text('Add another file'),
               ),
             ],
-            if (!finishExcluded && !hasChanges && !_hasOutstandingReview && _error == null) ...[
+            if (!finishExcluded && !hasChanges &&
+                (!_pendingConflicts || studyOnly) &&
+                !_pendingCells && _pendingSupervisorCount == 0 && _error == null) ...[
               const SizedBox(height: 12),
               Card(
                 key: const ValueKey('smart-import-empty-review'),
@@ -8298,10 +8313,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       key: !hasChanges
                           ? const ValueKey('smart-import-review-shifts')
                           : const ValueKey('smart-import-save-changes'),
-                      onPressed: _saving || _loading || _pendingSupervisorCount > 0 || _pendingConflicts
+                      onPressed: _saving || _loading
                           ? null
                           : pendingRosterReviewCount > 0
                           ? _showPendingShifts
+                          : _pendingSupervisorCount > 0 || _pendingConflicts
+                          ? null
                           : _importSelected,
                       icon: _committing
                           ? const SizedBox.square(
