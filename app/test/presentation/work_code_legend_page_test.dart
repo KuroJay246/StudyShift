@@ -126,6 +126,14 @@ void main() {
     expect(find.text('Split shift'), findsOneWidget);
     expect(find.text('Previous assignment'), findsNothing);
     expect(find.textContaining('Saved time windows'), findsNothing);
+    await tester.tap(find.text('AL'));
+    await tester.pumpAndSettle();
+    final dates = MaterialLocalizations.of(tester.element(find.byType(BottomSheet)));
+    final savedDate = dates.formatShortDate(DateTime(2026, 11, 9));
+    expect(find.text('Assignments on saved shifts'), findsOneWidget);
+    expect(find.text('Test · Previous assignment · $savedDate'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('View roster history'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Roster history'));

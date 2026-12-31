@@ -1098,10 +1098,20 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                 (reference.employerName ?? '').trim().toLowerCase() &&
             entry.assignmentDetails.trim().isNotEmpty,
       );
-      if (!hasSavedMeaning) {
-        for (final entry in reference.assignmentDates.entries) {
-          data.assignmentDates[(reference.employerName ?? '', entry.key)] = entry.value;
+      for (final entry in reference.assignmentDates.entries) {
+        // A directory definition describes the code. Occurrence evidence
+        // stays dated, even if the directory now gives it another meaning.
+        final dates = entry.value.where((day) => !data.definitions.any(
+          (definition) => definition.appliesOn(day) &&
+              definition.employer.trim().toLowerCase() ==
+                  (reference.employerName ?? '').trim().toLowerCase() &&
+              definition.assignmentDetails.trim() == entry.key,
+        )).toList();
+        if (dates.isNotEmpty) {
+          data.assignmentDates[(reference.employerName ?? '', entry.key)] = dates;
         }
+      }
+      if (!hasSavedMeaning) {
         data.details.addAll(
           reference.assignmentDetails
               .map((detail) => detail.trim())
@@ -1588,8 +1598,17 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         ),
                   ),
                 ],
-                if (data.hasDatedChoices) ...[
+                if (data.hasDatedChoices ||
+                    (data.definitions.isNotEmpty && data.assignmentDates.isNotEmpty)) ...[
                   const SizedBox(height: 12),
+                  if (data.definitions.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'Assignments on saved shifts',
+                        style: Theme.of(sheetContext).textTheme.titleMedium,
+                      ),
+                    ),
                   for (final entry in data.assignmentDates.entries)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -1600,7 +1619,8 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                             .formatShortDate(DateTime(date.year, date.month, date.day))).join(', '),
                       ].join(' · ')),
                     ),
-                ] else if (data.definitions.length <= 1 &&
+                ],
+                if (!data.hasDatedChoices && data.definitions.length <= 1 &&
                     additionalDetails.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(additionalDetails.join('\n')),
