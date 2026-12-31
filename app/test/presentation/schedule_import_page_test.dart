@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6733,6 +6734,86 @@ WORK-SPLIT-7,2026-11-10,Sample work shift,shift,14:00,18:00,America/Barbados
     expect(repository.reads, 2);
     expect(pickerCalls, 1);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('similar long roster headings remain distinct at large text', (
+    tester,
+  ) async {
+    const first = 'Work assignment description original';
+    const second = 'Work assignment description revised';
+    const csv =
+        'date,$first,$second,category,start,end,time_zone\n'
+        '2030-01-07,Previous task,Selected task,shift,09:00,17:00,UTC\n';
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(fileChannel, (call) async {
+      expect(call.method, 'openImport');
+      return {
+        'name': 'roster.csv',
+        'bytes': Uint8List.fromList(utf8.encode(csv)),
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+    await tester.binding.setSurfaceSize(const Size(320, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+        child: const MaterialApp(home: ScheduleImportPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    final title = find.byKey(const ValueKey('column-map-title'));
+    await tester.scrollUntilVisible(
+      title,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-column-mapping-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    void checkLabel(Finder label) {
+      final paragraph = tester.renderObject<RenderParagraph>(label);
+      expect(paragraph.didExceedMaxLines, isFalse);
+    }
+
+    checkLabel(find.text(first).last);
+    checkLabel(find.text(second).last);
+    await tester.tap(find.text(second).last);
+    await tester.pumpAndSettle();
+    checkLabel(find.descendant(of: title, matching: find.text(second)));
+    final preview = find.byKey(const Key('smart-import-map-columns-continue'));
+    await tester.ensureVisible(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Selected task'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('smart-import-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('Selected task'), findsOneWidget);
+    expect(await ScheduleRepository(db).getItems(), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('alternate roster headings can be mapped before review', (

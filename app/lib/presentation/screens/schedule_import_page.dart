@@ -7478,25 +7478,33 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       for (final entry in _columnSelections.entries)
         if (entry.key != field && entry.value.isNotEmpty) entry.value,
     };
+    final options = <DropdownMenuItem<String>>[
+      if (!requiredField)
+        const DropdownMenuItem(value: '', child: Text('Do not import')),
+      for (final header in _tableHeaders)
+        if (!usedByOthers.contains(header) || header == current)
+          DropdownMenuItem(value: header, child: Text(header)),
+    ];
     return DropdownButtonFormField<String>(
       key: ValueKey('column-map-$field'),
       initialValue: current.isEmpty && requiredField ? null : current,
       isExpanded: true,
+      isDense: false,
+      items: options,
+      // Wrap the chosen heading without making every closed field as tall
+      // as the longest option in the file.
+      selectedItemBuilder: (_) => [
+        for (final option in options)
+          if (option.value == current)
+            option.child
+          else
+            const SizedBox.shrink(),
+      ],
       decoration: InputDecoration(
         labelText: _tableFields[field],
         border: const OutlineInputBorder(),
         helperText: requiredField ? 'Required' : null,
       ),
-      items: [
-        if (!requiredField)
-          const DropdownMenuItem(value: '', child: Text('Do not import')),
-        for (final header in _tableHeaders)
-          if (!usedByOthers.contains(header) || header == current)
-            DropdownMenuItem(
-              value: header,
-              child: Text(header, overflow: TextOverflow.ellipsis),
-            ),
-      ],
       onChanged: (value) => setState(() {
         _columnSelections = {..._columnSelections, field: value ?? ''};
       }),
