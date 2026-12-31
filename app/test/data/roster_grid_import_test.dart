@@ -147,6 +147,47 @@ void main() {
     expect(parser.detect(partial).candidates, isEmpty);
   });
 
+  test('tall scan fragments cannot join separate printed staff baselines', () {
+    OcrTextToken token(String text, double x, double y, {bool scan = false}) =>
+        OcrTextToken(
+          text: text,
+          left: x,
+          right: x + .03,
+          top: y - (scan ? .009 : .005),
+          bottom: y + (scan ? .009 : .005),
+          source: scan
+              ? RecognitionSource.fullPageOcr
+              : RecognitionSource.pdfText,
+          geometryOrigin: scan
+              ? RecognitionGeometryOrigin.ocrElementBounds
+              : RecognitionGeometryOrigin.pdfCharacterBounds,
+        );
+    final rows = [
+      for (var i = 0; i < 5; i++) token('${i + 1}', .3 + i * .12, .09),
+      for (var j = 0; j < 4; j++) ...[
+        token('Sample', .02, .14 + .012 * j),
+        token('Worker$j', .08, .14 + .012 * j),
+        token('Sample Worker${j + 1} smudge', .02, .14 + .012 * j, scan: true),
+        for (var i = 0; i < 5; i++) ...[
+          token('R$j', .3 + i * .12, .14 + .012 * j),
+          token('K$i', .3 + i * .12, .14 + .012 * j, scan: true),
+        ],
+      ],
+    ];
+    final table = const RosterGridImportParser().detect(rows).candidates.single;
+    expect(table.rows.map((row) => row.label), [
+      for (var i = 0; i < 4; i++) 'Sample Worker$i',
+    ]);
+    for (final (i, row) in table.rows.indexed) {
+      expect(row.labelNeedsReview, isTrue);
+      for (final cell in row.cells) {
+        expect(cell.observations, hasLength(2));
+        expect(cell.observations.map((t) => t.text), contains('R$i'));
+        expect(cell.resolvedReading, isNull);
+      }
+    }
+  });
+
   test('a side legend cannot split one staff name across two rows', () {
     final tokens = _gridWithMissedHeaders({})
       ..removeWhere((word) => word.text.startsWith('Synthetic Staff'));

@@ -2037,6 +2037,36 @@ class RosterGridImportParser {
     List<OcrTextToken> secondRow,
     List<(double, double)> cells,
   ) {
+    // A tall scan can overlap two different employees and make their names
+    // appear related. Separate, positioned PDF names with their own cells
+    // outrank that overlap. Keep each scan on its row for conflict review.
+    OcrTextToken? printedAnchor(List<OcrTextToken> row) {
+      final printed = row.where(
+        (token) =>
+            token.source == RecognitionSource.pdfText &&
+            token.geometryOrigin ==
+                RecognitionGeometryOrigin.pdfCharacterBounds,
+      );
+      final name = printed
+          .where((token) => token.centerX < cells.first.$1)
+          .firstOrNull;
+      if (name == null) return null;
+      final hasCell = printed.any(
+        (token) =>
+            token.centerX >= cells.first.$1 &&
+            token.centerX < cells.last.$2 &&
+            token.top < name.bottom &&
+            token.bottom > name.top &&
+            _isCompactCellReading(token.text),
+      );
+      return hasCell ? name : null;
+    }
+
+    final a = printedAnchor(firstRow);
+    final b = printedAnchor(secondRow);
+    if (a != null && b != null && (a.bottom <= b.top || b.bottom <= a.top)) {
+      return false;
+    }
     if (!_hasOverlappingNameEvidence(firstRow, secondRow, cells.first.$1)) {
       return false;
     }

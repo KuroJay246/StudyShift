@@ -524,6 +524,114 @@ END:VCALENDAR''';
     },
   );
 
+  testWidgets(
+    'same open PDF skips repeat OCR but changed bytes must be checked',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      var revision = 1;
+      var scans = 0;
+      var releases = 0;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(fileChannel, (call) async {
+        if (call.method == 'openImport') {
+          // No selectable layer. Supply the visual readings via the test channel.
+          return {
+            'name': 'synthetic-roster.pdf',
+            'bytes': Uint8List.fromList(
+              utf8.encode('%PDF-1.4\n% scan $revision'),
+            ),
+          };
+        }
+        if (call.method == 'discardSelectedOcr') {
+          releases++;
+          return null;
+        }
+        expect(call.method, 'extractSelectedOcr');
+        scans++;
+        return {
+          'name': 'synthetic-roster.pdf',
+          'text':
+              'Mar 1, 2032 Mar 2, 2032 Mar 3, 2032\nExample Worker X1 X2 X3',
+          'tokens': jsonEncode([
+            for (final (text, x, y) in [
+              ('Mar 1, 2032', .3, .1),
+              ('Mar 2, 2032', .5, .1),
+              ('Mar 3, 2032', .7, .1),
+              ('Example Worker', .01, .2),
+              ('X1', .3, .2),
+              ('X2', .5, .2),
+              ('X3', .7, .2),
+            ])
+              {
+                'text': text,
+                'left': x,
+                'right': x + .08,
+                'top': y,
+                'bottom': y + .02,
+                'page': 0,
+              },
+          ]),
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith((_) async => 'UTC'),
+          ],
+          child: const MaterialApp(home: ScheduleImportPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> pick() async {
+        await tester.tap(
+          find.byKey(const ValueKey('smart-import-choose-file')),
+        );
+        await tester.pump();
+        for (
+          var step = 0;
+          step < 100 &&
+              find.text('Document privacy').evaluate().isEmpty &&
+              find.text('Check dates and time zone').evaluate().isEmpty;
+          step++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      await pick();
+      expect(find.text('Document privacy'), findsOneWidget);
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(find.text('Check dates and time zone'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      await pick();
+      expect(
+        find.text('Same PDF selected. Continuing the open review.'),
+        findsOneWidget,
+      );
+      expect(scans, 1);
+      expect(releases, 1);
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
+      revision++;
+      await pick();
+      expect(find.text('Document privacy'), findsOneWidget);
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
+      expect(releases, 2);
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
   testWidgets('canceling replacement file selection keeps the staged roster', (
     tester,
   ) async {
@@ -775,6 +883,7 @@ END:VCALENDAR''';
       final csv = [
         'Employee,Jul 7 2031,Jul 8 2031,Jul 9 2031',
         'Example Worker,Q7,Q7,Q7',
+        'Exemple Worker,Q7,Q7,Q7',
         for (final note in notes) '$note,,,',
       ].join('\n');
       final messenger =
@@ -821,14 +930,31 @@ END:VCALENDAR''';
         expect(find.text(notes.first), findsOneWidget);
       }
       expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      final worker = find.byKey(const ValueKey('roster-staff-option-0'));
+      final other = find.byKey(const ValueKey('roster-staff-option-1'));
+      await tester.enterText(search, 'Eximple   Worker');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Possible matches'), findsOneWidget);
+      expect(worker, findsOneWidget);
+      expect(other, findsOneWidget);
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      await tester.enterText(search, 'Eximple Elsewhere');
+      await tester.pumpAndSettle();
+      expect(worker, findsNothing);
+      expect(other, findsNothing);
       await tester.enterText(search, 'Example');
       await tester.pumpAndSettle();
-      final worker = find.byKey(const ValueKey('roster-staff-option-0'));
+      expect(other, findsNothing);
       await tester.ensureVisible(worker);
       await tester.tap(worker);
       await tester.pumpAndSettle();
       expect(tester.testTextInput.isVisible, isFalse);
       expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
+      await tester.enterText(search, 'Worker Exemple');
+      await tester.pumpAndSettle();
+      expect(worker, findsNothing);
+      expect(other, findsOneWidget);
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
       expect(await ScheduleRepository(database).getItems(), isEmpty);
     });
   }

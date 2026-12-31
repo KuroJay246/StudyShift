@@ -556,6 +556,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   String _rosterSupervisorSearch = '';
   int _selectedRosterTable = 0;
   int? _selectedRosterRow;
+  // In-memory only. This identifies the already open, fully scanned roster.
+  String? _openRosterPdfDigest;
   String _rosterStaffSearch = '';
   final GlobalKey _rosterDateCoverageKey = GlobalKey();
   final GlobalKey _unresolvedReviewKey = GlobalKey();
@@ -822,6 +824,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   void _clearStagedImportFields() {
+    _openRosterPdfDigest = null;
     _step = _SmartImportStep.chooseFile;
     _rows = const [];
     _addShiftReminders = true;
@@ -1166,10 +1169,31 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         return;
       }
       _beginProcessing('Reading the selected file');
+      String? pdfDigest;
       List<OcrTextToken> selectablePdfTokens = const [];
       var forceVisualVerification = false;
       if (selected.name.toLowerCase().endsWith('.pdf') &&
           selected.bytes != null) {
+        // Returning to the picker and choosing the very same PDF should
+        // preserve the current draft. Never reuse a file name or URI alone.
+        if (!append) {
+          pdfDigest = sha256.convert(selected.bytes!).toString();
+          if (_rows.isEmpty &&
+              _rosterDetection != null &&
+              _sourceName == selected.name &&
+              !_visualVerificationIncomplete &&
+              pdfDigest == _openRosterPdfDigest) {
+            await _fileBridge.discardSelectedOcr();
+            if (!mounted || _processingCancelRequested) return;
+            setState(() => _step = _SmartImportStep.confirmDates);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Same PDF selected. Continuing the open review.'),
+              ),
+            );
+            return;
+          }
+        }
         _setProcessingStage('Reading selectable text and page positions');
         final textLayer = await extractPdfTextLayer(selected.bytes!);
         if (!mounted || _processingCancelRequested) {
@@ -1300,8 +1324,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   selected.name,
                 )
               : null;
+          _rosterStaffSearchController.clear();
           setState(() {
             if (!append) _clearStagedImportFields();
+            _rosterStaffSearch = '';
+            _showAllRosterStaffRows = false;
+            _openRosterPdfDigest = pdfDigest;
             _step = _SmartImportStep.confirmDates;
             _sourceName = sourceName;
             _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
@@ -2211,6 +2239,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _sourceName = sourceName;
       _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
       _recognizedText = null;
+      _openRosterPdfDigest = null;
       _rosterDetection = detection;
       _supplementalTimetablePreview = supplementalPreview;
       _rosterLegendDetection = legendDetection;
@@ -5736,22 +5765,62 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
-  List<(int, RosterGridRow)> _visibleRosterStaffRows(
+  // Suggestions belong to search only. They never resolve identity, pick a
+  // row, change its evidence or influence coworker matching.
+  ({List<(int, RosterGridRow)> rows, bool suggested}) _visibleRosterStaffRows(
     RosterGridCandidate table,
   ) {
-    final matchingRows = table.rows.indexed
-        .where(
-          (entry) =>
-              _rosterStaffSearch.isEmpty ||
-              entry.$2.label.toLowerCase().contains(
-                _rosterStaffSearch.toLowerCase(),
-              ),
-        )
-        .toList(growable: false);
-    if (_rosterStaffSearch.isEmpty && !_showAllRosterStaffRows) {
-      return matchingRows.take(6).toList(growable: false);
+    final indexed = table.rows.indexed;
+    if (_rosterStaffSearch.isEmpty) {
+      final visible = _showAllRosterStaffRows ? indexed : indexed.take(6);
+      return (rows: visible.toList(growable: false), suggested: false);
     }
-    return matchingRows;
+    final separators = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
+    List<String> words(String text) => text
+        .toLowerCase()
+        .split(separators)
+        .where((word) => word.isNotEmpty)
+        .toList();
+    final query = _rosterStaffSearch.toLowerCase();
+    final parts = words(query);
+    final matches = <(int, RosterGridRow)>[];
+    final suggestions = <(int, RosterGridRow)>[];
+    for (final entry in indexed) {
+      final label = entry.$2.label;
+      if (label.toLowerCase().contains(query)) {
+        matches.add(entry);
+        continue;
+      }
+      if (parts.length < 2) continue;
+      final available = words(label);
+      final missing = [
+        for (final part in parts)
+          if (!available.remove(part)) part,
+      ];
+      if (missing.isEmpty) {
+        matches.add(entry);
+      } else if (missing.length == 1 &&
+          parts.any((p) => p != missing.single && p.length >= 3) &&
+          available.any((word) => _oneLetterDifferent(missing.single, word))) {
+        suggestions.add(entry);
+      }
+    }
+    if (matches.isEmpty && suggestions.isNotEmpty) {
+      return (rows: suggestions, suggested: true);
+    }
+    return (rows: matches, suggested: false);
+  }
+
+  bool _oneLetterDifferent(String query, String word) {
+    final left = query.runes.toList();
+    final right = word.runes.toList();
+    if (left.length < 4 || left.length != right.length) return false;
+    var changes = 0;
+    for (var i = 0; i < left.length; i++) {
+      if (left[i] != right[i]) changes++;
+      if (changes > 1) return false;
+    }
+    return changes == 1;
   }
 
   Future<void> _correctRosterStaffName(int rowIndex) async {
@@ -5874,6 +5943,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   Widget _buildRosterStaffPage(RosterGridDetection detection) {
     final table = detection.candidates[_selectedRosterTable];
+    final visible = _visibleRosterStaffRows(table);
+    final selectionVisible = visible.rows.any(
+      (entry) => entry.$1 == _selectedRosterRow,
+    );
     final selectedRowNeedsReview =
         _selectedRosterRow != null &&
         _selectedRosterRow! >= 0 &&
@@ -5938,6 +6011,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               }),
             ),
             const SizedBox(height: 8),
+            if (visible.suggested)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  'Possible matches · Check the spelling and shifts before choosing a row.',
+                ),
+              ),
             RadioGroup<int>(
               groupValue: _selectedRosterRow,
               onChanged: (value) {
@@ -5947,18 +6027,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               },
               child: Column(
                 children: [
-                  for (final entry in _visibleRosterStaffRows(table))
+                  for (final entry in visible.rows)
                     Row(
                       children: [
                         Expanded(
                           child: RadioListTile<int>(
                             key: ValueKey('roster-staff-option-${entry.$1}'),
                             value: entry.$1,
-                            title: Text(
-                              entry.$2.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                            title: Text(entry.$2.label),
                             subtitle: entry.$2.labelNeedsReview
                                 ? const Text(
                                     'Name unclear — review or confirm the spelling before continuing.',
@@ -5985,7 +6061,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 ],
               ),
             ),
-            if (_visibleRosterStaffRows(table).isEmpty)
+            if (visible.rows.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Text('No rows match that search.'),
@@ -6056,7 +6132,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             onPressed:
                 _loading ||
                     _saving ||
-                    _selectedRosterRow == null ||
+                    !selectionVisible ||
                     selectedRowNeedsReview ||
                     !_rosterDatesConfirmed
                 ? null
