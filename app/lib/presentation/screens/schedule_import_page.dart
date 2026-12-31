@@ -487,6 +487,7 @@ class _ImportRow {
     required this.proposal,
     required this.included,
     this.existing,
+    this.directoryDigest,
     this.requiresLinkReview = false,
     this.ambiguousMatch = false,
     this.coworkerOnly = false,
@@ -503,6 +504,7 @@ class _ImportRow {
   final ScheduleImportProposal proposal;
   final bool included;
   final ScheduleItem? existing;
+  final String? directoryDigest;
   final bool requiresLinkReview;
   final bool ambiguousMatch;
   final bool coworkerOnly;
@@ -522,6 +524,7 @@ class _ImportRow {
   _ImportRow copyWith({
     ScheduleImportProposal? proposal,
     bool? included,
+    String? directoryDigest,
     bool? requiresLinkReview,
     bool? coworkerOnly,
     bool? sameCodeCoworkers,
@@ -533,6 +536,7 @@ class _ImportRow {
     proposal: proposal ?? this.proposal,
     included: included ?? this.included,
     existing: existing,
+    directoryDigest: directoryDigest ?? this.directoryDigest,
     requiresLinkReview: requiresLinkReview ?? this.requiresLinkReview,
     ambiguousMatch: ambiguousMatch,
     coworkerOnly: coworkerOnly ?? this.coworkerOnly,
@@ -854,8 +858,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           try {
             var restored = false;
             try {
-              if (_draftList(result.state!['rosterLegendProposals'])
-                  .isNotEmpty) {
+              if (_draftList(result.state!['rosterLegendProposals']).isNotEmpty ||
+                  _draftList(result.state!['rows']).isNotEmpty) {
                 _savedRosterLegends = await ref
                     .read(workCodeLegendRepositoryProvider)
                     .getItems();
@@ -4057,7 +4061,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           for (final row in _rows)
             if (row.effectiveSourceName != currentSource) row,
         ];
-        final combinedRows = [...retainedRows, ...proposals];
+        final combinedRows = [
+          ...retainedRows,
+          for (final row in proposals)
+            if (row.proposal.item.kind == ScheduleKind.work &&
+                row.proposal.item.workCategory != WorkCategory.dayOff)
+              row.copyWith(directoryDigest: reviewedDirectoryDigest(
+                row.proposal.item, row.occurrenceKey.$2, row.associations, legends,
+              ))
+            else
+              row,
+        ];
         final duplicates = _duplicateBatchGroups(combinedRows);
         final duplicateIndexes = duplicates.values
             .expand((indexes) => indexes)
@@ -5518,11 +5532,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
           hasNewShiftReminder;
-      final savedSupervisorIds = {
-        for (final profile
-            in await ref.read(supervisorRepositoryProvider).getItems())
-          profile.id,
+      final savedProfiles = {
+        for (final profile in _savedSupervisorProfiles) profile.id: profile,
       };
+      final savedSupervisorIds = savedProfiles.keys.toSet();
       final supervisorsToSave = selectedSupervisors
           .where((profile) => savedSupervisorIds.add(profile.id))
           .toList(growable: false);
@@ -5574,6 +5587,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             occurrenceCoworkerUpdates: occurrenceCoworkerUpdates,
             codeDefinitions: selectedCodeDefinitions,
             reviewedCodeDefinitions: _savedRosterLegends,
+            reviewedDirectory: {
+              for (final row in selected)
+                if (row.directoryDigest case final digest?)
+                  row.occurrenceKey: digest,
+            },
+            reviewedSupervisors: {
+              for (final profile in selectedSupervisors)
+                profile.id: savedProfiles.containsKey(profile.id) ? profile : null,
+            },
             supervisorProfiles: supervisorsToSave,
             replaceExisting: _replaceMatches,
             historyDraft: ScheduleImportHistoryDraft(
@@ -8642,6 +8664,7 @@ Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   },
   'included': row.included,
   'existing': row.existing == null ? null : encodeReviewedItem(row.existing!),
+  if (row.directoryDigest != null) 'directoryDigest': row.directoryDigest,
   if (row.requiresLinkReview) 'requiresLinkReview': true,
   'ambiguous': row.ambiguousMatch,
   'coworkerOnly': row.coworkerOnly,
@@ -8675,6 +8698,7 @@ _ImportRow _decodeImportRow(Object? value) {
     existing: row['existing'] == null
         ? null
         : _decodeScheduleItem(row['existing']),
+    directoryDigest: _draftString(row['directoryDigest']),
     requiresLinkReview: row['requiresLinkReview'] == true,
     ambiguousMatch: row['ambiguous'] == true,
     coworkerOnly: row['coworkerOnly'] == true,

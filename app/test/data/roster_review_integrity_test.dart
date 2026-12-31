@@ -2,8 +2,10 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/data/work_code_legend_repository.dart';
 import 'package:shift_study/data/work_occurrence_coworker_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/domain/work_occurrence_coworkers.dart';
 
 void main() {
@@ -59,6 +61,60 @@ void main() {
     expect(await repository.wasImportDraftCommitted(second), isTrue);
     expect(await repository.wasImportDraftCommitted(first), isFalse);
     expect((await database.getPreferences()).length, 1);
+  });
+
+  group('event-only import using a saved directory definition', () {
+    const employer = 'Synthetic employer';
+    const other = 'Independent employer';
+    const token = 'abcdef0123456789abcdef0123456789';
+    late WorkCodeLegendRepository codes;
+    late List<WorkCodeLegend> reviewed;
+
+    WorkCodeLegend definition(String workplace, int end) => WorkCodeLegend(
+      id: 'legend-$workplace',
+      employer: workplace,
+      code: 'DA',
+      assignmentDetails: 'Packing',
+      timeWindows: [WorkCodeTimeWindow(startMinute: 540, endMinute: end)],
+      effectiveStartDate: date,
+      effectiveEndDate: date,
+    );
+
+    setUp(() async {
+      codes = WorkCodeLegendRepository(database);
+      await codes.save(definition(employer, 600));
+      await codes.save(definition(other, 600));
+      reviewed = await codes.getItems();
+    });
+
+    Future<ScheduleImportResult> commit() => repository.applyRosterImport(
+      draftId: token,
+      eventItems: [
+        shift('incoming').copyWith(employerName: employer, codeMeaning: 'Packing'),
+      ],
+      reviewedItems: const {'incoming': null},
+      coworkerUpdates: const [],
+      reviewedCodeDefinitions: reviewed,
+      replaceExisting: false,
+    );
+
+    test('changed reused hours reject the event and receipt', () async {
+      await codes.save(definition(employer, 660));
+      await expectLater(commit(), throwsFormatException);
+      expect((await repository.getItems()).single.id, 'target');
+      expect(await repository.wasImportDraftCommitted(token), isFalse);
+    });
+
+    test('same code changed at another employer permits the event', () async {
+      await codes.save(definition(other, 660));
+      await commit();
+      final incoming = (await repository.getItems()).singleWhere(
+        (item) => item.id == 'incoming',
+      );
+      expect(incoming.employerName, employer);
+      expect(incoming.intervals.single.endMinute, 600);
+      expect(await repository.wasImportDraftCommitted(token), isTrue);
+    });
   });
 
   for (final change in ['edited', 'deleted', 'newly occupied']) {

@@ -646,6 +646,8 @@ class ScheduleRepository {
     List<WorkOccurrenceCoworkers> occurrenceCoworkerUpdates = const [],
     List<WorkCodeLegend> codeDefinitions = const [],
     List<WorkCodeLegend>? reviewedCodeDefinitions,
+    Map<(String, CivilDate), String> reviewedDirectory = const {},
+    Map<String, SupervisorProfile?> reviewedSupervisors = const {},
     String? draftId,
     List<SupervisorProfile> supervisorProfiles = const [],
     required bool replaceExisting,
@@ -800,6 +802,44 @@ class ScheduleRepository {
         for (final profile in existingSupervisors) profile.id,
       };
       final savedDefinitions = await legendRepository.getItems();
+      if (reviewedSupervisors.isNotEmpty) {
+        final current = {for (final profile in existingSupervisors) profile.id: profile};
+        for (final entry in reviewedSupervisors.entries) {
+          final saved = current[entry.key];
+          if (saved?.name != entry.value?.name || saved?.type != entry.value?.type) {
+            throw const FormatException(
+              'A supervisor changed after review. Check the roster again.',
+            );
+          }
+        }
+      }
+      if (reviewedCodeDefinitions != null || reviewedDirectory.isNotEmpty) {
+        final affected = <(String, CivilDate), ScheduleItem>{
+          for (final item in [...eventItems, ...coworkerUpdates])
+            (item.id, item.startDate): item,
+          for (final row in dated)
+            if (byId[row.shiftItemId] case final item?)
+              (item.id, row.occurrenceDate): item,
+        };
+        for (final entry in affected.entries) {
+          final key = entry.key;
+          final item = entry.value;
+          final links = rosterAssociations[key] ?? const <RosterAssociation>[];
+          final snapshot = reviewedDirectory[key];
+          if (snapshot == null &&
+              (reviewedCodeDefinitions == null ||
+                  item.importProvenance?.uid.startsWith('roster-cell-') != true ||
+                  item.workCategory == WorkCategory.dayOff)) continue;
+          final expected = snapshot ?? reviewedDirectoryDigest(
+            item, key.$2, links, reviewedCodeDefinitions!,
+          );
+          if (expected != reviewedDirectoryDigest(item, key.$2, links, savedDefinitions)) {
+            throw const FormatException(
+              'Work Directory changed after review. Check the affected roster code before saving.',
+            );
+          }
+        }
+      }
       final definitionsToSave = <WorkCodeLegend>[];
       for (var index = 0; index < codeDefinitions.length; index++) {
         final definition = codeDefinitions[index];

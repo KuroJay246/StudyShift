@@ -1,3 +1,8 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../domain/roster_association.dart';
 import '../domain/schedule.dart';
 import '../domain/work_code_legend.dart';
 
@@ -77,3 +82,29 @@ Map<String, Object?> encodeReviewedLegend(WorkCodeLegend legend) => {
   'effectiveStart': legend.effectiveStartDate?.toString(),
   'effectiveEnd': legend.effectiveEndDate?.toString(),
 };
+
+
+/// Only the dated codes actually consulted by a proposal and its linked crew.
+/// Includes absence, so a newly occupied scope also requires fresh review.
+String reviewedDirectoryDigest(
+  ScheduleItem item,
+  CivilDate date,
+  Iterable<RosterAssociation> links,
+  Iterable<WorkCodeLegend> directory,
+) {
+  String code(String? value) =>
+      (value ?? '').replaceAll(RegExp(r'\s+'), '').toUpperCase();
+  final employer = item.employerName?.trim().toLowerCase() ?? '';
+  final scopes = <(String, CivilDate)>{
+    (code(item.code), date),
+    for (final link in links) (code(link.code), date.addDays(link.dayOffset)),
+  };
+  final matches = directory.where((entry) =>
+      entry.employer.trim().toLowerCase() == employer &&
+      scopes.any((scope) =>
+          scope.$1 == code(entry.code) && entry.appliesOn(scope.$2))).toList()
+    ..sort((a, b) => a.id.compareTo(b.id));
+  return sha256.convert(utf8.encode(jsonEncode(
+    matches.map(encodeReviewedLegend).toList(),
+  ))).toString();
+}
