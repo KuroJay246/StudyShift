@@ -12,6 +12,36 @@ import java.util.concurrent.TimeoutException
 
 class ScheduleOcrRenderingTest {
     @Test
+    fun darkTableWithSectionDividerKeepsGlyphsAndDivider() {
+        val black = 0xff000000.toInt()
+        val raster = object : PixelRaster {
+            override val width = 640
+            override val height = 480
+            override fun readRow(y: Int, pixels: IntArray) {
+                pixels.fill(-1)
+                if (y in 40..440) {
+                    for (x in listOf(20, 120, 170, 220, 300, 520)) pixels[x] = black
+                    pixels.fill(black, 260, 268)
+                    if (y % 40 == 0) pixels.fill(black, 20, 521)
+                }
+                if (y == 65) pixels.fill(black, 42, 80)
+            }
+        }
+        val rules = requireNotNull(detectRuledRoster(raster))
+        assertTrue(rules.supplementalOnly)
+        val pixels = IntArray(raster.width)
+        raster.readRow(65, pixels)
+        rules.clearRow(65, pixels)
+        assertEquals(-1, pixels[120])
+        assertEquals(black, pixels[60])
+        assertEquals(black, pixels[263])
+        raster.readRow(80, pixels)
+        rules.clearRow(80, pixels)
+        assertEquals(-1, pixels[130])
+        assertEquals(black, pixels[263])
+    }
+
+    @Test
     fun sparseRuledRosterRecoversOnlyContinuousBorders() {
         val vertical = setOf(10, 90, 230, 340, 460, 590)
         val horizontal = setOf(50, 90, 130, 170, 210, 250)
@@ -31,6 +61,7 @@ class ScheduleOcrRenderingTest {
             }
         }
         val grid = detectRuledRoster(raster)!!
+        assertFalse(grid.supplementalOnly)
         assertEquals(vertical, grid.columns.toSet())
         assertEquals(horizontal, grid.rows.toSet())
         val pixels = IntArray(raster.width)

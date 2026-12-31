@@ -296,16 +296,16 @@ internal object ScheduleOcrReader {
         } else {
             emptyList()
         }
-        if (rosterTable && visualSource == "renderedPdfPixels" && isMutable) {
-            detectRuledRoster(asPixelRaster())?.let { grid ->
-                val pixels = IntArray(width)
-                for (y in grid.rows.first()..grid.rows.last()) {
-                    getPixels(pixels, 0, width, 0, y, width, 1)
-                    grid.clearRow(y, pixels)
-                    setPixels(pixels, 0, width, 0, y, width, 1)
-                }
+        val rules = if (rosterTable && isMutable) detectRuledRoster(asPixelRaster()) else null
+        fun prepareGrid(grid: RuledRoster) {
+            val pixels = IntArray(width)
+            for (y in grid.rows.first()..grid.rows.last()) {
+                getPixels(pixels, 0, width, 0, y, width, 1)
+                grid.clearRow(y, pixels)
+                setPixels(pixels, 0, width, 0, y, width, 1)
             }
         }
+        if (rules != null && !rules.supplementalOnly) prepareGrid(rules)
         val input = if (bounds.top == 0 && bounds.bottomExclusive == height) this
             else Bitmap.createBitmap(this, 0, bounds.top, width, bounds.bottomExclusive - bounds.top)
         var isolatedGrid = false
@@ -333,6 +333,9 @@ internal object ScheduleOcrReader {
             extractionRunId = extractionRunId,
         ).toMutableList()
         if (rosterTable && !isolatedGrid) {
+            // Dark ink can also belong to text. Keep the original full-page
+            // observations and clean only the existing regional cross-check.
+            if (rules != null && rules.supplementalOnly) prepareGrid(rules)
             tokens.addAll(recognizeRosterStrips(recognizer, page, extractionRunId, bounds, tokens, stripBudget))
         }
         val deduplicated = deduplicateOcrTokens(tokens)
@@ -574,12 +577,17 @@ internal interface PixelRaster {
 
 /** Restrict OCR cleanup to thin intersecting neutral-grey rules. Never
  * extrapolate cells from these coordinates or use them as staff evidence. */
-internal data class RuledRoster(val rows: List<Int>, val columns: List<Int>) {
+internal data class RuledRoster(
+    val rows: List<Int>,
+    val columns: List<Int>,
+    val supplementalOnly: Boolean,
+    val dividers: Set<Int>,
+) {
     fun clearRow(y: Int, pixels: IntArray) {
         if (y !in rows.first()..rows.last()) return
         if (rows.binarySearch(y) >= 0) {
             for (x in columns.first()..columns.last()) {
-                if (isGreyRule(pixels[x])) pixels[x] = -1
+                if (x !in dividers && isGreyRule(pixels[x])) pixels[x] = -1
             }
         } else {
             for (x in columns) if (isGreyRule(pixels[x])) pixels[x] = -1
@@ -589,7 +597,7 @@ internal data class RuledRoster(val rows: List<Int>, val columns: List<Int>) {
 
 private fun isGreyRule(pixel: Int): Boolean {
     val grey = pixel and 255
-    return grey in 75..215 && pixel == (0xff000000.toInt() or (grey * 0x010101))
+    return grey in 0..215 && pixel == (0xff000000.toInt() or (grey * 0x010101))
 }
 
 internal fun detectRuledRoster(raster: PixelRaster): RuledRoster? {
@@ -597,6 +605,7 @@ internal fun detectRuledRoster(raster: PixelRaster): RuledRoster? {
     val height = raster.height
     if (width < 240 || height < 120) return null
     val pixels = IntArray(width)
+    var darkRules = false
     val vertical = IntArray(width)
     val longest = IntArray(width)
     val tops = IntArray(width)
@@ -613,6 +622,9 @@ internal fun detectRuledRoster(raster: PixelRaster): RuledRoster? {
             }
             run++
             vertical[x]++
+            if ((pixels[x] and 255) < 75 && (run >= width / 2 || vertical[x] >= height / 3)) {
+                darkRules = true
+            }
             if (run > lengths[y]) {
                 lengths[y] = run
                 lefts[y] = x - run + 1
@@ -623,7 +635,17 @@ internal fun detectRuledRoster(raster: PixelRaster): RuledRoster? {
             }
         }
     }
-    val columns = longest.indices.filter { longest[it] >= height / 3 }
+    val candidates = longest.indices.filter { longest[it] >= height / 3 }
+    // A filled gutter separates panels. Do not erase it or count it as
+    // several employee columns. Still require four thin aligned rulings.
+    val dividers = mutableSetOf<Int>()
+    var i = 0
+    while (i < candidates.size) {
+        val start = i++
+        while (i < candidates.size && candidates[i] == candidates[i - 1] + 1) i++
+        if (i - start > 4) dividers.addAll(candidates.subList(start, i))
+    }
+    val columns = candidates.filterNot { it in dividers }
     if (columns.size < 4 || columns.last() - columns.first() < width / 2) return null
     val top = columns.maxOf { tops[it] }
     val bottom = columns.minOf { tops[it] + longest[it] - 1 }
@@ -646,7 +668,7 @@ internal fun detectRuledRoster(raster: PixelRaster): RuledRoster? {
         return count >= 4
     }
     if (!thinSpacedRules(columns) || !thinSpacedRules(rows)) return null
-    return RuledRoster(rows, columns)
+    return RuledRoster(rows, columns, darkRules || dividers.isNotEmpty(), dividers)
 }
 
 /** Finds only large, contiguous non-paper color regions. These are candidate
