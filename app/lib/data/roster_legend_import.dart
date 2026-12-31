@@ -374,7 +374,12 @@ class RosterLegendImportParser {
         .toSet()
         .toList(growable: false);
     // OCR can read table rules as a standalone dash or equals sign.
-    final details = isRosterSeparator(remainder) ? '' : remainder;
+    final details = isRosterSeparator(remainder)
+        ? ''
+        : remainder.replaceAll(
+            RegExp(r'^[-\u2013\u2014]{2,}\s+|\s+[-\u2013\u2014]{2,}$'),
+            '',
+          );
     final id = 'ocr-legend-$rowKey-$code';
     return WorkCodeLegend(
       id: id,

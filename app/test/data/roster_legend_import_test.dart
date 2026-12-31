@@ -4,6 +4,33 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  test('OCR rule fragments stay out of the assignment label', () {
+    OcrTextToken cell(String text, double left, double right, double y) =>
+        OcrTextToken(
+          text: text,
+          left: left,
+          right: right,
+          top: y,
+          bottom: y + .02,
+          source: RecognitionSource.fullPageOcr,
+        );
+    final result = const RosterLegendImportParser().detect([
+      cell('SHIFT LEGEND', .05, .25, .10),
+      cell('M6', .06, .09, .20),
+      cell('1400-1800', .12, .26, .20),
+      cell('\u2014-', .28, .30, .20),
+      cell('Dispatch', .35, .49, .20),
+      cell('M7', .06, .09, .30),
+      cell('0800-1600', .12, .26, .30),
+      cell('Check-in - North', .35, .56, .30),
+      cell('--', .60, .63, .30),
+    ]);
+    expect(
+      result.definitions.map((entry) => entry.assignmentDetails),
+      unorderedEquals(['Dispatch', 'Check-in - North']),
+    );
+  });
+
   test('overprinted OCR noise stays out of a positioned PDF description', () {
     OcrTextToken token(
       String value,
