@@ -29,7 +29,10 @@ const _barrierFunction = 'qa_wait_during_restore';
 void main() {
   final mode = Platform.environment[_modeEnvironmentKey];
   if (mode == 'seed') {
-    test('seed isolated original restore state', _seedOriginalState);
+    test(
+      'seed isolated original restore state',
+      () => seedOriginalState(_databaseFile()),
+    );
   } else if (mode == 'interrupt') {
     test(
       'pause replace restore inside its transaction for process termination',
@@ -39,7 +42,7 @@ void main() {
   } else if (mode == 'verify') {
     test(
       'reopen and verify original data after process death',
-      _verifyOriginalState,
+      () => verifyOriginalState(_databaseFile()),
     );
   } else {
     test('requires a supported isolated mode', () {
@@ -56,8 +59,8 @@ File _databaseFile() {
   return File(path);
 }
 
-Future<void> _seedOriginalState() async {
-  final database = ScheduleDatabase.forTesting(NativeDatabase(_databaseFile()));
+Future<void> seedOriginalState(File file) async {
+  final database = ScheduleDatabase.forTesting(NativeDatabase(file));
   try {
     final term = _originalTerm();
     final shift = _originalShift();
@@ -136,8 +139,12 @@ Future<void> _pauseReplaceRestore() async {
   if (barrierPath == null || barrierPath.isEmpty) {
     throw StateError('The process-death test barrier path is missing.');
   }
+  await pauseReplaceRestore(_databaseFile(), File(barrierPath));
+}
+
+Future<void> pauseReplaceRestore(File file, File barrier) async {
   final database = ScheduleDatabase.forTesting(
-    NativeDatabase(_databaseFile(), setup: _registerBarrier),
+    NativeDatabase(file, setup: (db) => _registerBarrier(db, barrier)),
   );
   try {
     await database.customStatement('''
@@ -244,8 +251,8 @@ Future<void> _pauseReplaceRestore() async {
   }
 }
 
-Future<void> _verifyOriginalState() async {
-  final database = ScheduleDatabase.forTesting(NativeDatabase(_databaseFile()));
+Future<void> verifyOriginalState(File file) async {
+  final database = ScheduleDatabase.forTesting(NativeDatabase(file));
   try {
     final items = await ScheduleRepository(database).getItems();
     expect(items.map((item) => item.id).toSet(), {
@@ -300,6 +307,14 @@ Future<void> _verifyOriginalState() async {
       'original-work-session',
     });
     expect(sessions.single.title, 'Original actual work');
+    expect(sessions.single.scheduleItemId, 'original-shift');
+    final interval = sessions.single.intervals.single;
+    expect(interval.startedAt.toUtc(), DateTime.utc(2026, 11, 2, 8));
+    expect(interval.endedAt?.toUtc(), DateTime.utc(2026, 11, 2, 16));
+    expect(
+      (await WorkOvertimeRepository(database).getAll()).single.minutes,
+      30,
+    );
 
     final integrity = await database
         .customSelect('PRAGMA integrity_check')
@@ -333,16 +348,12 @@ ScheduleItem _originalShift() => ScheduleItem(
   code: 'OX',
 );
 
-void _registerBarrier(CommonDatabase database) {
+void _registerBarrier(CommonDatabase database, File barrier) {
   database.createFunction(
     functionName: _barrierFunction,
     directOnly: false,
     function: (_) {
-      final path = Platform.environment[_barrierEnvironmentKey];
-      if (path == null || path.isEmpty) {
-        throw StateError('Restore barrier path disappeared from environment.');
-      }
-      File(path).writeAsStringSync('replace-transaction-active', flush: true);
+      barrier.writeAsStringSync('replace-transaction-active', flush: true);
       while (true) {
         sleep(const Duration(milliseconds: 50));
       }
