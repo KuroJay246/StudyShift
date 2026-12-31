@@ -6807,7 +6807,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 label: const Text('Add another file'),
               ),
             ],
-            if (!hasChanges && pendingRosterReviewCount == 0 && _error == null)
+            if (!hasChanges && pendingRosterReviewCount == 0 && _error == null) ...[
+              const SizedBox(height: 12),
               Card(
                 key: const ValueKey('smart-import-empty-review'),
                 child: ListTile(
@@ -6840,6 +6841,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ),
                 ),
               ),
+            ],
             if (scheduleRows.isNotEmpty)
               _reviewGroup(
                 key: const ValueKey('smart-import-group-schedule'),

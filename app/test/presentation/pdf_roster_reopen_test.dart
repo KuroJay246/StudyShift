@@ -68,6 +68,12 @@ void main() {
         name = 'renamed-roster.pdf';
         await _review(tester, reopened);
         expect(find.text('No new changes found'), findsOneWidget);
+        final addFile = find.byKey(const ValueKey('smart-import-add-file'));
+        final notice = find.byKey(const ValueKey('smart-import-empty-review'));
+        expect(
+          tester.getTopLeft(notice).dy - tester.getBottomLeft(addFile).dy,
+          greaterThanOrEqualTo(12),
+        );
         expect(await _snapshot(reopened), saved);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
