@@ -73,6 +73,33 @@ class WeatherFixTest {
     }
 
     @Test
+    fun invalidCoordinatesCannotDisplaceAUsableCacheEntry() {
+        val now = 90_000_000_000L
+        val valid = Triple(now - 1, 0.0, 0.0)
+        val fixes = listOf(
+            valid,
+            Triple(now, Double.NaN, 0.0),
+            Triple(now, 0.0, 181.0),
+            Triple(now, -91.0, 0.0),
+            Triple(now, 0.0, Double.NEGATIVE_INFINITY),
+        )
+        val result = freshestWeatherFix(
+            fixes, now, validCoordinates = { validWeatherCoordinates(it.second, it.third) },
+        ) { it.first }
+        assertEquals(valid, result)
+    }
+
+    @Test
+    fun coordinatesIncludeBoundariesButExcludeInvalidProviderValues() {
+        assertTrue(validWeatherCoordinates(90.0, -180.0))
+        assertTrue(validWeatherCoordinates(-90.0, 180.0))
+        assertFalse(validWeatherCoordinates(90.1, 0.0))
+        assertFalse(validWeatherCoordinates(0.0, -180.1))
+        assertFalse(validWeatherCoordinates(Double.POSITIVE_INFINITY, 0.0))
+        assertFalse(validWeatherCoordinates(0.0, Double.NaN))
+    }
+
+    @Test
     fun emptyNetworkReplyDoesNotDiscardPendingFusedFix() {
         val errors = mutableListOf<String>()
         var stops = 0

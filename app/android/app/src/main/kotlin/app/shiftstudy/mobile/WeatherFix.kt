@@ -4,12 +4,20 @@ package app.shiftstudy.mobile
 internal fun isFreshWeatherFix(fixNanos: Long, nowNanos: Long): Boolean =
     fixNanos > 0 && nowNanos - fixNanos in 0L..60_000_000_000L
 
+// Reject invalid provider coordinates before selecting a fix or cancelling
+// another provider. Zero and the exact geographic limits are legitimate.
+internal fun validWeatherCoordinates(latitude: Double, longitude: Double): Boolean =
+    latitude in -90.0..90.0 && longitude in -180.0..180.0
+
 // Android may retain a fix much longer than the app considers current.
 internal fun <T> freshestWeatherFix(
     fixes: Iterable<T>,
     nowNanos: Long,
+    validCoordinates: (T) -> Boolean = { true },
     capturedAt: (T) -> Long,
-): T? = fixes.filter { isFreshWeatherFix(capturedAt(it), nowNanos) }.maxByOrNull(capturedAt)
+): T? = fixes.filter {
+    validCoordinates(it) && isFreshWeatherFix(capturedAt(it), nowNanos)
+}.maxByOrNull(capturedAt)
 
 // Flutter can request a refresh while the activity is leaving the foreground.
 // Pause the lookup without implying that the user changed Android permissions.

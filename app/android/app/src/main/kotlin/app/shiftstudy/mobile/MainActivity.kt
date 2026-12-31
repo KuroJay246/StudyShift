@@ -1158,14 +1158,16 @@ class MainActivity : FlutterActivity() {
         fun permitted() = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
+        fun validCoordinates(location: Location) =
+            validWeatherCoordinates(location.latitude, location.longitude)
+
         fun respond(location: Location?, anotherPending: Boolean = false) {
             if (!permitted()) {
                 request.fail("location_permission_denied")
                 return
             }
-            if (location == null || !isFreshWeatherFix(
-                    location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
-                )
+            if (location == null || !validCoordinates(location) ||
+                !isFreshWeatherFix(location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos())
             ) {
                 request.unavailable(anotherPending)
             } else {
@@ -1205,9 +1207,9 @@ class MainActivity : FlutterActivity() {
                         null
                     }
                 }
-                return freshestWeatherFix(fixes, android.os.SystemClock.elapsedRealtimeNanos()) {
-                    it.elapsedRealtimeNanos
-                }
+                return freshestWeatherFix(
+                    fixes, android.os.SystemClock.elapsedRealtimeNanos(), ::validCoordinates,
+                ) { it.elapsedRealtimeNanos }
             }
 
             // All callbacks run on the main thread. A slow primary may still
