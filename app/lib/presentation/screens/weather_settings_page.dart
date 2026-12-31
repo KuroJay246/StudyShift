@@ -441,23 +441,30 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           const SizedBox(height: 16),
           Text('Layout', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
-          SegmentedButton<WeatherLayout>(
-            segments: const [
-              ButtonSegment(
-                value: WeatherLayout.compact,
-                label: Text('Compact'),
-                icon: Icon(Icons.view_agenda_outlined),
-              ),
-              ButtonSegment(
-                value: WeatherLayout.moreDetails,
-                label: Text('More details'),
-                icon: Icon(Icons.view_agenda_rounded),
-              ),
-            ],
-            selected: {preferences.effectiveWeatherLayout},
-            onSelectionChanged: _saving
-                ? null
-                : (selection) => _setLayout(selection.single),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final labelSize = MediaQuery.textScalerOf(context).scale(14);
+              final stacked = constraints.maxWidth / 2 < 48 + 6 * labelSize;
+              return SegmentedButton<WeatherLayout>(
+                direction: stacked ? Axis.vertical : Axis.horizontal,
+                segments: const [
+                  ButtonSegment(
+                    value: WeatherLayout.compact,
+                    label: Text('Compact'),
+                    icon: Icon(Icons.view_agenda_outlined),
+                  ),
+                  ButtonSegment(
+                    value: WeatherLayout.moreDetails,
+                    label: Text('More details'),
+                    icon: Icon(Icons.view_agenda_rounded),
+                  ),
+                ],
+                selected: {preferences.effectiveWeatherLayout},
+                onSelectionChanged: _saving
+                    ? null
+                    : (selection) => _setLayout(selection.single),
+              );
+            },
           ),
           const SizedBox(height: 24),
           Text(
@@ -891,40 +898,47 @@ class _WeatherTodayPreview extends StatelessWidget {
               style: Theme.of(context).textTheme.labelLarge,
             ),
             const SizedBox(height: 8),
-            Row(
+            OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              overflowAlignment: OverflowBarAlignment.start,
+              spacing: 8,
+              overflowSpacing: 4,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        greetingForWeather(
-                          localHour: DateTime.now().hour,
-                          isDay: reading.snapshot.isDay,
-                        ),
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      greetingForWeather(
+                        localHour: DateTime.now().hour,
+                        isDay: reading.snapshot.isDay,
                       ),
-                      if (preferences.effectiveWeatherLayout ==
-                          WeatherLayout.moreDetails)
-                        Text(
-                          secondary,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                    ],
-                  ),
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    if (preferences.effectiveWeatherLayout ==
+                        WeatherLayout.moreDetails)
+                      Text(
+                        secondary,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                  ],
                 ),
-                WeatherConditionIcon(
-                  code: weather.weatherCode,
-                  isDay: weather.isDay,
-                  windSpeedKmh: weather.windSpeedKmh,
-                  size: 28,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '${weather.temperatureC.round()}°',
-                  style: Theme.of(context).textTheme.titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    WeatherConditionIcon(
+                      code: weather.weatherCode,
+                      isDay: weather.isDay,
+                      windSpeedKmh: weather.windSpeedKmh,
+                      size: 28,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${weather.temperatureC.round()}°',
+                      style: Theme.of(context).textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ],
                 ),
               ],
             ),

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:shift_study/data/open_meteo_weather_service.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/weather_repository.dart';
+import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/design/studyshift_spacing.dart';
 import 'package:shift_study/presentation/screens/weather_settings_page.dart';
 
@@ -603,6 +605,84 @@ void main() {
 
     expect(find.text('Approximate location'), findsOneWidget);
     expect(find.text('Place name unavailable'), findsNothing);
+  });
+
+  testWidgets('Weather preview and layout keep words intact at 320dp and 2x', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final inter = FontLoader('Inter')
+        ..addFont(rootBundle.load('assets/fonts/Inter.ttf'));
+      await inter.load();
+    });
+    await tester.binding.setSurfaceSize(const Size(320, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime(2034, 1, 1, 22);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appPreferencesProvider.overrideWith(
+            (_) async => const AppPreferences(
+              weatherEnabled: true,
+              weatherFollowLocation: true,
+            ),
+          ),
+          weatherReadingProvider.overrideWith(
+            (_) async => WeatherReading(
+              place: const WeatherPlace(
+                name: 'North',
+                label: 'North',
+                latitude: 10,
+                longitude: 20,
+              ),
+              snapshot: WeatherSnapshot(
+                observedAt: now,
+                temperatureC: -12,
+                apparentTemperatureC: -13,
+                windSpeedKmh: 4,
+                precipitationProbability: 0,
+                weatherCode: 0,
+                isDay: false,
+                sunrise: null,
+                sunset: null,
+              ),
+              fetchedAt: now,
+              isCached: false,
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: const WeatherSettingsPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final split = <String>[];
+    for (final label in ['Goodnight', '-12°', 'Compact', 'More details']) {
+      await tester.scrollUntilVisible(
+        find.text(label),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final text = tester.renderObject<RenderParagraph>(find.text(label));
+      expect(text.didExceedMaxLines, isFalse, reason: label);
+      for (final word in RegExp(r'\S+').allMatches(label)) {
+        final boxes = text.getBoxesForSelection(
+          TextSelection(baseOffset: word.start, extentOffset: word.end),
+        );
+        if (boxes.map((box) => box.top).toSet().length != 1) {
+          split.add(word.group(0)!);
+        }
+      }
+    }
+    expect(split, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('weather disclaimer clears the Android navigation bar', (
