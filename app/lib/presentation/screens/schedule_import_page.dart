@@ -586,6 +586,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   List<ScheduleImportNotice> _notices = const [];
   bool _visualVerificationIncomplete = false;
   String? _sourceName;
+  final _documents = <String, ({
+    String name, ScheduleImportSourceType type, String? digest, String parserVersion,
+  })>{};
+  bool get _hasOlderDocument => _documents.values.any(
+    (doc) => doc.parserVersion != doc.type.parserVersion,
+  );
   String? _recognizedText;
   bool _loading = false;
   final Stopwatch _processingStopwatch = Stopwatch();
@@ -984,6 +990,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   void _clearStagedImportFields() {
+    _documents.clear();
     _earlierParserVersion = null;
     _draftId = null;
     _preparedPartial = false;
@@ -1413,6 +1420,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       await _discardUnreadableDraft();
       if (!mounted || _draftRecoveryPending) return;
     }
+    String? stagedAlias;
+    String? originalName;
+    String? digest;
+    ScheduleImportSourceType? documentType;
     final previousError = _error;
     final previousAppend = _appendIncoming;
     final previousSupervisorIds = _directoryMatchedSavedSupervisorIds.toSet();
@@ -1442,6 +1453,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         return;
       }
       _beginProcessing('Reading the selected file');
+      originalName = selected.name;
+      digest = selected.bytes == null ? null : sha256.convert(selected.bytes!).toString();
       String? pdfDigest;
       PositionedRosterInspection? inspection;
       List<OcrTextToken> selectablePdfTokens = const [];
@@ -1451,7 +1464,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         // Returning to the picker and choosing the very same PDF should
         // preserve the current draft. Never reuse a file name or URI alone.
         if (!append) {
-          pdfDigest = sha256.convert(selected.bytes!).toString();
+          pdfDigest = digest;
           if (_rows.isEmpty &&
               _rosterDetection != null &&
               _sourceName == selected.name &&
@@ -1558,6 +1571,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       if (!append) _directoryMatchedSavedSupervisorIds.clear();
       _setProcessingStage('Finding tables, rows and date columns');
       final sourceName = _batchSourceName(selected.name, append: append);
+      stagedAlias = sourceName;
       final fileName = selected.name.toLowerCase();
       if (selected.extractedText case final extractedText?) {
         final zone = await ref.read(deviceTimeZoneIdProvider.future);
@@ -1569,6 +1583,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             : fileName.endsWith('.pdf')
             ? ScheduleImportSourceType.pdfOcr
             : ScheduleImportSourceType.imageOcr;
+        documentType = sourceType;
         inspection ??= await inspectPositionedRoster(
           selected.ocrTokens,
           selectable: selectablePdfTokens,
@@ -1722,6 +1737,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final ScheduleImportSourceType sourceType;
       if (fileName.endsWith('.ics')) {
         sourceType = ScheduleImportSourceType.ics;
+        documentType = sourceType;
         final zone = await ref.read(deviceTimeZoneIdProvider.future);
         if (!mounted || _processingCancelRequested) return;
         final text = utf8.decode(selected.bytes!, allowMalformed: false);
@@ -1732,6 +1748,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
       } else if (fileName.endsWith('.csv')) {
         sourceType = ScheduleImportSourceType.csv;
+        documentType = sourceType;
         final text = _decodeCsv(selected.bytes!);
         final inspection = await inspectCsvRoster(text);
         if (!mounted || _processingCancelRequested) return;
@@ -1781,9 +1798,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _pendingTableOriginalName = selected?.name;
             _pendingTableType = sourceType;
             _pendingTableSourceUri = selected?.sourceUri;
-            _pendingTableSourceDigest = selected?.bytes == null
-                ? null
-                : sha256.convert(selected!.bytes!).toString();
+            _pendingTableSourceDigest = digest;
             _tableHeaders = headers;
             _columnSelections = _suggestColumns(headers);
           });
@@ -1792,6 +1807,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         preview = await _csvParser.parse(text, sourceName: sourceName);
       } else if (fileName.endsWith('.xlsx')) {
         sourceType = ScheduleImportSourceType.xlsx;
+        documentType = sourceType;
         final inspection = await inspectXlsxRoster(selected.bytes!);
         if (!mounted || _processingCancelRequested) return;
         final matrix = inspection.matrix;
@@ -1840,9 +1856,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _pendingTableOriginalName = selected?.name;
             _pendingTableType = sourceType;
             _pendingTableSourceUri = selected?.sourceUri;
-            _pendingTableSourceDigest = selected?.bytes == null
-                ? null
-                : sha256.convert(selected!.bytes!).toString();
+            _pendingTableSourceDigest = digest;
             _tableHeaders = headers;
             _columnSelections = _suggestColumns(headers);
           });
@@ -1891,6 +1905,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         });
       }
     } finally {
+      // Publish source evidence only for a successfully staged file. An
+      // alias disambiguates display names, it never replaces the picker name.
+      if (mounted && !_processingCancelRequested && _error == null &&
+          stagedAlias != null && stagedAlias == _sourceName &&
+          originalName != null && documentType != null) {
+        _documents[stagedAlias] = (
+          name: originalName, type: documentType, digest: digest,
+          parserVersion: documentType.parserVersion,
+        );
+      }
       // End processing only after restoring the staged draft. The next
       // setState schedules its automatic save.
       if (mounted && _processingCancelRequested) {
@@ -2789,6 +2813,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   String _batchSourceName(String sourceName, {required bool append}) {
     if (!append) return sourceName;
     final existing = {
+      ..._documents.keys,
       ..._rosterLegendProposalsBySource.keys,
       ..._rosterLegendConflictsBySource.keys,
       ..._rosterLegendConflictPeersBySource.keys,
@@ -5466,7 +5491,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       );
       if (confirmed != true || !mounted) return;
     }
-    if (_earlierParserVersion != null) {
+    if (_earlierParserVersion != null || _hasOlderDocument) {
       final reviewed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -7186,6 +7211,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 icon: Icons.check_circle_outline,
                 message: 'Confirmed entries saved. Continue reviewing the remaining entries.',
               ),
+            if (_hasOlderDocument && _earlierParserVersion == null)
+              const _NoticeCard(icon: Icons.info_outline, message: 'A file used an earlier importer. Review it before saving.'),
             if (_earlierParserVersion != null)
               _NoticeCard(
                 icon: Icons.info_outline,
@@ -8196,6 +8223,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'draftId': _draftId ??= _newDraftId(),
     if (_continuingReview) 'continuingReview': true,
     'parserVersion': _earlierParserVersion ?? _sourceType?.parserVersion,
+    'documents': {
+      for (final entry in _documents.entries)
+        entry.key: {
+          'name': entry.value.name,
+          'type': entry.value.type.name,
+          'digest': entry.value.digest,
+          'parserVersion': entry.value.parserVersion,
+        },
+    },
     if (_sourceType == ScheduleImportSourceType.pdfOcr &&
         _earlierParserVersion == null &&
         !_visualVerificationIncomplete)
@@ -8342,6 +8378,23 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         : _decodeRosterDetection(_draftMap(detection));
     if (_sourceName?.isNotEmpty != true || _sourceType == null) {
       throw const FormatException('Saved import source details are missing.');
+    }
+    _documents.clear();
+    for (final entry in _draftMap(state['documents'] ?? const {}).entries) {
+      final data = _draftMap(entry.value);
+      final type = _draftEnum(ScheduleImportSourceType.values, data['type']);
+      final name = _draftString(data['name']);
+      final digest = _draftString(data['digest']);
+      final parser = _draftString(data['parserVersion']);
+      if (type == null || type == ScheduleImportSourceType.batch ||
+          name == null || name.isEmpty || entry.key.isEmpty ||
+          parser == null || !RegExp(r'^[0-9]{1,8}$').hasMatch(parser) ||
+          digest != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+        throw const FormatException('Invalid roster source evidence.');
+      }
+      _documents[entry.key] = (
+        name: name, type: type, digest: digest, parserVersion: parser,
+      );
     }
     // Unversioned drafts predate the second roster parser contract.
     final version = _draftString(state['parserVersion']) ?? '1';
