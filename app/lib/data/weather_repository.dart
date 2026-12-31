@@ -143,6 +143,7 @@ class WeatherRepository {
   // or serve a previous town's cached reading as the user's current area.
   Future<WeatherReading?> _follow(bool Function()? isForeground) async {
     Future<bool> allowed() async {
+      if (isForeground?.call() != true) return false;
       final current = await preferences.load();
       return current.weatherEnabled == true &&
           current.weatherFollowLocation &&
@@ -150,9 +151,18 @@ class WeatherRepository {
     }
 
     if (!await allowed()) return null;
-    final place = await followPlace!();
-    if (!await allowed()) return null;
-    final snapshot = await service.currentWeather(place);
+    final WeatherPlace place;
+    final WeatherSnapshot snapshot;
+    try {
+      place = await followPlace!();
+      if (!await allowed()) return null;
+      snapshot = await service.currentWeather(place);
+    } on Object {
+      // Android may report cancellation after pause. Obsolete errors must
+      // follow the same foreground and preference checks as late results.
+      if (!await allowed()) return null;
+      rethrow;
+    }
     if (!await allowed()) return null;
     return WeatherReading(
       place: place,

@@ -151,13 +151,21 @@ final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
   if (preferences.weatherEnabled == true && preferences.weatherFollowLocation) {
     // The person may have moved. Show loading while checking the new area
     // instead of presenting the previous location as current on Today.
+    // A request belongs to one foreground visit, even if the OS responds
+    // after resume but before Riverpod has rebuilt the provider.
+    var currentVisit = true;
     final listener = AppLifecycleListener(
+      onInactive: () => currentVisit = false,
       onResume: () => ref.invalidateSelf(asReload: true),
     );
-    ref.onDispose(listener.dispose);
+    ref.onDispose(() {
+      currentVisit = false;
+      listener.dispose();
+    });
     return ref.read(weatherRepositoryProvider).load(
       preferences,
-      isForeground: () => ref.mounted &&
+      isForeground: () => currentVisit &&
+          ref.mounted &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     );
   }

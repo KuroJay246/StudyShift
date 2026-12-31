@@ -69,12 +69,10 @@ class MainActivity : FlutterActivity() {
     private var pendingLocationResult: MethodChannel.Result? = null
     private val locationRequestCode = 7210
     private val followPermissionCode = 7211
-    private var foreground = false
-    private var cancelForegroundFix: (() -> Unit)? = null
+    private val weatherFixes = WeatherFixLifecycle()
 
     override fun onPause() {
-        foreground = false
-        cancelForegroundFix?.invoke()
+        weatherFixes.pause()
         super.onPause()
     }
 
@@ -82,8 +80,15 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        foreground = true
+        weatherFixes.resume()
         UpdateInstallStatusReceiver.dismissUpdateNotice(this)
+    }
+
+    override fun onDestroy() {
+        weatherFixes.pause()
+        pendingLocationResult?.error("location_interrupted", "Location check interrupted.", null)
+        pendingLocationResult = null
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -602,13 +607,12 @@ class MainActivity : FlutterActivity() {
                     "getApproximateLocation" -> requestApproximateLocation(result)
                     "requestFollowPermission" -> requestApproximateLocation(result, permissionOnly = true)
                     "getForegroundLocation" -> {
-                        val error = foregroundWeatherError(foreground) {
+                        val error = foregroundWeatherError(weatherFixes.resumed) {
                             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                         }
                         if (error != null) {
                             result.error(error, "Foreground location unavailable.", null)
                         } else {
-                            cancelForegroundFix?.invoke()
                             resolveApproximateLocation(result, following = true)
                         }
                     }
@@ -1106,8 +1110,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @Suppress("MissingPermission")
     private fun resolveApproximateLocation(result: MethodChannel.Result, following: Boolean = false) {
+        weatherFixes.start(following, onError = { code ->
+            val message = when (code) {
+                "location_permission_denied" -> "Approximate location permission was denied."
+                "location_timeout" -> "Could not get a location fix. Choose a place manually."
+                "location_interrupted" -> "Location check interrupted."
+                else -> "A location fix is unavailable. Choose a place manually."
+            }
+            result.error(code, message, null)
+        }) { request ->
+            beginLocationLookup(request, result)
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun beginLocationLookup(request: WeatherFixRequest, result: MethodChannel.Result) {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            request.fail("location_permission_denied")
+            return
+        }
         val manager = getSystemService(LOCATION_SERVICE) as LocationManager
         val providers = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1126,25 +1148,13 @@ class MainActivity : FlutterActivity() {
                 }
             }
         } catch (_: SecurityException) {
-            result.error("location_permission_denied", "Approximate location permission was denied.", null)
+            request.fail("location_permission_denied")
             return
         }
         if (provider == null) {
-            result.error("location_unavailable", "Turn on device location or choose a place manually.", null)
+            request.fail()
             return
         }
-
-        val request = WeatherFixRequest { code ->
-            if (following) cancelForegroundFix = null
-            val message = when (code) {
-                "location_permission_denied" -> "Approximate location permission was denied."
-                "location_timeout" -> "Could not get a location fix. Choose a place manually."
-                "location_interrupted" -> "Location check interrupted."
-                else -> "A location fix is unavailable. Choose a place manually."
-            }
-            result.error(code, message, null)
-        }
-        if (following) cancelForegroundFix = { request.fail("location_interrupted") }
 
         fun permitted() = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
@@ -1175,8 +1185,7 @@ class MainActivity : FlutterActivity() {
                         response["areaName"] = areaName.name
                         response["areaLabel"] = areaName.label
                     }
-                    request.finish {
-                        if (following) cancelForegroundFix = null
+                    weatherFixes.finish(request) {
                         result.success(response)
                     }
                 }
@@ -1187,7 +1196,7 @@ class MainActivity : FlutterActivity() {
             // Approximate fixes can be rate-limited. Reuse only a still-current
             // OS fix under the same permission, age and foreground rules.
             fun recentFix(): Location? {
-                if (!foreground || !permitted()) return null
+                if (!weatherFixes.resumed || !permitted()) return null
                 val fixes = providers.mapNotNull { name ->
                     try {
                         if (manager.isProviderEnabled(name)) manager.getLastKnownLocation(name) else null
@@ -1219,7 +1228,7 @@ class MainActivity : FlutterActivity() {
             }
             fun networkEnabled(): Boolean {
                 if (!permitted()) throw SecurityException()
-                return foreground && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                return weatherFixes.resumed && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
             }
 
             val timeout = Runnable {

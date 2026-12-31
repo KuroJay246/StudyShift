@@ -7,6 +7,62 @@ import org.junit.Test
 
 class WeatherFixTest {
     @Test
+    fun oneTimeGrantWaitsForResumeAndPauseRetiresGeocoderReply() {
+        val lifecycle = WeatherFixLifecycle()
+        val replies = mutableListOf<String>()
+        var started = 0
+        lateinit var pending: WeatherFixRequest
+        lifecycle.start(false, { replies.add(it) }) { request ->
+            started++
+            pending = request
+            request.start(stop = {}) {}
+        }
+        assertEquals(0, started)
+        lifecycle.resume()
+        assertTrue(pending.takeFix())
+        lifecycle.pause()
+        lifecycle.resume()
+        lifecycle.finish(pending) { replies.add("late") }
+        assertEquals(1, started)
+        assertEquals(listOf("location_interrupted"), replies)
+    }
+
+    @Test
+    fun followRetryLeavesOneTimeSelectionAloneAndPauseCancelsBoth() {
+        val lifecycle = WeatherFixLifecycle()
+        val failures = mutableListOf<String>()
+        val stopped = mutableListOf<String>()
+        lifecycle.resume()
+        fun start(name: String, follow: Boolean) {
+            lifecycle.start(follow, { failures.add(name) }) {
+                it.start(stop = { stopped.add(name) }) {}
+            }
+        }
+        start("once", false)
+        start("previous", true)
+        start("new", true)
+        assertEquals(listOf("previous"), stopped)
+        lifecycle.pause()
+        lifecycle.pause()
+        assertEquals(listOf("previous", "once", "new"), stopped)
+        assertEquals(stopped, failures)
+    }
+
+    @Test
+    fun abandonedGrantNeverStartsLaterAndSuccessfulFixOnlyRepliesOnce() {
+        val lifecycle = WeatherFixLifecycle()
+        val replies = mutableListOf<String>()
+        lifecycle.start(false, { replies.add(it) }) { error("grant abandoned") }
+        lifecycle.pause()
+        lifecycle.resume()
+        lifecycle.start(false, { replies.add(it) }) { request ->
+            lifecycle.finish(request) { replies.add("done") }
+        }
+        lifecycle.pause()
+        assertEquals(listOf("location_interrupted", "done"), replies)
+    }
+
+    @Test
     fun freshCoarseCacheUsesNewestUsableFixOnly() {
         val now = 180_000_000_000L
         val valid = now - 35_000_000_000L

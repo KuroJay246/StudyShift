@@ -19,6 +19,59 @@ internal fun foregroundWeatherError(foreground: Boolean, permitted: () -> Boolea
     else -> null
 }
 
+/** Owns lookups for a single Activity. The Android permission dialog can
+ * deliver a grant before onResume. Never start the sensor during that gap.
+ */
+internal class WeatherFixLifecycle {
+    var resumed = false
+        private set
+    private var granted: (() -> Unit)? = null
+    private var oneTime: WeatherFixRequest? = null
+    private var follow: WeatherFixRequest? = null
+
+    fun resume() {
+        resumed = true
+        val start = granted
+        granted = null
+        start?.invoke()
+    }
+
+    fun pause() {
+        resumed = false
+        granted = null
+        oneTime?.fail("location_interrupted")
+        follow?.fail("location_interrupted")
+    }
+
+    fun start(
+        following: Boolean,
+        onError: (String) -> Unit,
+        begin: (WeatherFixRequest) -> Unit,
+    ) {
+        // An automatic Follow refresh must not supersede an explicit selection.
+        val previous = if (following) follow else oneTime
+        previous?.fail("location_interrupted")
+        val request = WeatherFixRequest { code ->
+            if (following) follow = null else oneTime = null
+            onError(code)
+        }
+        if (following) follow = request else oneTime = request
+        when {
+            resumed -> begin(request)
+            following -> request.fail("location_interrupted")
+            else -> granted = { begin(request) }
+        }
+    }
+
+    fun finish(request: WeatherFixRequest, reply: () -> Unit) {
+        request.finish {
+            if (follow === request) follow = null
+            if (oneTime === request) oneTime = null
+            reply()
+        }
+    }
+}
+
 /** One main-thread request, including its optional asynchronous area lookup. */
 internal class WeatherFixRequest(private val onError: (String) -> Unit) {
     private var stopUpdates: (() -> Unit)? = null

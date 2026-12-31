@@ -10,6 +10,7 @@ import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/open_meteo_weather_service.dart';
 import 'package:shift_study/data/preferences_repository.dart';
 import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/data/weather_repository.dart';
 import 'package:shift_study/presentation/design/studyshift_spacing.dart';
 import 'package:shift_study/presentation/screens/weather_settings_page.dart';
 
@@ -71,8 +72,57 @@ class _InterruptedWeatherPreferences extends PreferencesRepository {
   }
 }
 
+class _FollowVisits extends WeatherRepository {
+  _FollowVisits(PreferencesRepository preferences)
+    : super(preferences: preferences, service: _WeatherService());
+
+  final visits = <bool Function()>[];
+
+  @override
+  Future<WeatherReading?> load(
+    AppPreferences appPreferences, {
+    bool Function()? isForeground,
+  }) async {
+    visits.add(isForeground!);
+    return null;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('Follow callbacks retire across resume and disposal', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = _FollowVisits(PreferencesRepository(database));
+    final container = ProviderContainer(
+      overrides: [
+        appPreferencesProvider.overrideWith(
+          (_) async => const AppPreferences(
+            weatherEnabled: true,
+            weatherFollowLocation: true,
+          ),
+        ),
+        weatherRepositoryProvider.overrideWithValue(repository),
+      ],
+    );
+    container.listen(weatherReadingProvider, (_, _) {});
+    await tester.pump();
+    final previous = repository.visits.single;
+    expect(previous(), isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(previous(), isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    // Check the original callback before the next provider build.
+    expect(previous(), isFalse);
+    // Standalone ProviderContainer schedules its reload with a zero timer.
+    await tester.pump(Duration.zero);
+    expect(repository.visits, hasLength(2));
+    expect(repository.visits.last(), isTrue);
+    container.dispose();
+    expect(repository.visits.last(), isFalse);
+  });
 
   testWidgets('display changes leave the current location fix running', (
     tester,
@@ -860,13 +910,21 @@ void main() {
   testWidgets('location is requested only after consent and then saved', (
     tester,
   ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     const locationChannel = MethodChannel('app.shiftstudy/location');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var locationRequests = 0;
+    final lateFix = Completer<Map<String, Object?>>();
     messenger.setMockMethodCallHandler(locationChannel, (call) async {
       locationRequests++;
       expect(call.method, 'getApproximateLocation');
+      if (locationRequests == 3) return lateFix.future;
+      if (locationRequests == 1) {
+        // The permission dialog may temporarily cover the app.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
       if (locationRequests == 2) {
         return {'latitude': 13.25, 'longitude': -59.5, 'areaName': 'North'};
       }
@@ -931,6 +989,26 @@ void main() {
     final moved = await PreferencesRepository(database).load();
     expect(moved.weatherLocationJson, contains('North'));
     expect(moved.weatherSnapshotJson, contains('North'));
+
+    await tester.ensureVisible(use);
+    await tester.tap(use);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use location'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(locationRequests, 3);
+    final before = service.forecasts;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    lateFix.complete({'latitude': 12.0, 'longitude': 1.0, 'areaName': 'Late'});
+    await tester.pump(const Duration(milliseconds: 50));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    final after = await PreferencesRepository(database).load();
+    expect(after.weatherLocationJson, moved.weatherLocationJson);
+    expect(after.weatherLocationsJson, moved.weatherLocationsJson);
+    expect(after.weatherSnapshotJson, moved.weatherSnapshotJson);
+    expect(service.forecasts, before);
+    expect(find.textContaining('Location check interrupted'), findsOneWidget);
   });
 
   testWidgets('follow timeout offers a fixed place without changing permission', (

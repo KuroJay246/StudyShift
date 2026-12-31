@@ -537,16 +537,35 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     await _savePlace(place);
   }
 
-  Future<void> _savePlace(WeatherPlace place) async {
+  static const _locationInterrupted =
+      'Location check interrupted. Keep StudyShift open and try again.';
+
+  Future<void> _savePlace(WeatherPlace place, {bool fromDevice = false}) async {
     final scope = ProviderScope.containerOf(context, listen: false);
     setState(() {
       _saving = true;
       _message = null;
       _oneTimeError = null;
     });
+    // Start watching only after the permission dialog and fix. A phone can
+    // also leave the app during the preference read, before activation.
+    final state = WidgetsBinding.instance.lifecycleState;
+    var interrupted = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    final visit = fromDevice
+        ? AppLifecycleListener(
+            onHide: () => interrupted = true,
+            onPause: () => interrupted = true,
+          )
+        : null;
     try {
       final repository = scope.read(preferencesRepositoryProvider);
       final previous = await repository.load();
+      if (fromDevice && (!mounted || interrupted)) {
+        if (mounted) setState(() => _oneTimeError = _locationInterrupted);
+        return;
+      }
       final places = weatherPlacesFor(previous);
       final fixedArea = jsonEncode(encodeWeatherPlace(place));
       final next = [
@@ -576,6 +595,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         setState(() => _message = 'The weather place could not be saved.');
       }
     } finally {
+      visit?.dispose();
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -690,15 +710,14 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           .read(approximateWeatherLocationProvider)
           .currentPlace();
       if (!mounted) return;
-      await _savePlace(place);
+      await _savePlace(place, fromDevice: true);
     } on PlatformException catch (error) {
       if (mounted) {
         final message = switch (error.code) {
           'location_permission_denied' =>
             'Approximate location permission was denied. '
                 'You can choose a place manually.',
-          'location_interrupted' =>
-            'Location check interrupted. Keep StudyShift open and try again.',
+          'location_interrupted' => _locationInterrupted,
           'location_unavailable' || 'location_timeout' =>
             'The device could not get a location fix. Check Location is on, '
                 'or choose a place manually.',

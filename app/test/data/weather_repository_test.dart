@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -118,6 +119,36 @@ void main() {
     );
     expect(service.requestCount, 0);
     expect((await preferences.load()).weatherFollowLocation, isFalse);
+  });
+
+  test('a late Follow failure after pause leaves the next fix usable', () async {
+    await preferences.setWeatherEnabled(true);
+    await preferences.setWeatherFollowLocation(true);
+    final settings = await preferences.load();
+    final started = Completer<void>();
+    final first = Completer<WeatherPlace>();
+    var foreground = true;
+    final moving = WeatherRepository(
+      preferences: preferences,
+      service: service,
+      followPlace: () async {
+        if (started.isCompleted) return place;
+        started.complete();
+        return first.future;
+      },
+    );
+    final pending = moving.load(settings, isForeground: () => foreground);
+    await started.future;
+    foreground = false;
+    first.completeError(StateError('Synthetic interrupted Android lookup'));
+    expect(await pending, isNull);
+    expect(service.requestCount, 0);
+
+    foreground = true;
+    final next = await moving.load(settings, isForeground: () => foreground);
+    expect(next?.place, place);
+    expect(service.requestCount, 1);
+    expect((await preferences.load()).weatherSnapshotJson, isNull);
   });
 
   test('disabled weather never makes a provider request', () async {
