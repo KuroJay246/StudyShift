@@ -67,7 +67,6 @@ class RosterSupervisorImportParser {
     if (sections.isEmpty) return const [];
 
     final parsed = <ParsedSupervisorRosterEntry>[];
-    final seen = <String>{};
     for (final section in sections) {
       final pageRows = rowsByPage[section.page]!;
       final siblings =
@@ -99,18 +98,10 @@ class RosterSupervisorImportParser {
         if (_isSectionBoundary(text)) break;
         final name = _personName(rowTokens);
         if (name == null) continue;
-        // A repeated display name in two separately labeled sections may
-        // represent a role change (or an OCR ambiguity). Do not silently keep
-        // whichever role happened to be encountered first.
-        final key = '${name.toLowerCase()}|${section.type.name}';
-        if (seen.add(key)) {
-          parsed.add(
-            ParsedSupervisorRosterEntry(name: name, type: section.type),
-          );
-        }
+        parsed.add(ParsedSupervisorRosterEntry(name: name, type: section.type));
       }
     }
-    return List.unmodifiable(parsed);
+    return ParsedSupervisorRosterEntry.groupObservations(parsed);
   }
 
   List<(double, SupervisorType)> _headings(List<OcrTextToken> row) {
@@ -199,7 +190,13 @@ class RosterSupervisorImportParser {
       .trim();
 
   List<_OcrRow> _groupRows(Iterable<OcrTextToken> source) {
-    final tokens = [...source]..sort((a, b) => a.centerY.compareTo(b.centerY));
+    // Deduplicate only identical readings at the same page coordinates.
+    // Equal labels on another row, or another page, remain separate evidence.
+    final seen = <(String, double, double, double, double)>{};
+    final tokens = [
+      for (final t in source)
+        if (seen.add((t.text, t.left, t.top, t.right, t.bottom))) t,
+    ]..sort((a, b) => a.centerY.compareTo(b.centerY));
     if (tokens.isEmpty) return const [];
     final rows = <_OcrRow>[];
     var current = <OcrTextToken>[tokens.first];

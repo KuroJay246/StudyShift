@@ -1677,6 +1677,72 @@ date,title,category,start,end,time_zone,location
     },
   );
 
+  testWidgets('two explicit same-role observations require separate decisions', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic owner,X,X,X
+Synthetic coworker,X,X,X
+Permanent Supervisors:
+Synthetic Permanent Lead
+Synthetic Permanent Lead
+''';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+          expect(call.method, 'openImport');
+          return {
+            'name': 'synthetic-mixed-roster.csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(fileChannel, null);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith(
+            (ref) async => 'America/Barbados',
+          ),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    await tester.tap(find.text('Choose a file'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    await selectRosterStaffRow(tester, 'Synthetic owner');
+    await showBuildRosterReview(tester);
+    await openImportSection(tester, 'smart-import-group-supervisors');
+    final add = find.text('Add as separate person');
+    final skip = find.text('Exclude entry');
+    await ensureImportListVisible(tester, add.first);
+    expect(add, findsNWidgets(2));
+    expect(find.textContaining('2 supervisor entries need review'), findsWidgets);
+    expect(await SupervisorRepository(database).getItems(), isEmpty);
+    await tester.tap(add.first);
+    await tester.pumpAndSettle();
+    await ensureImportListVisible(tester, skip.last);
+    await tester.tap(skip.last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 new supervisor selected'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+    await tester.pumpAndSettle();
+    final saved = await SupervisorRepository(database).getItems();
+    expect(saved, hasLength(1));
+    expect(saved.single.name, 'Synthetic Permanent Lead');
+    expect(saved.single.type, SupervisorType.permanent);
+  });
+
   testWidgets('CSV roster matrix also stages labeled supervisor sections', (
     tester,
   ) async {

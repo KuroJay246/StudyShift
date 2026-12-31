@@ -642,6 +642,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   List<SupervisorProfile> _savedSupervisorProfiles = const [];
   final Set<String> _directoryMatchedSavedSupervisorIds = {};
   Set<String> _selectedSupervisorIds = const {};
+  final _excludedSupervisorIds = <String>{};
+
+  bool _needsIdentityDecision(SupervisorProfile profile) =>
+      profile.id.startsWith('review-supervisor-');
+
+  int get _pendingSupervisorCount => _supervisorProposals.where((profile) =>
+      _needsIdentityDecision(profile) &&
+      !_selectedSupervisorIds.contains(profile.id) &&
+      !_excludedSupervisorIds.contains(profile.id)).length;
+
+  bool get _hasOutstandingReview => _pendingCells || _pendingSupervisorCount > 0;
   final Map<String, SupervisorProfile> _manualRosterSupervisorProfiles = {};
   // Name-only legacy drafts have no row ID. Keep ambiguous choices as
   // review evidence, never as selected profiles for the import transaction.
@@ -1019,6 +1030,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterLegendConflictPeersBySource.clear();
     _supervisorProposals = const [];
     _selectedSupervisorIds = const {};
+    _excludedSupervisorIds.clear();
     _manualRosterSupervisorProfiles.clear();
     _unassignedSupervisorProfiles.clear();
     _rosterSupervisorProfileChoices.clear();
@@ -1392,8 +1404,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       setState(() => _error = 'Finish or remove the pending supervisor choices first.');
       return;
     }
-    if (_pendingCells) {
-      setState(() => _error = 'Review or skip the remaining shifts before adding a file.');
+    if (_hasOutstandingReview) {
+      setState(() => _error = 'Review or skip the remaining entries before adding a file.');
       return;
     }
     if (_draftRecoveryPending) {
@@ -2271,16 +2283,31 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final existing = await ref.read(supervisorRepositoryProvider).getItems();
     if (!mounted || _processingCancelRequested) return const [];
     _savedSupervisorProfiles = existing;
-    final proposedRoles = <(String, SupervisorType)>{};
+    final observations = <String, int>{};
+    for (final entry in entries) {
+      final key = _normalizeStaffName(entry.name);
+      observations[key] = (observations[key] ?? 0) + entry.observationCount;
+    }
     final proposals = <SupervisorProfile>[];
     for (final entry in entries) {
       final key = _normalizeStaffName(entry.name);
       final matches = existing
           .where((profile) => _normalizeStaffName(profile.name) == key)
           .toList(growable: false);
-      if (matches.length == 1 && matches.single.type == entry.type) {
+      if (observations[key] != 1 || matches.length > 1 ||
+          (matches.isNotEmpty && matches.single.type != entry.type)) {
+        // A repeated observation could be another person or duplicated OCR.
+        // Use draft-local proposal IDs, never a name-based saved identity.
+        for (var i = 0; i < entry.observationCount; i++) {
+          proposals.add(SupervisorProfile(
+            id: 'review-supervisor-${_newDraftId()}',
+            name: entry.name,
+            type: entry.type,
+          ));
+        }
+      } else if (matches.length == 1) {
         _directoryMatchedSavedSupervisorIds.add(matches.single.id);
-      } else if (matches.isEmpty && proposedRoles.add((key, entry.type))) {
+      } else {
         proposals.add(
           SupervisorProfile(
             id: 'roster-supervisor-${sha256.convert(utf8.encode(jsonEncode([key, entry.type.name]))).toString().substring(0, 24)}',
@@ -2314,7 +2341,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final previous = _supervisorProposals.map((profile) => profile.id).toSet();
     _selectedSupervisorIds = {
       for (final profile in profiles)
-        if (!previous.contains(profile.id) || _selectedSupervisorIds.contains(profile.id))
+        if ((!previous.contains(profile.id) && !_needsIdentityDecision(profile)) ||
+            _selectedSupervisorIds.contains(profile.id))
           profile.id,
     };
     _supervisorProposals = profiles;
@@ -2330,7 +2358,52 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       .trim()
       .replaceAll(RegExp(r'\s+'), ' ');
 
+  Widget _supervisorObservation(SupervisorProfile profile, int position) {
+    void decide(bool include) {
+      setState(() {
+        final ids = {..._selectedSupervisorIds};
+        if (include) {
+          ids.add(profile.id);
+          _excludedSupervisorIds.remove(profile.id);
+        } else {
+          ids.remove(profile.id);
+          _excludedSupervisorIds.add(profile.id);
+        }
+        _selectedSupervisorIds = ids;
+      });
+    }
+
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(profile.name),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Entry $position. Check for a duplicate or a saved person before adding.'),
+          Wrap(spacing: 8, children: [
+            ChoiceChip(
+              label: const Text('Add as separate person'),
+              selected: _selectedSupervisorIds.contains(profile.id),
+              onSelected: _loading || _saving ? null : (_) => decide(true),
+            ),
+            ChoiceChip(
+              label: const Text('Exclude entry'),
+              selected: _excludedSupervisorIds.contains(profile.id),
+              onSelected: _loading || _saving ? null : (_) => decide(false),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+
   String _supervisorReviewSummary() {
+    final pending = _pendingSupervisorCount;
+    if (pending > 0) {
+      return pending == 1
+          ? '1 supervisor entry needs review'
+          : '$pending supervisor entries need review';
+    }
     final savedMatches = _matchedSavedSupervisorProfileCount();
     final newSelections = _newlySelectedSupervisorCount();
     final savedLabel = savedMatches == 1
@@ -2439,7 +2512,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               !_savedSupervisorProfiles.any((saved) => saved.id == selected.id);
         })
         .length;
-    return _supervisorProposals.length + newManualSelections;
+    return _selectedSupervisorIds.length + newManualSelections;
   }
 
   List<SupervisorProfile> _supervisorProfileOptions(
@@ -5431,7 +5504,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final applied = _draftList(receipt['rows']).cast<int>().toSet();
     final codes = _draftList(receipt['codes']).cast<String>().toSet();
     final supervisors = _draftList(receipt['supervisors']).cast<String>().toSet();
-    if (applied.isEmpty || !_pendingCells ||
+    if (applied.isEmpty || !_hasOutstandingReview ||
         applied.any((i) => i < 0 || i >= _rows.length)) {
       throw const FormatException('Incomplete partial import checkpoint.');
     }
@@ -5471,7 +5544,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       setState(() => _error = 'Recheck the changed assignment against its roster before saving linked shifts.');
       return;
     }
-    final partial = _pendingCells;
+    final partial = _hasOutstandingReview;
     final indexes = _confirmedRowIndexes();
     final selected = [for (final i in indexes) _rows[i]];
     if (partial && (!_draftStoreAvailable || selected.isEmpty)) {
@@ -7296,6 +7369,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ),
           children: [
             _stepProgress(4, 'Review changes'),
+            if (_pendingSupervisorCount > 0)
+              const _NoticeCard(
+                icon: Icons.badge_outlined,
+                message: 'Open Supervisors to check possible duplicates. Choose which entries to add or exclude.',
+              ),
             if (_continuingReview)
               const _NoticeCard(
                 icon: Icons.check_circle_outline,
@@ -7442,14 +7520,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               ),
               OutlinedButton.icon(
                 key: const ValueKey('smart-import-add-file'),
-                onPressed: _loading || _saving || _pendingCells
+                onPressed: _loading || _saving || _hasOutstandingReview
                     ? null
                     : () => _selectFile(appendToBatch: _hasBatchEntries),
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('Add another file'),
               ),
             ],
-            if (!hasChanges && pendingRosterReviewCount == 0 && _error == null) ...[
+            if (!hasChanges && !_hasOutstandingReview && _error == null) ...[
               const SizedBox(height: 12),
               Card(
                 key: const ValueKey('smart-import-empty-review'),
@@ -7640,10 +7718,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                           ),
                         ),
                       ),
-                      for (final profile in _supervisorProposals.where(
+                      for (final (index, profile) in _supervisorProposals.where(
                         (profile) => profile.type == type,
-                      ))
-                        CheckboxListTile(
+                      ).indexed)
+                        if (_needsIdentityDecision(profile))
+                          _supervisorObservation(profile, index + 1)
+                        else
+                          CheckboxListTile(
                           key: ValueKey('supervisor-profile-${profile.id}'),
                           contentPadding: EdgeInsets.zero,
                           value: _selectedSupervisorIds.contains(profile.id),
@@ -7759,7 +7840,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (pendingRosterReviewCount > 0 && _draftStoreAvailable && _confirmedRowIndexes().isNotEmpty)
+                    if (_hasOutstandingReview && _draftStoreAvailable && _confirmedRowIndexes().isNotEmpty)
                       OutlinedButton(
                         key: const ValueKey('smart-import-save-confirmed'),
                         onPressed: _saving || _loading ? null : _importSelected,
@@ -7769,7 +7850,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       key: !hasChanges
                           ? const ValueKey('smart-import-review-shifts')
                           : const ValueKey('smart-import-save-changes'),
-                      onPressed: _saving || _loading
+                      onPressed: _saving || _loading || _pendingSupervisorCount > 0
                           ? null
                           : pendingRosterReviewCount > 0
                           ? _showPendingShifts
@@ -8364,6 +8445,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     },
     'supervisorProposals': _supervisorProposals.map(_encodeSupervisor).toList(),
     'selectedSupervisorIds': _selectedSupervisorIds.toList(),
+    'excludedSupervisorIds': _excludedSupervisorIds.toList(),
     'directoryMatchedSavedSupervisorIds': _directoryMatchedSavedSupervisorIds
         .toList(),
     if (_unassignedSupervisorProfiles.isNotEmpty)
@@ -8517,6 +8599,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _supervisorProposals = _draftList(state['supervisorProposals'])
         .map((value) => _decodeSupervisor(_draftMap(value)))
         .toList();
+    _excludedSupervisorIds
+      ..clear()
+      ..addAll(_draftList(state['excludedSupervisorIds']).whereType<String>());
     _selectedSupervisorIds = _draftList(state['selectedSupervisorIds'])
         .whereType<String>()
         .toSet();

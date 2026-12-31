@@ -43,6 +43,18 @@ Synthetic Acting One
     expect(result.first.type, SupervisorType.permanent);
   });
 
+  test('keeps namesake observations grouped by explicit role for review', () {
+    final entries = parser.parse('''
+Permanent Supervisors:
+1. Taylor Lane
+2. taylor   lane
+Acting Supervisors:
+Taylor Lane
+''');
+    expect(entries.map((entry) => entry.observationCount), [2, 1]);
+    expect(entries.first.name, 'Taylor Lane');
+  });
+
   test('preserves repeated name components in text-only supervisor rows', () {
     final result = parser.parse('''
 Permanent Supervisors:

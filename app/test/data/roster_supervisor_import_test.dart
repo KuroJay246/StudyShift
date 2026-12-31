@@ -72,6 +72,20 @@ void main() {
     expect(parser.parse(tokens).single.name, 'Jordan Holder Holder');
   });
 
+  test('counts separate positioned namesakes but not repeated OCR tokens', () {
+    final tokens = _tokens([
+      (0.08, 0.10, 'PERMANENT'),
+      (0.18, 0.10, 'SUPERVISORS'),
+      (0.08, 0.16, 'Taylor Lane'),
+      (0.08, 0.16, 'Taylor Lane'),
+      (0.08, 0.22, 'Taylor Lane'),
+    ]);
+
+    final entry = parser.parse(tokens).single;
+    expect(entry.name, 'Taylor Lane');
+    expect(entry.observationCount, 2);
+  });
+
   test('retains a same-name role conflict for review', () {
     final tokens = _tokens([
       (0.08, 0.10, 'PERMANENT'),
