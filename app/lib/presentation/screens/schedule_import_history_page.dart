@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../data/schedule_import_history_repository.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/local_load_error.dart';
 
 class ScheduleImportHistoryPage extends ConsumerWidget {
   const ScheduleImportHistoryPage({super.key});
@@ -15,13 +16,9 @@ class ScheduleImportHistoryPage extends ConsumerWidget {
       appBar: AppBar(title: const Text('Import history')),
       body: history.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stackTrace) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
-            child: const Text(
-              'Import history is unavailable. Try again later.',
-            ),
-          ),
+        error: (_, _) => LocalLoadError(
+          message: 'Import history is unavailable.',
+          onRetry: () => ref.invalidate(scheduleImportHistoryProvider),
         ),
         data: (entries) => ListView(
           padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),

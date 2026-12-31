@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../domain/work_directory_preferences.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/local_load_error.dart';
 
 class WorkDirectorySettingsPage extends ConsumerWidget {
   const WorkDirectorySettingsPage({super.key});
@@ -15,8 +16,9 @@ class WorkDirectorySettingsPage extends ConsumerWidget {
       appBar: AppBar(title: const Text('Work directory')),
       body: preferences.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (_, _) => const Center(
-          child: Text('Work directory settings could not be loaded.'),
+        error: (_, _) => LocalLoadError(
+          message: 'Work directory settings could not be loaded.',
+          onRetry: () => ref.invalidate(appPreferencesProvider),
         ),
         data: (appPreferences) {
           final directory = appPreferences.workDirectory;
