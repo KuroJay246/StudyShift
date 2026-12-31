@@ -37,8 +37,10 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
   final _files = const ScheduleBackupFileBridge();
   bool _working = false;
   bool _committing = false;
-  bool get _canBegin =>
-      mounted && !_working && ModalRoute.of(context)?.isCurrent == true;
+  // A page stays mounted during the pop animation. A late file response
+  // must not open a passphrase or restore dialog above the next screen.
+  bool get _isCurrentPage => mounted && ModalRoute.of(context)?.isCurrent == true;
+  bool get _canBegin => !_working && _isCurrentPage;
   String? _message;
   bool _messageIsError = false;
   ScheduleBackupMetadata? _backupMetadata;
@@ -216,25 +218,25 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       _working = true;
       _message = null;
     });
+    final scope = ProviderScope.containerOf(context, listen: false);
     Uint8List? bytes;
     try {
       bytes = await _files.open();
-      if (bytes == null || !mounted) return;
+      if (bytes == null || !_isCurrentPage) return;
     } catch (error) {
-      if (mounted) _showMessage(_safeError(error), isError: true);
+      if (_isCurrentPage) _showMessage(_safeError(error), isError: true);
       return;
     } finally {
       if (mounted) setState(() => _working = false);
     }
 
     final passphrase = await _askForPassphrase(confirm: false);
-    if (passphrase == null || !mounted) return;
+    if (passphrase == null || !_isCurrentPage) return;
     setState(() => _working = true);
     try {
       final backup = await _codec.decode(bytes, passphrase: passphrase);
-      if (!mounted) return;
+      if (!_isCurrentPage) return;
       const service = ScheduleBackupRestoreService();
-      final scope = ProviderScope.containerOf(context, listen: false);
       final database = scope.read(scheduleDatabaseProvider);
       List<ScheduleItem> links;
       try {
@@ -243,7 +245,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         // Local damage must not prevent an ordinary recovery from backup.
         links = const [];
       }
-      if (!mounted) return;
+      if (!_isCurrentPage) return;
       final choice = await _chooseRestore(
         backup.items.length,
         backup.workCodeLegends.length,
@@ -264,9 +266,9 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         backup.createdAt,
         links.isNotEmpty,
       );
-      if (choice == null || !mounted) return;
+      if (choice == null || !_isCurrentPage) return;
       if (choice == _RestoreChoice.linkEmployers) {
-        if (await _confirmLinks(links) != true || !mounted) return;
+        if (await _confirmLinks(links) != true || !_isCurrentPage) return;
         setState(() => _committing = true);
         await service.linkMissingEmployers(database, backup, links);
         scope.invalidate(scheduleItemsProvider);

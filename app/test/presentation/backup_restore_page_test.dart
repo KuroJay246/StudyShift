@@ -95,6 +95,48 @@ void main() {
     expect(find.byType(TextFormField), findsNothing);
   });
 
+  testWidgets('late restore file cannot prompt after leaving backup', (
+    tester,
+  ) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final pending = Completer<Uint8List?>();
+    var opens = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'openBackup') return null;
+      opens++;
+      return pending.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          home: const Scaffold(body: Text('Data settings')),
+          initialRoute: '/backup',
+          routes: {'/backup': (_) => const BackupRestorePage()},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final choose = find.text('Choose backup file');
+    await tester.ensureVisible(choose);
+    await tester.pumpAndSettle();
+    await tester.tap(choose);
+    await tester.pump();
+    expect(opens, 1);
+    // Android returns the file while the backup page animates off screen.
+    await tester.binding.handlePopRoute();
+    pending.complete(Uint8List.fromList([1, 2, 3]));
+    await tester.pumpAndSettle();
+    expect(find.text('Data settings'), findsOneWidget);
+    expect(find.text('Unlock'), findsNothing);
+    expect(find.byType(BackupRestorePage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('missing employers can be filled without restoring a schedule', (
     tester,
   ) async {
