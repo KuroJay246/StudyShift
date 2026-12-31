@@ -243,8 +243,14 @@ internal fun widgetStandaloneEvent(
     )
 }
 
+internal fun widgetTodayLineCategory(line: ScheduleWidgetEventLine, category: String): String {
+    if (!line.separateSession) return category
+    if (line.event.actualWork?.unscheduled == true) return widgetUnscheduledWorkTitle()
+    return "$category · ${line.event.localDate.format(DateTimeFormatter.ofPattern("MMM d"))}"
+}
+
 internal fun widgetTodayLineTitle(line: ScheduleWidgetEventLine): String {
-    if (!line.separateSession) return line.event.title
+    if (!line.separateSession || line.event.actualWork?.unscheduled != true) return line.event.title
     if (!line.event.hasKnownDate) return "Open work session"
     return "From ${line.event.localDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))}"
 }
@@ -473,7 +479,12 @@ internal fun todayWidgetEvents(
                 // An open session survives early starts, split breaks and a late finish.
                 // Keep the roster intact but never display a future or expired end as live.
                 if (event.hasOpenSession && (interval == null || interval.startMillis > nowMillis)) {
-                    return@mapNotNull ScheduleWidgetEventLine(event, null, null, false)
+                    // A prior session alone is not a new event today. Keep an
+                    // overnight occurrence grouped across any remaining blocks.
+                    return@mapNotNull ScheduleWidgetEventLine(
+                        event, null, null, false,
+                        separateSession = interval == null && event.localDate.isBefore(today),
+                    )
                 }
                 if (interval == null) return@mapNotNull null
                 ScheduleWidgetEventLine(

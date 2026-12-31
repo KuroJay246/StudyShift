@@ -498,6 +498,41 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun earlierLinkedSessionOnlySeparatesAfterTheLastRosterBlockEnds() {
+        val day = LocalDate.parse("2034-05-02")
+        val planned = ScheduleWidgetEvent(
+            "same-series", "work", "Dispatch", day, false, listOf(ScheduleWidgetInterval(70, 95)),
+        )
+        val previous = planned.copy(
+            localDate = day.minusDays(1),
+            intervals = listOf(ScheduleWidgetInterval(5, 25), ScheduleWidgetInterval(40, 50)),
+            actualWork = WidgetActualWork(12, "active", false),
+        )
+        fun agenda(now: Long, prior: ScheduleWidgetEvent = previous) = todayWidgetAgenda(
+            todayWidgetEvents(
+                listOf(prior, planned, prior), day, now, 10, 100,
+                ScheduleWidgetConfigureActivity.CONTENT_WORK, limit = Int.MAX_VALUE,
+            ),
+            ScheduleWidgetLayout.EXPANDED,
+        )
+        for (now in listOf(15L, 30L, 40L)) {
+            val current = agenda(now)
+            assertEquals(todayWidgetEventCountLabel(2), current.heading)
+            assertEquals(false, current.rows.first().separateSession)
+        }
+        for (state in listOf("active", "paused")) {
+            val prior = previous.copy(actualWork = WidgetActualWork(12, state, false))
+            val result = agenda(50, prior)
+            assertEquals("1 event + 1 open session", result.heading)
+            assertEquals(listOf(prior, planned), result.rows.map { it.event })
+            val carry = result.rows.first()
+            assertEquals("Dispatch", widgetTodayLineTitle(carry))
+            assertTrue(widgetTodayLineCategory(carry, "Work").startsWith("Work · "))
+            assertEquals(null, carry.endMillis)
+        }
+    }
+
+    @Test
     fun earlierPausedSessionRemainsVisibleWithoutBecomingTodaysSecondEvent() {
         val today = LocalDate.parse("2033-02-10")
         val planned = ScheduleWidgetEvent(
@@ -534,6 +569,7 @@ class ScheduleWidgetLayoutTest {
         assertEquals("Paused · 0m tracked", widgetActualWorkDetail(paused))
         val carried = line(day.toString(), day.plusDays(1))
         assertEquals(true, carried.separateSession)
+        assertEquals("Unscheduled work", widgetTodayLineCategory(carried, "Work"))
         assertEquals(day, carried.event.localDate)
         assertTrue(widgetTodayLineTitle(carried).contains("2033"))
         for (date in listOf(null, "invalid", day.plusDays(1).toString())) {

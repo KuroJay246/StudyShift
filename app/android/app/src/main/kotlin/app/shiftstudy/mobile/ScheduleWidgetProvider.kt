@@ -822,6 +822,7 @@ internal object ScheduleWidgetViews {
             else -> {
                 if (!compact && !shortWide) {
                     var launcherClock: Long? = null
+                    var timerFormat: String? = null
                     val summary = if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) {
                         if (next.optString("kind") == "deadline" &&
                             next.optJSONArray("intervals")?.length() == 0
@@ -846,10 +847,18 @@ internal object ScheduleWidgetViews {
                                 (widthDp - 2 * paddingDp) * metrics.density
                             // A launcher-owned clock keeps moving during delayed alarm delivery.
                             // Preview views and constrained hosts retain the dated fallback.
-                            if (preview == null && fits("To start · −00:00:00")) {
+                            if (preview == null) timerFormat = launcherTimerFormat(::fits)
+                            if (timerFormat != null) {
                                 launcherClock = launcherCountdownBase(nowMillis, elapsedMillis, nextStart, zone)
                             }
-                            nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
+                            if (timerFormat != null && launcherClock == null &&
+                                Instant.ofEpochMilli(nextStart).atZone(zone).toLocalDate() == today
+                            ) {
+                                // The detail line already shows the scheduled start and end.
+                                "Scheduled"
+                            } else {
+                                nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
+                            }
                         }
                     } else {
                         context.resources.getQuantityString(
@@ -860,7 +869,7 @@ internal object ScheduleWidgetViews {
                     }
                     if (launcherClock != null) {
                         views.setChronometerCountDown(R.id.widget_start_clock, true)
-                        views.setChronometer(R.id.widget_start_clock, launcherClock, "To start · %s", true)
+                        views.setChronometer(R.id.widget_start_clock, launcherClock, timerFormat, true)
                         views.setViewVisibility(R.id.widget_start_clock, View.VISIBLE)
                     } else {
                         views.setTextViewText(R.id.widget_today_count, summary)
@@ -1430,7 +1439,7 @@ internal object ScheduleWidgetViews {
             "deadline" -> context.getString(R.string.schedule_widget_deadline) to widgetCategoryColor("deadline", onLightSurface)
             else -> context.getString(R.string.schedule_widget_event) to widgetCategoryColor("event", onLightSurface)
         }
-        views.setTextViewText(categoryId, if (line.separateSession) "Unscheduled work" else category)
+        views.setTextViewText(categoryId, widgetTodayLineCategory(line, category))
         views.setTextColor(categoryId, categoryOverrideColor ?: color)
         views.setViewVisibility(categoryId, View.VISIBLE)
         views.setTextViewText(

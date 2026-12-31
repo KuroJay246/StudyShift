@@ -23,6 +23,22 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun finalMinuteUsesTheScheduledRangeRatherThanRunningThroughZero() {
+        val now = epoch("2031-04-10T12:00:00Z")
+        val zone = ZoneId.of("UTC")
+        fun base(remaining: Long) = launcherCountdownBase(now, 55_000L, now + remaining, zone)
+        assertEquals(115_001L, base(60_001))
+        assertNull(base(60_000))
+        assertNull(base(1))
+        assertNull(base(-1))
+        // The launcher can still miss the final-minute refresh. Reserve room
+        // for a signed value without promising that the start is in the future.
+        assertEquals("Start timer · %s", launcherTimerFormat { true })
+        assertEquals("Timer · %s", launcherTimerFormat { it.length <= "Timer · −00:00:00".length })
+        assertNull(launcherTimerFormat { it.length < "Timer · −00:00:00".length })
+    }
+
+    @Test
     fun lateBackgroundRenderCannotReplaceNewerLauncherState() {
         val gate = WidgetPublicationGate()
         val writes = mutableListOf<String>()

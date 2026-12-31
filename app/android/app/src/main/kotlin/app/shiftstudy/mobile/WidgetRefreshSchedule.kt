@@ -46,8 +46,17 @@ internal fun launcherCountdownBase(
     startMillis: Long,
     zone: ZoneId,
 ): Long? {
-    if (startMillis <= nowMillis) return null
+    // RemoteViews cannot stop the clock at zero. On the last minute's
+    // redraw hand off to the absolute schedule before the boundary alarm.
+    if (startMillis - nowMillis <= 60_000L) return null
     val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
     if (Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDate() != today) return null
     return elapsedMillis + (startMillis - nowMillis)
 }
+
+// Even the handoff can be deferred. Keep the label neutral and measure the
+// signed timer for the current host before opting into a live clock.
+internal fun launcherTimerFormat(fits: (String) -> Boolean): String? =
+    listOf("Start timer · %s", "Timer · %s").firstOrNull {
+        fits(it.replace("%s", "−00:00:00"))
+    }
