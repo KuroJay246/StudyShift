@@ -92,6 +92,13 @@ class _RosterCellReview {
   final bool visualReviewConfirmed;
   final List<RosterReadingAlternative> alternatives;
 
+  // A combined display label is not a code the user can confirm.
+  bool get canConfirmColour =>
+      visualReviewRequired &&
+      !visualReviewConfirmed &&
+      (correctedCode?.trim().isNotEmpty ??
+          (alternatives.length <= 1 && rawCode.trim().isNotEmpty));
+
   bool get isResolved => canResolveRosterCellReview(
     correctedCode: correctedCode,
     excluded: excluded,
@@ -4248,7 +4255,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   Future<void> _confirmRosterCellVisualMeaning(int index) async {
     if (index < 0 || index >= _unresolvedRosterCells.length) return;
     final review = _unresolvedRosterCells[index];
-    if (!review.visualReviewRequired || review.visualReviewConfirmed) return;
+    if (!review.canConfirmColour) return;
     final date = review.date;
     if (date == null) {
       setState(
@@ -6989,8 +6996,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     if (review.visualReviewRequired &&
                         !review.visualReviewConfirmed &&
                         !review.excluded)
-                      const Text(
-                        'Check the colour against your roster. Keep the code only if it matches.',
+                      Text(
+                        review.canConfirmColour
+                            ? 'Check the colour against your roster. Keep the code only if it matches.'
+                            : 'Check the code on your roster first. Then confirm the colour.',
                       ),
                     if (stateLabel != null) Text(stateLabel),
                   ],
@@ -7005,8 +7014,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 alignment: WrapAlignment.end,
                 spacing: 4,
                 children: [
-                  if (review.visualReviewRequired &&
-                      !review.visualReviewConfirmed)
+                  if (review.canConfirmColour)
                     TextButton(
                       key: ValueKey('confirm-roster-cell-visual-$index'),
                       onPressed: _loading || _saving

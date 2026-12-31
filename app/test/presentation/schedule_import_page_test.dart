@@ -3334,14 +3334,17 @@ Taylor Reed
     },
   );
 
-  for (final (excludeAfterCorrection, manualCode) in <(bool, bool)>[
-    (false, false),
-    (false, true),
-    (true, false),
-    (true, true),
+  for (final (excludeAfterCorrection, manualCode, conflict) in [
+    (false, false, false),
+    (false, true, false),
+    (true, false, false),
+    (true, true, false),
+    (false, false, true),
   ]) {
     testWidgets(
-      manualCode && !excludeAfterCorrection
+      conflict
+          ? 'coloured cells with competing codes need a choice before colour confirmation'
+          : manualCode && !excludeAfterCorrection
           ? 'confirming a corrected coloured cell saves its new directory code'
           : manualCode
           ? 'excluding a corrected coloured cell drops its temporary code definition'
@@ -3369,6 +3372,7 @@ Taylor Reed
             ('Dec 2, 2026', .42, .10, .53, .12),
             ('Synthetic Worker', .02, .20, .13, .22),
             ('A1', .20, .20, .23, .22),
+            if (conflict) ('B1', .20, .20, .23, .22),
             ('OFF', .44, .20, .48, .22),
           ])
             {
@@ -3444,8 +3448,17 @@ Taylor Reed
               .join(' | '),
         );
         await ensureImportListVisible(tester, correction);
+        if (conflict) {
+          expect(
+            find.byKey(const ValueKey('confirm-roster-cell-visual-0')),
+            findsNothing,
+          );
+        }
         await tester.tap(correction);
         await tester.pumpAndSettle();
+        if (conflict) {
+          expect(find.text('Possible readings'), findsOneWidget);
+        }
         await tester.enterText(
           find.byKey(const ValueKey('roster-cell-correction-code')),
           'A1',
