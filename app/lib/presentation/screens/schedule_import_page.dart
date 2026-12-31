@@ -639,6 +639,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   int? _selectedRosterRow;
   // In-memory only. This identifies the already open, fully scanned roster.
   String? _openRosterPdfDigest;
+  String? _earlierParserVersion;
+  String? _pendingTableOriginalName;
+
+  bool get _hasBatchEntries =>
+      _rows.isNotEmpty ||
+      _rosterLegendProposals.isNotEmpty ||
+      _rosterLegendConflicts.isNotEmpty ||
+      _supervisorProposals.isNotEmpty;
   String _rosterStaffSearch = '';
   ({RosterGridCandidate table, String query, _RosterStaffMatches result})?
   _lastStaffSearch;
@@ -859,7 +867,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               final sourceUri = _pendingTableSourceUri;
               if (sourceUri != null) {
                 try {
-                  final expectedName = _pendingTableName;
+                  final expectedName = _pendingTableOriginalName ?? _pendingTableName;
                   final expectedDigest = _pendingTableSourceDigest;
                   final source = await _fileBridge.readDraftSource(sourceUri);
                   if (source.name != expectedName ||
@@ -960,6 +968,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }
 
   void _clearStagedImportFields() {
+    _earlierParserVersion = null;
     _draftId = null;
     _legacyDraft = false;
     _openRosterPdfDigest = null;
@@ -1007,6 +1016,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _selectedEmployeeKey = null;
     _pendingTableBytes = null;
     _pendingTableName = null;
+    _pendingTableOriginalName = null;
     _pendingTableType = null;
     _pendingTableSourceUri = null;
     _pendingTableSourceDigest = null;
@@ -1365,7 +1375,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final previousError = _error;
     final previousAppend = _appendIncoming;
     final previousSupervisorIds = _directoryMatchedSavedSupervisorIds.toSet();
-    final append = appendToBatch && _rows.isNotEmpty;
+    final append = appendToBatch && _hasBatchEntries;
     setState(() {
       _loading = true;
       _error = null;
@@ -1736,6 +1746,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _pendingTableBytes = selected?.bytes;
             _pendingTableName = sourceName;
+            _pendingTableOriginalName = selected?.name;
             _pendingTableType = sourceType;
             _pendingTableSourceUri = selected?.sourceUri;
             _pendingTableSourceDigest = selected?.bytes == null
@@ -1794,6 +1805,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _pendingTableBytes = selected?.bytes;
             _pendingTableName = sourceName;
+            _pendingTableOriginalName = selected?.name;
             _pendingTableType = sourceType;
             _pendingTableSourceUri = selected?.sourceUri;
             _pendingTableSourceDigest = selected?.bytes == null
@@ -2669,6 +2681,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   String _batchSourceName(String sourceName, {required bool append}) {
     if (!append) return sourceName;
     final existing = {
+      ..._rosterLegendProposalsBySource.keys,
+      ..._rosterLegendConflictsBySource.keys,
+      ..._rosterLegendConflictPeersBySource.keys,
+      ?_sourceName,
       for (final name
           in _rows.map((row) => row.effectiveSourceName).whereType<String>())
         name,
@@ -2794,6 +2810,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         setState(() {
           _pendingTableBytes = null;
           _pendingTableName = null;
+          _pendingTableOriginalName = null;
           _pendingTableType = null;
           _pendingTableSourceUri = null;
           _pendingTableSourceDigest = null;
@@ -5235,6 +5252,30 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       );
       if (confirmed != true || !mounted) return;
     }
+    if (_earlierParserVersion != null) {
+      final reviewed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          title: const Text('Review earlier import'),
+          content: const Text(
+            'The importer has changed. Check the saved dates, people, codes '
+            'and assignments against the original file. Your edits are still here.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Back to review'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Use reviewed entries'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || reviewed != true) return;
+    }
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
       _saving = true;
@@ -5328,7 +5369,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             replaceExisting: _replaceMatches,
             historyDraft: ScheduleImportHistoryDraft(
               sourceType: sourceType,
-              parserVersion: sourceType.parserVersion,
+              parserVersion: _earlierParserVersion ?? sourceType.parserVersion,
               proposedCount: _rows.length + skippedCells + proposedDirectoryCount,
               rejectedCount: rejectedCount + unselectedDirectoryCount,
               skippedCount: skippedBeforeSave,
@@ -5566,7 +5607,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   key: const ValueKey('smart-import-choose-file'),
                   onPressed: _loading || _saving
                       ? null
-                      : () => _selectFile(appendToBatch: _rows.isNotEmpty),
+                      : () => _selectFile(appendToBatch: _hasBatchEntries),
                   icon: _loading
                       ? const SizedBox.square(
                           dimension: 18,
@@ -6900,6 +6941,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ),
           children: [
             _stepProgress(4, 'Review changes'),
+            if (_earlierParserVersion != null)
+              _NoticeCard(
+                icon: Icons.info_outline,
+                message: 'Saved with importer version $_earlierParserVersion. '
+                    'Check the entries again before saving.',
+              ),
             _draftNoticeCard(),
             if (_rosterDateCoverageNotice != null) ...[
               const SizedBox(height: 8),
@@ -7035,7 +7082,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 key: const ValueKey('smart-import-add-file'),
                 onPressed: _loading || _saving
                     ? null
-                    : () => _selectFile(appendToBatch: _rows.isNotEmpty),
+                    : () => _selectFile(appendToBatch: _hasBatchEntries),
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('Add another file'),
               ),
@@ -7890,6 +7937,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   Map<String, Object?> _encodeDraftState() => {
     'draftId': _draftId ??= _newDraftId(),
+    'parserVersion': _earlierParserVersion ?? _sourceType?.parserVersion,
+    if (_sourceType == ScheduleImportSourceType.pdfOcr &&
+        _earlierParserVersion == null &&
+        !_visualVerificationIncomplete)
+      'pdfDigest': _openRosterPdfDigest,
     'step': _step.name,
     'addShiftReminders': _addShiftReminders,
     'visualVerificationIncomplete': _visualVerificationIncomplete,
@@ -7977,6 +8029,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .toList(),
     'replaceMatches': _replaceMatches,
     'pendingTableName': _pendingTableName,
+    'pendingTableOriginalName': _pendingTableOriginalName,
     'pendingTableType': _pendingTableType?.name,
     'pendingTableSourceUri': _pendingTableSourceUri,
     'tableHeaders': _tableHeaders,
@@ -8029,6 +8082,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (_sourceName?.isNotEmpty != true || _sourceType == null) {
       throw const FormatException('Saved import source details are missing.');
     }
+    // Unversioned drafts predate the second roster parser contract.
+    final version = _draftString(state['parserVersion']) ?? '1';
+    _earlierParserVersion = version == _sourceType!.parserVersion
+        ? null
+        : RegExp(r'^[0-9]{1,8}$').hasMatch(version) ? version : 'unknown';
+    final digest = _draftString(state['pdfDigest']);
+    _openRosterPdfDigest = _sourceType == ScheduleImportSourceType.pdfOcr &&
+            _earlierParserVersion == null &&
+            !_visualVerificationIncomplete &&
+            digest != null &&
+            RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)
+        ? digest
+        : null;
     final legendDetection = state['rosterLegendDetection'];
     _rosterLegendDetection = legendDetection == null
         ? null
@@ -8222,6 +8288,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (step == _SmartImportStep.mapColumns ||
         (step == _SmartImportStep.chooseStaff && savedEmployees.isNotEmpty)) {
       _pendingTableName = _draftString(state['pendingTableName']);
+      _pendingTableOriginalName = _draftString(state['pendingTableOriginalName']);
       _pendingTableType = _draftEnum(
         ScheduleImportSourceType.values,
         state['pendingTableType'],
@@ -8261,7 +8328,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       // A pending sheet in a batch was added to the rows already under
       // review. Restore this intent for existing drafts as well as new ones.
       _appendIncoming =
-          _sourceType == ScheduleImportSourceType.batch && _rows.isNotEmpty;
+          _sourceType == ScheduleImportSourceType.batch && _hasBatchEntries;
     } else if (step == _SmartImportStep.chooseStaff &&
         _rosterDetection == null) {
       throw const FormatException('Saved employee review is incomplete.');
@@ -8293,6 +8360,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (step != _SmartImportStep.mapColumns &&
         step != _SmartImportStep.chooseStaff) {
       _pendingTableName = null;
+      _pendingTableOriginalName = null;
       _pendingTableType = null;
       _pendingTableSourceUri = null;
       _pendingTableSourceDigest = null;

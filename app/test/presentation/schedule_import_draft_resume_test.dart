@@ -300,6 +300,85 @@ void main() {
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
+  testWidgets('earlier parser draft needs renewed review and keeps provenance', (tester) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(draftApp(db));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    final envelope = jsonDecode(platformDraft.single!) as Map;
+    final state = envelope['state'] as Map;
+    state['parserVersion'] = '0';
+    platformDraft[0] = jsonEncode(envelope);
+    await tester.pumpWidget(draftApp(db));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('Review earlier import'), findsOneWidget);
+    await tester.tap(find.text('Back to review'));
+    await tester.pumpAndSettle();
+    expect(await ScheduleRepository(db).getItems(), isEmpty);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(jsonDecode(platformDraft.single!)['state']['parserVersion'], '0');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use reviewed entries'));
+    await tester.pumpAndSettle();
+    expect((await ScheduleRepository(db).getItems()).single.title, 'Chemistry lecture');
+    expect((await db.select(db.scheduleImportHistoryRows).get()).single.parserVersion, '0');
+  });
+
+  testWidgets('same filename append preserves a directory-only review', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    stagePartialBatch();
+    final envelope = jsonDecode(platformDraft.single!) as Map;
+    final state = envelope['state'] as Map;
+    state['rosterLegendProposals'][0]['assignmentDetails'] = 'Dispatch';
+    state['rosterLegendConflictsBySource'] = {};
+    state['rosterLegendConflictPeersBySource'] = {};
+    state['rosterDateOverrides'] = {};
+    state['manualSupervisorProfileChoices'] = {};
+    state['rows'] = [];
+    state['sourceName'] = 'work.csv';
+    state['rosterLegendProposalsBySource'] = {'work.csv': state['rosterLegendProposals']};
+    state['selectedRosterLegendIds'] = ['partial'];
+    platformDraft[0] = jsonEncode(envelope);
+    selectedFile
+      ..['name'] = 'work.csv'
+      ..['bytes'] = Uint8List.fromList(utf8.encode(
+        'date,title,category,start,end,time_zone\n'
+        '2034-03-06,Delivery,shift,09:00,13:00,UTC\n',
+      ));
+    await tester.pumpWidget(draftApp(db));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    final add = find.byKey(const ValueKey('smart-import-add-file'));
+    expect(find.text('Add another file'), findsOneWidget);
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    final after = jsonDecode(platformDraft.single!)['state'] as Map;
+    expect(after['sourceName'], 'work (2).csv');
+    expect(after['rosterLegendProposalsBySource'], contains('work.csv'));
+    expect(after['selectedRosterLegendIds'], contains('partial'));
+    expect(after['rows'], hasLength(1));
+    expect(await ScheduleRepository(db).getItems(), isEmpty);
+  });
+
   testWidgets('legacy partial shift needs review only for its source', (
     tester,
   ) async {

@@ -583,16 +583,36 @@ END:VCALENDAR''';
         };
       });
       addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            scheduleDatabaseProvider.overrideWithValue(database),
-            deviceTimeZoneIdProvider.overrideWith((_) async => 'UTC'),
-          ],
-          child: const MaterialApp(home: ScheduleImportPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
+      const draftChannel = MethodChannel('app.shiftstudy/import_draft');
+      String? draft;
+      messenger.setMockMethodCallHandler(draftChannel, (call) async {
+        switch (call.method) {
+          case 'load':
+            return draft;
+          case 'save':
+            draft = call.arguments as String;
+            return true;
+          case 'clear':
+            draft = null;
+            return true;
+        }
+        throw MissingPluginException();
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(draftChannel, null));
+      Future<void> openPage() async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(database),
+              deviceTimeZoneIdProvider.overrideWith((_) async => 'UTC'),
+            ],
+            child: const MaterialApp(home: ScheduleImportPage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await openPage();
       Future<void> pick() async {
         await tester.tap(
           find.byKey(const ValueKey('smart-import-choose-file')),
@@ -629,12 +649,25 @@ END:VCALENDAR''';
       expect(releases, 1);
       await tester.tap(find.byTooltip('Back to previous step'));
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(draft, isNotNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await openPage();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+      await pick();
+      expect(find.text('Check dates and time zone'), findsOneWidget);
+      expect(scans, 1);
+      expect(releases, 2);
+      await tester.tap(find.byTooltip('Back to previous step'));
+      await tester.pumpAndSettle();
       revision++;
       await pick();
       expect(find.text('Document privacy'), findsOneWidget);
       await tester.tap(find.text('Not now'));
       await tester.pumpAndSettle();
-      expect(releases, 2);
+      expect(releases, 3);
       expect(await ScheduleRepository(database).getItems(), isEmpty);
     },
   );
