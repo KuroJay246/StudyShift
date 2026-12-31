@@ -1936,6 +1936,13 @@ void main() {
       tester.getTopLeft(find.text('Synthetic Second Permanent Supervisor')).dy,
       lessThan(tester.getTopLeft(find.text('Acting supervisors')).dy),
     );
+    // The narrow list lazily builds the acting row below the viewport.
+    // Bring the group into view before measuring both positions together.
+    await tester.ensureVisible(find.text('Acting supervisors'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Synthetic Acting Supervisor'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic Acting Supervisor').hitTestable(), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Acting supervisors')).dy,
       lessThan(tester.getTopLeft(find.text('Synthetic Acting Supervisor')).dy),
