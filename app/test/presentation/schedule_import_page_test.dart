@@ -943,6 +943,16 @@ END:VCALENDAR''';
       await tester.enterText(search, 'section0');
       await tester.pumpAndSettle();
       expect(find.text('Found in other text'), findsOneWidget);
+      expect(
+        find.ancestor(
+          of: find.text('Found in other text'),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.liveRegion == true,
+          ),
+        ),
+        findsWidgets,
+      );
       expect(find.text(notes.first), findsOneWidget);
       if (count > 1) expect(find.text(notes.last), findsNothing);
       expect(worker, findsNothing);
@@ -959,6 +969,45 @@ END:VCALENDAR''';
       expect(worker, findsOneWidget);
       expect(other, findsOneWidget);
       expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      // Unrelated review lines stay available without burying the matches.
+      expect(
+        tester.getTopLeft(worker).dy,
+        lessThan(tester.getTopLeft(title).dy),
+      );
+      if (count == 1) {
+        tester.view
+          ..devicePixelRatio = 1
+          ..physicalSize = const Size(320, 780);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        final list = find.byKey(const ValueKey('smart-import-staff-list'));
+        final scrollable = find
+            .descendant(of: list, matching: find.byType(Scrollable))
+            .first;
+        await tester.scrollUntilVisible(worker, 180, scrollable: scrollable);
+        await tester.pumpAndSettle();
+        final edit = find.byKey(const ValueKey('correct-roster-staff-name-0'));
+        expect(tester.getSize(worker).width, greaterThanOrEqualTo(280));
+        expect(
+          tester.getTopLeft(edit).dy,
+          greaterThanOrEqualTo(tester.getBottomLeft(worker).dy),
+        );
+        expect(tester.widget<FilledButton>(next).onPressed, isNull);
+        final scope = find.byKey(const ValueKey('roster-coworker-scope'));
+        await tester.scrollUntilVisible(scope, 180, scrollable: scrollable);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(scope).height, greaterThan(90));
+        expect(tester.takeException(), isNull);
+        // The large-text list may have disposed the off-screen search field.
+        tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+        await tester.pumpAndSettle();
+        tester.view.reset();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        await tester.pumpAndSettle();
+        expect(search, findsOneWidget);
+      }
       // Word boundaries and a single dropped or repeated glyph are common
       // OCR errors. Suggestions must leave every source row unselected.
       for (final query in [

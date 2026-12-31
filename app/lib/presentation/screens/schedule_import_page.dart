@@ -5973,7 +5973,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              Semantics(
+                header: true,
+                liveRegion: found,
+                child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+              ),
               const SizedBox(height: 4),
               Text(summary),
               for (final line in lines) ...[
@@ -5991,7 +5995,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         shape: const Border(),
         collapsedShape: const Border(),
         initiallyExpanded: found,
-        title: Text(title),
+        title: Semantics(header: true, liveRegion: found, child: Text(title)),
         subtitle: Text(summary),
         childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
         children: [
@@ -6011,9 +6015,57 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
+  Widget _rosterStaffOption((int, RosterGridRow) entry, {required bool stack}) {
+    final (index, row) = entry;
+    final choice = RadioListTile<int>(
+      key: ValueKey('roster-staff-option-$index'),
+      value: index,
+      contentPadding: stack ? EdgeInsets.zero : null,
+      title: Text(row.label),
+      subtitle: row.labelNeedsReview
+          ? const Text(
+              'Name unclear — review or confirm the spelling before continuing.',
+            )
+          : row.markers.isEmpty
+          ? null
+          : Text('Roster marks: ${row.markers.join(' ')}'),
+    );
+    final key = ValueKey('correct-roster-staff-name-$index');
+    final tooltip = 'Correct name ${row.label}';
+    final edit = _loading || _saving
+        ? null
+        : () => _correctRosterStaffName(index);
+    if (stack) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          choice,
+          TextButton.icon(
+            key: key,
+            onPressed: edit,
+            icon: const Icon(Icons.edit_outlined),
+            label: Text('Correct name', semanticsLabel: tooltip),
+          ),
+        ],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(child: choice),
+        IconButton(
+          key: key,
+          tooltip: tooltip,
+          onPressed: edit,
+          icon: const Icon(Icons.edit_outlined),
+        ),
+      ],
+    );
+  }
+
   Widget _buildRosterStaffPage(RosterGridDetection detection) {
     final table = detection.candidates[_selectedRosterTable];
     final visible = _visibleRosterStaffRows(table);
+    final stack = MediaQuery.textScalerOf(context).scale(14) >= 20;
     final selectionVisible = visible.rows.any(
       (entry) => entry.$1 == _selectedRosterRow,
     );
@@ -6029,6 +6081,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       body: SafeArea(
         child: ListView(
           key: const ValueKey('smart-import-staff-list'),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.fromLTRB(
             StudyShiftSpacing.pageMargin,
             16,
@@ -6039,10 +6092,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _stepProgress(3, 'Find your row'),
             _draftNoticeCard(),
             const SizedBox(height: 18),
-            Text(
-              'Choose your name',
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.w700),
+            Semantics(
+              header: true,
+              child: Text(
+                'Choose your name',
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
             ),
             const SizedBox(height: 6),
             if (_error != null) ...[
@@ -6079,13 +6135,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             const SizedBox(height: 8),
             if (visible.reviewHits.isNotEmpty)
               _rosterUnmatchedText(visible.reviewHits, found: true)
-            else if (table.unmatchedTextRows.isNotEmpty)
+            else if (_rosterStaffSearch.isEmpty && table.unmatchedTextRows.isNotEmpty)
               _rosterUnmatchedText(table.unmatchedTextRows),
             if (visible.suggested)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  'Possible matches · Check the spelling and shifts before choosing a row.',
+              Semantics(
+                liveRegion: true,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    'Possible matches · Check spelling and shifts before choosing.',
+                  ),
                 ),
               ),
             RadioGroup<int>(
@@ -6098,44 +6157,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               child: Column(
                 children: [
                   for (final entry in visible.rows)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: RadioListTile<int>(
-                            key: ValueKey('roster-staff-option-${entry.$1}'),
-                            value: entry.$1,
-                            title: Text(entry.$2.label),
-                            subtitle: entry.$2.labelNeedsReview
-                                ? const Text(
-                                    'Name unclear — review or confirm the spelling before continuing.',
-                                  )
-                                : entry.$2.markers.isEmpty
-                                ? null
-                                : Text(
-                                    'Roster marks: ${entry.$2.markers.join(' ')}',
-                                  ),
-                          ),
-                        ),
-                        IconButton(
-                          key: ValueKey(
-                            'correct-roster-staff-name-${entry.$1}',
-                          ),
-                          tooltip: 'Correct name ${entry.$2.label}',
-                          onPressed: _loading || _saving
-                              ? null
-                              : () => _correctRosterStaffName(entry.$1),
-                          icon: const Icon(Icons.edit_outlined),
-                        ),
-                      ],
-                    ),
+                    _rosterStaffOption(entry, stack: stack),
                 ],
               ),
             ),
             if (visible.rows.isEmpty && visible.reviewHits.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Text('No rows match that search.'),
+              Semantics(
+                liveRegion: true,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Text('No rows match that search.'),
+                ),
               ),
+            if (_rosterStaffSearch.isNotEmpty &&
+                visible.reviewHits.isEmpty &&
+                table.unmatchedTextRows.isNotEmpty)
+              _rosterUnmatchedText(table.unmatchedTextRows),
             if (_rosterStaffSearch.isEmpty &&
                 !_showAllRosterStaffRows &&
                 table.rows.length > 6)
@@ -6144,13 +6181,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 child: Text('Show all staff'),
               ),
             const SizedBox(height: 16),
+            if (stack)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('How should coworkers be matched?'),
+              ),
             DropdownButtonFormField<RosterCoworkerScope>(
               key: const ValueKey('roster-coworker-scope'),
+              isDense: !stack,
               initialValue: _rosterCoworkerScope,
               isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'How should coworkers be matched?',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: stack ? null : 'How should coworkers be matched?',
+                border: const OutlineInputBorder(),
               ),
               items: const [
                 DropdownMenuItem(
