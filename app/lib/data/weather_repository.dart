@@ -180,6 +180,7 @@ class WeatherRepository {
   Future<WeatherReading?> load(
     AppPreferences appPreferences, {
     bool Function()? isForeground,
+    bool Function()? isCurrent,
   }) async {
     if (appPreferences.weatherEnabled != true) return null;
     if (appPreferences.weatherFollowLocation) {
@@ -189,7 +190,9 @@ class WeatherRepository {
     final place = _decodePlace(appPreferences.weatherLocationJson);
     if (place == null) return null;
 
+    // A refresh may supersede an in-flight request for the very same place.
     bool stillSelected(AppPreferences current) =>
+        (isCurrent?.call() ?? true) &&
         current.weatherEnabled == true &&
         !current.weatherFollowLocation &&
         current.weatherLocationJson == appPreferences.weatherLocationJson;

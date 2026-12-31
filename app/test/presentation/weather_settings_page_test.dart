@@ -52,6 +52,19 @@ class _WeatherService extends OpenMeteoWeatherService {
   }
 }
 
+class _DelayedFirstForecast extends _WeatherService {
+  final release = Completer<void>();
+
+  @override
+  Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
+    final first = forecasts == 0;
+    final forecast = await super.currentWeather(place);
+    if (!first) return forecast;
+    await release.future;
+    return WeatherSnapshot.fromJson({...forecast.toJson(), 'temperatureC': 10});
+  }
+}
+
 class _DelayedPlaceSearch extends _WeatherService {
   final response = Completer<List<WeatherPlace>>();
 
@@ -84,6 +97,7 @@ class _FollowVisits extends WeatherRepository {
   Future<WeatherReading?> load(
     AppPreferences appPreferences, {
     bool Function()? isForeground,
+    bool Function()? isCurrent,
   }) async {
     visits.add(isForeground!);
     return null;
@@ -92,6 +106,47 @@ class _FollowVisits extends WeatherRepository {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('late fixed-area refresh cannot replace newer offline weather', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final prefs = PreferencesRepository(database);
+    await prefs.setWeatherEnabled(true);
+    await prefs.setWeatherLocation(
+      jsonEncode(
+        encodeWeatherPlace(
+          const WeatherPlace(
+            name: 'Lake',
+            label: 'Lake',
+            latitude: 46,
+            longitude: 12,
+          ),
+        ),
+      ),
+    );
+    final service = _DelayedFirstForecast();
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        openMeteoWeatherServiceProvider.overrideWithValue(service),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(weatherReadingProvider, (_, _) {});
+    await tester.pump(Duration.zero);
+    expect(service.forecasts, 1);
+    final fresh = await container.refresh(weatherReadingProvider.future);
+    expect(fresh!.snapshot.temperatureC, 29.8);
+    service.release.complete();
+    await tester.pump(Duration.zero);
+    service.failForecast = true;
+    final offline = await container.refresh(weatherReadingProvider.future);
+    await tester.pump(Duration.zero);
+    expect(offline!.isCached, isTrue);
+    expect(offline.snapshot.temperatureC, 29.8);
+  });
 
   testWidgets('Follow callbacks retire across resume and disposal', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

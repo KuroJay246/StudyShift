@@ -169,7 +169,10 @@ final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     );
   }
-  return ref.read(weatherRepositoryProvider).load(preferences);
+  return ref.read(weatherRepositoryProvider).load(
+    preferences,
+    isCurrent: () => ref.mounted,
+  );
   // A denied location must wait for a new foreground refresh, not backoff retries.
 }, retry: (_, _) => null);
 
