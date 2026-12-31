@@ -227,7 +227,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
   @override
   Widget build(BuildContext context) {
     final items = ref.watch(scheduleItemsProvider);
-    final sessionData = ref.watch(workSessionsProvider).asData;
+    final sessions = ref.watch(workSessionsProvider);
+    final sessionData = sessions.asData;
     final workSessions = sessionData?.value ?? const <WorkSession>[];
     final preferences = ref.watch(appPreferencesProvider).value;
     return items.when(
@@ -265,9 +266,12 @@ class _TodayPageState extends ConsumerState<TodayPage>
         final weatherReading = preferences?.weatherEnabled == true
             ? ref.watch(weatherReadingProvider)
             : const AsyncData<WeatherReading?>(null);
+        final adjustments = ref.watch(workOvertimeAdjustmentsProvider);
         final overtimeAdjustments =
-            ref.watch(workOvertimeAdjustmentsProvider).asData?.value ??
-            const <WorkOvertimeAdjustment>[];
+            adjustments.asData?.value ?? const <WorkOvertimeAdjustment>[];
+        final missingWorkData = (sessions.hasError || adjustments.hasError) &&
+            occurrences.any((entry) =>
+                entry.item.kind == ScheduleKind.work && !entry.item.isDayOff);
         final completedOccurrenceKeys = {
           for (final session in workSessions)
             if (session.isCompleted && session.scheduleItemId != null)
@@ -498,9 +502,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
             pendingPlace != null &&
             (weatherReadingValue == null ||
                 !_sameWeatherPlace(pendingPlace, weatherReadingValue.place));
-        final showAvailability = !isToday ||
+        final showAvailability = !missingWorkData && (!isToday ||
             (sessionData != null &&
-                !workSessions.any((session) => session.isActive || session.isPaused));
+                !workSessions.any((session) => session.isActive || session.isPaused)));
         final later = isToday &&
                 agendaOccurrences.isEmpty &&
                 next != null &&
@@ -643,6 +647,10 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       onChooseDay: () => _chooseDay(context),
                       onToday: () => onSelectedDateChanged(today),
                     ),
+                    if (missingWorkData) ...[
+                      const SizedBox(height: 12),
+                      const _WorkHoursRecovery(),
+                    ],
                     if (analysis.conflicts.isNotEmpty) ...[
                       const SizedBox(height: 16),
                       ConflictSummaryPanel(
@@ -2416,11 +2424,15 @@ class _ScheduleCollectionPageState
         onRetry: () => ref.invalidate(scheduleItemsProvider),
       ),
       data: (allItems) {
-        final workSessions =
-            ref.watch(workSessionsProvider).asData?.value ?? const [];
+        final sessionState = ref.watch(workSessionsProvider);
+        final adjustmentState = ref.watch(workOvertimeAdjustmentsProvider);
+        // The roster stays navigable if one of its independent hour sources
+        // fails. An unavailable stream cannot establish zero recorded hours.
+        final hoursReady =
+            sessionState.asData != null && adjustmentState.asData != null;
+        final workSessions = sessionState.asData?.value ?? const [];
         final overtimeAdjustments =
-            ref.watch(workOvertimeAdjustmentsProvider).asData?.value ??
-            const <WorkOvertimeAdjustment>[];
+            adjustmentState.asData?.value ?? const <WorkOvertimeAdjustment>[];
         final overtimeByOccurrence = {
           for (final adjustment in overtimeAdjustments)
             '${adjustment.shiftItemId}|${adjustment.occurrenceDate}':
@@ -3282,13 +3294,24 @@ class _ScheduleCollectionPageState
         String? historyHoursLabel(EventOccurrence entry, bool reviewTime) {
           final training = entry.item.workCategory == WorkCategory.training;
           if (!isShift(entry) && !training) return null;
-          final tracked = WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
-            item: entry.item,
-            occurrenceDate: entry.date,
-            sessions: workSessions,
-            now: now,
+          if (sessionState.asData == null) return null;
+          final tracked =
+              WorkOccurrenceHoursProjection.actualMinutesForOccurrence(
+                item: entry.item,
+                occurrenceDate: entry.date,
+                sessions: workSessions,
+                now: now,
+              );
+          if (tracked == null && !hoursReady) return null;
+          final scheduled = WorkHoursSummary.sumIntervalMinutes(
+            entry.item.intervals,
           );
-          final scheduled = WorkHoursSummary.sumIntervalMinutes(entry.item.intervals);
+          final extra = overtimeFor(entry);
+          final completedCallOut =
+              entry.item.workCategory == WorkCategory.callOut &&
+              completedOccurrenceKeys.contains(
+                '${entry.item.id}|${entry.date}',
+              );
           return [
             if (entry.item.workCategory == WorkCategory.callOut &&
                 activeFilter != 'Call-outs')
@@ -3296,9 +3319,8 @@ class _ScheduleCollectionPageState
             training ? trainingStatus(entry) : shiftStatus(entry),
             if (tracked != null)
               '${_hoursLabel(tracked)} tracked'
-            else if (entry.item.workCategory == WorkCategory.callOut &&
-                overtimeFor(entry) > 0 && completedOccurrenceKeys.contains('${entry.item.id}|${entry.date}'))
-              '${_hoursLabel(scheduled + overtimeFor(entry))} total'
+            else if (!reviewTime && completedCallOut && extra > 0)
+              '${_hoursLabel(callOutRecordedWorkedMinutes(scheduledMinutes: scheduled, loggedExtraMinutes: extra))} estimated'
             else if (!reviewTime && entry.item.intervals.isNotEmpty)
               '${_hoursLabel(scheduled)} rostered',
           ].join(' · ');
@@ -3396,8 +3418,18 @@ class _ScheduleCollectionPageState
                 'Code $code',
             ].join(' · ');
             final location = item.location?.trim();
+            final employer = item.employerName?.trim();
             final details = [
-              if (isWork && code != null && code.isNotEmpty && intervals.length > 1)
+              if (isWork &&
+                  employer != null &&
+                  employer.isNotEmpty &&
+                  (!showTitle ||
+                      !normalizedTitle.contains(employer.toLowerCase())))
+                employer,
+              if (isWork &&
+                  code != null &&
+                  code.isNotEmpty &&
+                  intervals.length > 1)
                 'Code $code',
               if (!isWork && code != null)
                 item.kind == ScheduleKind.personal ? code : 'Course code: $code',
@@ -3405,8 +3437,10 @@ class _ScheduleCollectionPageState
               if (item.kind == ScheduleKind.deadline)
                 completedOccurrenceKeys.contains('${item.id}|${entry.date}')
                     ? 'Completed'
-                    : past ? 'Not completed' : deadlineCountdownLabel(item, today) ?? 'Not completed',
-              if (activeFilter == 'Overtime') ...[
+                    : past
+                    ? 'Not completed'
+                    : deadlineCountdownLabel(item, today) ?? 'Not completed',
+              if (activeFilter == 'Overtime' && hoursReady) ...[
                 if (item.workCategory == WorkCategory.callOut) 'Call-out',
                 shiftStatus(entry),
                 if (adjustmentFor(entry)?.mealAllowanceReceived == true)
@@ -3416,8 +3450,11 @@ class _ScheduleCollectionPageState
                 else if (adjustmentFor(entry)?.doubleDay == true)
                   shiftDoubleDayLabel(entry),
                 ?overtimeHoursLabel(entry),
-              ] else if (isWork && past)
+              ] else if (isWork && past) ...[
                 ?historyHoursLabel(entry, reviewTime),
+                if (isShift(entry) && overtimeFor(entry) > 0)
+                  '${_hoursLabel(overtimeFor(entry))} logged extra',
+              ],
             ];
             final conflict = conflicts.contains(occurrenceKey(entry));
             void openDetails() => showScheduleDetails(
@@ -3717,7 +3754,8 @@ class _ScheduleCollectionPageState
                 ],
               ),
               const SizedBox(height: 8),
-              Card(
+              if (!hoursReady) const _WorkHoursRecovery(),
+              if (hoursReady) Card(
                 key: const ValueKey('work-overview-summary'),
                 color: Theme.of(context).colorScheme.surfaceContainer,
                 shape: RoundedRectangleBorder(
@@ -3994,7 +4032,7 @@ class _ScheduleCollectionPageState
                     child: const Text('Retry'),
                   ),
                 ),
-              if (pastUnconfirmedRosteredShiftMinutes > 0)
+              if (hoursReady && pastUnconfirmedRosteredShiftMinutes > 0)
                 entryReview(
                   '${_hoursLabel(pastUnconfirmedRosteredShiftMinutes)} rostered awaiting confirmation',
                   [
@@ -4002,12 +4040,14 @@ class _ScheduleCollectionPageState
                       (entry, WorkHoursSummary.sumIntervalMinutes(entry.item.intervals)),
                   ],
                 ),
-              if (unconfirmedOvertimeMinutes > 0)
+              if (hoursReady && unconfirmedOvertimeMinutes > 0)
                 entryReview(
                   '${_hoursLabel(unconfirmedOvertimeMinutes)} extra awaiting confirmation',
                   pendingExtra,
                 ),
-              if (activeFilter == 'Overtime' && callOutMinutesByRate.isNotEmpty)
+              if (hoursReady &&
+                  activeFilter == 'Overtime' &&
+                  callOutMinutesByRate.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
@@ -4018,7 +4058,8 @@ class _ScheduleCollectionPageState
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                 ),
-              if (activeFilter == 'Overtime' &&
+              if (hoursReady &&
+                  activeFilter == 'Overtime' &&
                   (standardRateTopUpMinutes > 0 ||
                       premiumEligibleMinutes > 0)) ...[
                 const SizedBox(height: 8),
@@ -4041,8 +4082,8 @@ class _ScheduleCollectionPageState
             if (filters.isNotEmpty) ...[
               Scrollbar(
                 controller: _filterScroll,
-                thumbVisibility: false,
-                thickness: 2,
+                thumbVisibility: widget.kind == ScheduleKind.work,
+                thickness: widget.kind == ScheduleKind.work ? 3 : 2,
                 child: SingleChildScrollView(
                   controller: _filterScroll,
                   padding: const EdgeInsets.only(bottom: 4),
@@ -4123,12 +4164,12 @@ class _ScheduleCollectionPageState
                   use24Hour: use24,
                   inCallOutList: activeFilter == 'Call-outs',
                   showExtendedWorkDetails: widget.kind != ScheduleKind.work,
-                  statusLabel: shiftStatus(
-                    visibleActiveDuties[index],
-                  ),
-                  workHoursLabel: overtimeHoursLabel(
-                    visibleActiveDuties[index],
-                  ),
+                  statusLabel: sessionState.asData == null
+                      ? null
+                      : shiftStatus(visibleActiveDuties[index]),
+                  workHoursLabel: hoursReady
+                      ? overtimeHoursLabel(visibleActiveDuties[index])
+                      : null,
                   conflict: conflicts.contains(
                     occurrenceKey(visibleActiveDuties[index]),
                   ),
@@ -4155,6 +4196,7 @@ class _ScheduleCollectionPageState
               const SizedBox(height: 20),
             ],
             if (widget.kind == ScheduleKind.work &&
+                (activeFilter != 'Overtime' || hoursReady) &&
                 (upcoming.isNotEmpty ||
                     (activeFilter != null &&
                         activeFilter != 'Shifts' &&
@@ -4226,6 +4268,7 @@ class _ScheduleCollectionPageState
               const SizedBox(height: 12),
             ],
             if (upcoming.isEmpty &&
+                (activeFilter != 'Overtime' || hoursReady) &&
                 visibleActiveDuties.isEmpty &&
                 !showEarlierHistory &&
                 (pastEntries.isEmpty ||
@@ -4824,6 +4867,52 @@ class _PageLoading extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       const Center(child: CircularProgressIndicator());
+}
+
+/// Keep saved shifts available while their supporting records recover.
+class _WorkHoursRecovery extends ConsumerWidget {
+  const _WorkHoursRecovery();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tracking = ref.watch(workSessionsProvider).hasError;
+    final overtime = ref.watch(workOvertimeAdjustmentsProvider).hasError;
+    if (!tracking && !overtime) {
+      return const LinearProgressIndicator(semanticsLabel: 'Loading hours');
+    }
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Work hours unavailable', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              tracking && overtime
+                  ? 'Could not load tracking or overtime.'
+                  : tracking
+                  ? 'Could not load tracked time.'
+                  : 'Could not load overtime.',
+              style: theme.textTheme.bodyMedium,
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: () {
+                  if (tracking) ref.invalidate(workSessionsProvider);
+                  if (overtime) ref.invalidate(workOvertimeAdjustmentsProvider);
+                },
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _PageError extends StatelessWidget {

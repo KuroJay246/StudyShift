@@ -2601,6 +2601,85 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Today recovers missing tracking without hiding the roster', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final now = DateTime(2034, 4, 5, 12);
+    final today = CivilDate.fromDateTime(now);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await ScheduleRepository(database).save(
+      ScheduleItem(
+        id: 'counter',
+        kind: ScheduleKind.work,
+        title: 'Counter duty',
+        startDate: today,
+        workCategory: WorkCategory.shift,
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 900)],
+      ),
+    );
+    var attempts = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: (_, _) => null,
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((_) => database),
+          workSessionsProvider.overrideWith(
+            (_) => attempts++ == 0
+                ? Stream.error(StateError('offline'))
+                : Stream.value(const []),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: TodayPage(
+              selectedDay: today,
+              clock: () => now,
+              onSelectedDateChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load tracked time.'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Counter duty'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Counter duty'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Retry').hitTestable(),
+      -160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry').hitTestable());
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(find.text('Could not load tracked time.'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Counter duty'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Scheduled now'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
   testWidgets(
     'a completed active occurrence does not hide another active shift',
     (tester) async {

@@ -5,11 +5,128 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/data/work_overtime_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/schedule_pages.dart';
 
 void main() {
+  for (final unavailable in ['tracking', 'overtime']) {
+    testWidgets('Work keeps the roster and retries missing $unavailable', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final shift = ScheduleItem(
+        id: 'stock',
+        kind: ScheduleKind.work,
+        title: 'Stock count',
+        employerName: 'North warehouse',
+        startDate: CivilDate(2032, 9, 10),
+        timeZoneId: 'UTC',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 900)],
+        isCompleted: true,
+      );
+      await ScheduleRepository(database).save(shift);
+      await WorkOvertimeRepository(database)
+          .setForOccurrence(shift, shift.startDate, 60);
+      var attempts = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            scheduleDatabaseProvider.overrideWith((ref) => database),
+            if (unavailable == 'tracking')
+              workSessionsProvider.overrideWith(
+                (ref) => attempts++ == 0
+                    ? Stream.error(StateError('synthetic'))
+                    : Stream.value(const []),
+              )
+            else
+              workOvertimeAdjustmentsProvider.overrideWith(
+                (ref) => attempts++ == 0
+                    ? Stream.error(StateError('synthetic'))
+                    : ref.watch(workOvertimeRepositoryProvider).watchAll(),
+              ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: WorkPage(clock: () => DateTime(2032, 9, 11, 12)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(shift.title), findsOneWidget);
+      expect(find.text('Completed · 6h rostered'), findsNothing);
+      expect(find.text('Work hours unavailable'), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.text('Work hours unavailable'), findsNothing);
+      expect(find.text('North warehouse'), findsOneWidget);
+      expect(find.text('Completed · 6h rostered'), findsOneWidget);
+      expect(find.text('1h logged extra'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+    });
+  }
+
+  testWidgets('call-out history separates tracking from roster estimates', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final roster = ScheduleRepository(database);
+    final overtime = WorkOvertimeRepository(database);
+    for (final tracked in [true, false]) {
+      final shift = ScheduleItem(
+        id: 'cover-$tracked',
+        kind: ScheduleKind.work,
+        workCategory: WorkCategory.callOut,
+        title: 'Cover',
+        employerName: tracked ? 'South warehouse' : 'West warehouse',
+        startDate: CivilDate(2032, 9, tracked ? 9 : 10),
+        timeZoneId: 'UTC',
+        intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 720)],
+        isCompleted: true,
+        actualIntervals: tracked
+            ? [EventInterval.sameDay(startMinute: 540, endMinute: 765)]
+            : null,
+      );
+      await roster.save(shift);
+      await overtime.setForOccurrence(shift, shift.startDate, 45);
+    }
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWith((ref) => database)],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: WorkPage(clock: () => DateTime(2032, 9, 11, 12)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Call-outs'));
+    await tester.pumpAndSettle();
+    expect(find.text('South warehouse'), findsOneWidget);
+    expect(find.text('West warehouse'), findsOneWidget);
+    expect(find.text('Completed · 3h 45m tracked'), findsOneWidget);
+    expect(find.text('Completed · 3h 45m estimated'), findsOneWidget);
+    expect(find.text('45m logged extra'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
   testWidgets('older work stays reachable by category across empty months', (
     tester,
   ) async {
