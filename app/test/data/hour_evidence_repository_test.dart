@@ -10,6 +10,7 @@ import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/domain/hour_evidence.dart';
 import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/domain/work_session.dart';
 
 const date = CivilDate(2030, 1, 8);
 const passphrase = 'synthetic-evidence-backup';
@@ -22,6 +23,7 @@ HourDocument document(
   bool statement = false,
   String employer = 'Employer A',
   String amount = '4.25',
+  String? standaloneId,
 }) => HourDocument(
   id: id,
   revision: revision,
@@ -42,7 +44,9 @@ HourDocument document(
       unit: HourUnit.worked,
       quantity: HourQuantity.decimal(amount),
       date: date,
-      link: occurrenceLink('example-shift', date),
+      link: standaloneId == null
+          ? occurrenceLink('example-shift', date)
+          : sessionLink(standaloneId),
       label: 'Example label',
       rate: '1.5',
       note: 'Example line',
@@ -189,6 +193,116 @@ void main() {
       expect(await repo.getAll(includeHistory: true), isEmpty);
     },
   );
+
+  test('merge rejects evidence linked to a different local shift with the same identity', () async {
+    final schedule = ScheduleRepository(db);
+    ScheduleItem shift(int start) => ScheduleItem(
+      id: 'example-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      employerName: 'Employer A',
+      title: 'Workshop',
+      startDate: date,
+      intervals: [
+        EventInterval.sameDay(startMinute: start, endMinute: start + 120),
+      ],
+    );
+    final local = shift(480);
+    final changed = shift(720);
+    final evidence = document('statement', statement: true);
+    final backup = ScheduleBackup(
+      createdAt: DateTime.utc(2030, 1, 9),
+      items: [changed],
+      hourDocuments: [evidence],
+    );
+    await schedule.save(local);
+    await expectLater(
+      restoreService.restore(db, backup, replaceExisting: false),
+      throwsFormatException,
+    );
+    expect(
+      (await schedule.getItems()).single.intervals.single.startMinute,
+      480,
+    );
+    expect(await repo.getAll(), isEmpty);
+
+    // Explicit replacement and an exact replay retain the original link.
+    await restoreService.restore(db, backup, replaceExisting: true);
+    await restoreService.restore(db, backup, replaceExisting: false);
+    expect(
+      (await schedule.getItems()).single.intervals.single.startMinute,
+      720,
+    );
+    expect(contents(await repo.getAll()), contents([evidence]));
+  });
+
+  test('merge keeps a dangling manual link from silently rebinding', () async {
+    final manual = document('manual');
+    await repo.save(manual);
+    final item = ScheduleItem(
+      id: 'example-shift',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.shift,
+      employerName: 'Employer A',
+      title: 'Workshop',
+      startDate: date,
+      intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 600)],
+    );
+    ScheduleBackup incoming(ScheduleItem source) =>
+        ScheduleBackup(createdAt: DateTime.utc(2030, 1, 9), items: [source]);
+    await expectLater(
+      restoreService.restore(db, incoming(item), replaceExisting: false),
+      throwsFormatException,
+    );
+    final schedule = ScheduleRepository(db);
+    expect(await schedule.getItems(), isEmpty);
+    await restoreService.restore(
+      db,
+      incoming(item.copyWith(employerName: 'Employer B')),
+      replaceExisting: false,
+    );
+    expect((await schedule.getItems()).single.employerName, 'Employer B');
+    expect(contents(await repo.getAll()), contents([manual]));
+  });
+
+  test('standalone evidence cannot claim a missing session on merge', () async {
+    final session = WorkSession(
+      id: 'separate',
+      title: 'Workshop',
+      employerName: 'Employer A',
+      occurrenceDate: date,
+      category: WorkCategory.shift,
+      intervals: [WorkSessionInterval(startedAt: DateTime.utc(2030, 1, 8, 10))],
+    );
+    final manual = document('manual', standaloneId: session.id);
+    ScheduleBackup incoming({required bool withSession}) => ScheduleBackup(
+      createdAt: DateTime.utc(2030, 1, 8),
+      items: const [],
+      workSessions: [if (withSession) session],
+      hourDocuments: [manual],
+    );
+    await restoreService.restore(
+      db,
+      incoming(withSession: true),
+      replaceExisting: false,
+    );
+    await repo.remove(manual.id, 1);
+    await expectLater(
+      restoreService.restore(
+        db,
+        incoming(withSession: false),
+        replaceExisting: false,
+      ),
+      throwsFormatException,
+    );
+    expect(await repo.getAll(), isEmpty);
+    await restoreService.restore(
+      db,
+      incoming(withSession: true),
+      replaceExisting: false,
+    );
+    expect(contents(await repo.getAll()), contents([manual]));
+  });
 
   test(
     'D2: divergent evidence rolls back schedule changes and preserves history',

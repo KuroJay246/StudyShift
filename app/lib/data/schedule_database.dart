@@ -625,6 +625,9 @@ class ScheduleDatabase extends _$ScheduleDatabase {
     await customStatement('DELETE FROM pay_assignment_rows');
     await customStatement('DELETE FROM pay_profile_rows');
     await customStatement('DELETE FROM hour_document_rows');
+    // Normal shift deletion preserves work history via SET NULL. Only the
+    // explicitly confirmed reset also clears linked and standalone sessions.
+    await delete(workSessionRows).go();
     await delete(intervalRows).go();
     await delete(scheduleRows).go();
     await delete(academicTermRows).go();

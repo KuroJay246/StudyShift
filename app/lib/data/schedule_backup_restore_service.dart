@@ -1,8 +1,10 @@
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 
-import '../domain/hour_evidence.dart' show occurrenceLink;
+import '../domain/hour_evidence.dart'
+    show HourDocument, occurrenceLink, sessionLink;
 import '../domain/schedule.dart';
+import '../domain/schedule_engine.dart';
 
 import 'academic_term_repository.dart';
 import 'hour_evidence_repository.dart';
@@ -216,6 +218,102 @@ class ScheduleBackupRestoreService {
     });
   }
 
+  /// Merge keeps local events on ID collisions. Do not silently attach
+  /// evidence from one side to a different source on the other.
+  Future<void> _checkHourLinks(
+    ScheduleDatabase db,
+    ScheduleBackup backup,
+    List<ScheduleItem> restoredItems,
+  ) async {
+    final saved = {
+      for (final doc in await HourEvidenceRepository(db).getAll()) doc.id: doc,
+    };
+    final incoming = HourEvidenceRepository.validateHistory(
+      backup.hourDocuments,
+    );
+    // Only the winning revision participates in comparisons. Equal revisions
+    // are checked for identical content by HourEvidenceRepository.restoreItems.
+    final checks = <(HourDocument, bool)>[
+      for (final doc in incoming.values)
+        if (doc.revision > (saved[doc.id]?.revision ?? 0)) (doc, true),
+      for (final doc in saved.values)
+        if (doc.revision > (incoming[doc.id]?.revision ?? 0)) (doc, false),
+    ];
+    if (!checks.any((pair) => pair.$1.lines.any((l) => l.link != null))) return;
+    final local = {
+      for (final item in await ScheduleRepository(db).getItems()) item.id: item,
+    };
+    final imported = {for (final item in restoredItems) item.id: item};
+    final sessions = {
+      for (final session in await WorkSessionRepository(db).getAll())
+        sessionLink(session.id): session,
+    };
+    final importedSessions = {
+      for (final session in backup.workSessions)
+        sessionLink(session.id): session,
+    };
+    const conflict = FormatException(
+      'An hour record would link to different work. Nothing was restored. '
+      'Check the linked shift or session before merging.',
+    );
+    for (final (doc, fromBackup) in checks) {
+      for (final line in doc.lines) {
+        final link = line.link;
+        if (link == null) continue;
+        bool inScope(CivilDate day, String? employer) =>
+            doc.covers(day) &&
+            (line.date == null || line.date == day) &&
+            employer?.trim() == doc.employer.trim();
+        if (link.startsWith('session:')) {
+          // Conflicting session contents already fail session restore. Check
+          // the remaining case of a previously missing standalone session.
+          if (sessions.containsKey(link) &&
+              importedSessions.containsKey(link)) {
+            continue;
+          }
+          final other = (fromBackup ? sessions : importedSessions)[link];
+          if (other != null &&
+              other.scheduleItemId == null &&
+              (other.category == WorkCategory.shift ||
+                  other.category == WorkCategory.callOut) &&
+              inScope(other.occurrenceDate, other.employerName)) {
+            throw conflict;
+          }
+          continue;
+        }
+        if (!link.startsWith('occ:')) continue;
+        final separator = link.indexOf(':', 4);
+        if (separator < 0) continue;
+        final parsed = DateTime.tryParse(
+          '${link.substring(4, separator)}T00:00:00Z',
+        );
+        if (parsed == null) continue;
+        final day = CivilDate.fromDateTime(parsed);
+        final id = link.substring(separator + 1);
+        if (link != occurrenceLink(id, day)) continue;
+        final existing = local[id], restored = imported[id];
+        if (!fromBackup && existing != null) continue;
+        final other = fromBackup ? existing : restored;
+        if (other == null ||
+            other.kind != ScheduleKind.work ||
+            !const {
+              WorkCategory.shift,
+              WorkCategory.callOut,
+              WorkCategory.overtime,
+            }.contains(other.workCategory) ||
+            !inScope(day, other.employerName) ||
+            const ScheduleEngine().expand([other], day, day).isEmpty) {
+          continue;
+        }
+        if (existing == null ||
+            restored == null ||
+            !ScheduleBackupCodec.eventContentsMatch(existing, restored)) {
+          throw conflict;
+        }
+      }
+    }
+  }
+
   Future<ScheduleRestoreResult> restore(
     ScheduleDatabase database,
     ScheduleBackup backup, {
@@ -233,6 +331,9 @@ class ScheduleBackupRestoreService {
                 : item.copyWith(academicTermId: termIds[termId]);
           })
           .toList(growable: false);
+      if (!replaceExisting) {
+        await _checkHourLinks(database, backup, restoredItems);
+      }
       // A legacy Replace keeps local pay history. A Merge can also
       // reintroduce work for a retained link whose source was deleted.
       final pay = PayProfileRepository(database);

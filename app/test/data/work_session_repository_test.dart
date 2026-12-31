@@ -47,6 +47,48 @@ void main() {
           continuousThrough: at(14),
         );
 
+    test(
+      'factory reset clears linked and standalone tracking only on commit',
+      () async {
+        final shift = split();
+        await schedule.save(shift);
+        final separate = await sessions.startUnscheduled(
+          title: 'Earlier work',
+          category: WorkCategory.shift,
+          occurrenceDate: date,
+          startedAt: at(6),
+        );
+        await sessions.finish(separate.id, finishedAt: at(7));
+        final linked = await sessions.startScheduled(
+          shift,
+          date,
+          startedAt: at(7),
+        );
+        final before = await sessions.getAll();
+        expect(before, hasLength(2));
+        await db.customStatement('''
+        CREATE TEMP TRIGGER block_reset BEFORE DELETE ON schedule_rows
+        BEGIN SELECT RAISE(ABORT, 'synthetic reset interruption'); END
+      ''');
+        await expectLater(
+          db.resetLocalData(),
+          throwsA(
+            predicate(
+              (e) => e.toString().contains('synthetic reset interruption'),
+            ),
+          ),
+        );
+        expect(await sessions.getAll(), unorderedEquals(before));
+        expect(await sessions.getById(linked.id), linked);
+        expect((await schedule.getItems()).single.id, shift.id);
+
+        await db.customStatement('DROP TRIGGER block_reset');
+        await db.resetLocalData();
+        expect(await schedule.getItems(), isEmpty);
+        expect(await sessions.getAll(), isEmpty);
+      },
+    );
+
     for (final kind in [WorkCategory.shift, WorkCategory.callOut]) {
       test(
         'blank optional fields on ${kind.name} remain on the roster only',
