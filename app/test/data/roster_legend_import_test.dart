@@ -4,6 +4,123 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/domain/work_code_legend.dart';
 
 void main() {
+  test('overprinted OCR noise stays out of a positioned PDF description', () {
+    OcrTextToken token(
+      String value,
+      double left,
+      double right, [
+      RecognitionSource source = RecognitionSource.pdfText,
+    ]) => OcrTextToken(
+      text: value,
+      left: left,
+      right: right,
+      top: .2,
+      bottom: .22,
+      source: source,
+    );
+    final pdf = [
+      const OcrTextToken(
+        text: 'SHIFT LEGEND',
+        left: .05,
+        right: .35,
+        top: .1,
+        bottom: .12,
+        source: RecognitionSource.pdfText,
+      ),
+      token('R7', .06, .09),
+      token('0800-1400', .12, .31),
+      token('Packing', .35, .48),
+      token('Team', .49, .57),
+    ];
+    String details(List<OcrTextToken> readings) =>
+        const RosterLegendImportParser()
+            .detectWithSelectableFallback(
+              mergedTokens: [...pdf, ...readings],
+              selectableTokens: pdf,
+            )
+            .definitions
+            .single
+            .assignmentDetails;
+    final noise = token('paccxkingteam', .35, .57, RecognitionSource.regionOcr);
+    expect(details([noise]), 'Packing Team');
+    expect(
+      details([noise, token('North', .65, .75, RecognitionSource.fullPageOcr)]),
+      'Packing Team North',
+    );
+    expect(
+      details([token('BX902', .35, .48, RecognitionSource.fullPageOcr)]),
+      contains('BX902'),
+    );
+  });
+
+  test(
+    'fused OCR over selectable legend words preserves the printed phrase',
+    () {
+      OcrTextToken word(
+        String text,
+        double left,
+        double right, {
+        RecognitionSource source = RecognitionSource.pdfText,
+      }) => OcrTextToken(
+        text: text,
+        left: left,
+        right: right,
+        top: .20,
+        bottom: .22,
+        source: source,
+      );
+      final pdf = [
+        const OcrTextToken(
+          text: 'SHIFT LEGEND',
+          left: .05,
+          top: .10,
+          right: .35,
+          bottom: .12,
+        ),
+        word('R7', .06, .09),
+        word('0800-1400', .12, .31),
+        word('Stock', .35, .42),
+        word('&', .43, .44),
+        word('Packing', .45, .55),
+      ];
+      String details(OcrTextToken reading) {
+        final entry = const RosterLegendImportParser()
+            .detectWithSelectableFallback(
+              mergedTokens: [...pdf, reading],
+              selectableTokens: pdf,
+            )
+            .definitions
+            .single;
+        expect(entry.code, 'R7');
+        expect(entry.timeWindows.single.startMinute, 480);
+        expect(entry.timeWindows.single.endMinute, 840);
+        return entry.assignmentDetails;
+      }
+
+      for (final source in [
+        RecognitionSource.fullPageOcr,
+        RecognitionSource.regionOcr,
+      ]) {
+        expect(
+          details(word('STOCK&Packing', .349, .551, source: source)),
+          'Stock & Packing',
+        );
+        expect(
+          details(word('Stock/Packing', .349, .551, source: source)),
+          contains('Stock/Packing'),
+        );
+        expect(
+          details(word('Stock&Packing', .60, .80, source: source)),
+          'Stock & Packing Stock&Packing',
+        );
+      }
+      expect(
+        details(word('Stock&Packing', .349, .551)),
+        contains('Stock&Packing'),
+      );
+    },
+  );
+
   test(
     'clipped OCR legend prefixes do not repeat selectable assignment words',
     () {
@@ -52,7 +169,11 @@ void main() {
 
   test('split PDF heading keeps both DA choices and ignores colour keys', () {
     OcrTextToken word(String text, double x, double y) => OcrTextToken(
-      text: text, left: x, right: x + .03, top: y, bottom: y + .01,
+      text: text,
+      left: x,
+      right: x + .03,
+      top: y,
+      bottom: y + .01,
     );
     final result = const RosterLegendImportParser().detect([
       word('SHI', .64, .4),

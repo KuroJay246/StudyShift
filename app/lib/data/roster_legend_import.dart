@@ -157,7 +157,7 @@ class RosterLegendImportParser {
           // scope, but allow those bottom-of-page code rows to be collected.
           if (_centerY(row) - headerY > .95) break;
           final parsed = _parseLegendRow(
-            row,
+            _preferPrintedDescription(row),
             headerLeft: headerLeft,
             page: pageEntry.key,
             rowIndex: rowIndex,
@@ -175,6 +175,50 @@ class RosterLegendImportParser {
       hasLegendHeading: hasLegendHeading,
       ignoredRows: ignoredRows,
     );
+  }
+
+  // A graphic elsewhere on the page can force visual verification even
+  // when the legend itself is selectable. An OCR word printed over a PDF
+  // description is another reading of the same space, not another duty.
+  // Keep time/code evidence and any additional columns in the review.
+  List<OcrTextToken> _preferPrintedDescription(List<OcrTextToken> row) {
+    final printed =
+        row.where((t) => t.source == RecognitionSource.pdfText).toList()
+          ..sort((a, b) => a.left.compareTo(b.left));
+    if (printed.length < 3 || printed.length == row.length) return row;
+    final lastTime = printed.lastIndexWhere(
+      (t) => _timeRangePattern.hasMatch(t.text),
+    );
+    if (lastTime < 1 ||
+        !_codePattern.hasMatch(_normalize(printed.first.text))) {
+      return row;
+    }
+    final letters = RegExp(r'^\p{L}+$', unicode: true);
+    final words = printed
+        .skip(lastTime + 1)
+        .where((t) => letters.hasMatch(t.text.trim()))
+        .toList();
+    if (words.isEmpty) return row;
+    return row.where((t) {
+      if (t.source != RecognitionSource.regionOcr &&
+          t.source != RecognitionSource.fullPageOcr) {
+        return true;
+      }
+      // Numeric identifiers and punctuation can change the assignment.
+      if (!letters.hasMatch(t.text.trim())) return true;
+      final covered = words
+          .where(
+            (w) =>
+                w.centerX >= t.left &&
+                w.centerX <= t.right &&
+                w.centerY >= t.top &&
+                w.centerY <= t.bottom &&
+                w.page == t.page,
+          )
+          .toList();
+      if (covered.length < 2) return true;
+      return t.left < covered.first.left || t.right > covered.last.right;
+    }).toList();
   }
 
   WorkCodeLegend? _parseLegendRow(
@@ -249,6 +293,7 @@ class RosterLegendImportParser {
     final tokensAfterCode = sorted
         .where((token) => token.centerX > codeToken.centerX)
         .where((token) => !_clippedAssignmentPrefix(token, sorted))
+        .where((token) => !_fusedAssignmentReading(token, sorted))
         .toList();
     final rangeText = tokensAfterCode.map((token) => token.text).join(' ');
     final contentAfterCode =
@@ -622,6 +667,41 @@ class RosterLegendImportParser {
       textOffset += text.length + 1;
     }
     return null;
+  }
+
+  // OCR can report several printed words as one token. Keep the selectable
+  // spacing only when the whole phrase agrees, including punctuation. Never
+  // collapse a time, numeric reference, or a repeated phrase elsewhere.
+  bool _fusedAssignmentReading(OcrTextToken token, List<OcrTextToken> row) {
+    if (token.source != RecognitionSource.regionOcr &&
+        token.source != RecognitionSource.fullPageOcr) {
+      return false;
+    }
+    final text = token.text.trim();
+    if (text.length < 2 || RegExp(r'[\d\s]').hasMatch(text)) return false;
+    if (token.right <= token.left || token.bottom <= token.top) return false;
+    final words = row
+        .where((word) {
+          if (word.page != token.page ||
+              word.source != RecognitionSource.pdfText) {
+            return false;
+          }
+          final width = word.right - word.left;
+          final height = word.bottom - word.top;
+          final overlapX =
+              math.min(token.right, word.right) -
+              math.max(token.left, word.left);
+          final overlapY =
+              math.min(token.bottom, word.bottom) -
+              math.max(token.top, word.top);
+          return width > 0 &&
+              height > 0 &&
+              overlapX >= width * .7 &&
+              overlapY >= height * .5;
+        })
+        .toList(growable: false);
+    return words.length > 1 &&
+        _normalize(words.map((word) => word.text).join()) == _normalize(text);
   }
 
   // A narrow roster OCR strip can end partway through a word in the
