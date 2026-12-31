@@ -513,6 +513,10 @@ class _ImportRow {
   final bool planRevision;
   bool get revisesPlan => planRevision && existing != null &&
       !coworkerOnly && canReviseRosterPlan(existing!, proposal.item);
+  bool get changesCode => existing?.workCategory == WorkCategory.shift &&
+      proposal.item.workCategory == WorkCategory.shift &&
+      existing!.code != proposal.item.code &&
+      sameRosterPersonDay(existing!, proposal.item);
   bool get replacesShiftWithDayOff => existing?.workCategory == WorkCategory.shift &&
       proposal.item.isDayOff && sameRosterPersonDay(existing!, proposal.item);
   String get decisionId => correctionCellId ?? proposal.item.id;
@@ -4142,6 +4146,21 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           item: item,
           sourceText: sourceText,
         );
+        final staffChange = _reviewCodeChange(
+          item, staffDays[rosterPersonDayKey(item)], matchedIds,
+          occurrenceCoworkersByKey,
+          verified: canPreselect &&
+              (associationReview?.unresolved ?? 0) == 0 &&
+              (associationReview?.links.isEmpty ?? true) &&
+              currentRosterDefinitions.any((entry) =>
+                  entry.code == legend.code &&
+                  entry.employer == legend.employer &&
+                  _sameLegendWindows(entry.timeWindows, legend.timeWindows)),
+        );
+        if (staffChange != null) {
+          proposals.add(staffChange);
+          continue;
+        }
         final splitMatches = _matchingSavedSplitRosterBlocks(
           item,
           existingOcrItems,
@@ -4359,6 +4378,40 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         sourceText: source.sourceText,
         importedAt: source.importedAt,
       ),
+    );
+  }
+
+  // A staff-day may contain several legitimate tasks. Never pick a sibling
+  // by its position or transfer its workers to a different assignment.
+  _ImportRow? _reviewCodeChange(
+    ScheduleItem item,
+    List<ScheduleItem>? plans,
+    Set<String> matchedIds,
+    Map<String, WorkOccurrenceCoworkers> assignments, {
+    required bool verified,
+  }) {
+    if (item.workCategory != WorkCategory.shift ||
+        plans == null || plans.isEmpty ||
+        plans.any((saved) => saved.code == item.code)) {
+      return null;
+    }
+    final saved = plans.length == 1 ? plans.single : null;
+    final candidate = saved == null ? item : _withItemId(item, saved);
+    final eligible = verified &&
+        saved != null &&
+        !matchedIds.contains(saved.id) &&
+        !assignments.containsKey('${saved.id}|${saved.startDate}') &&
+        canChangeRosterCode(saved, candidate);
+    if (saved != null) matchedIds.add(saved.id);
+    return _ImportRow(
+      proposal: ScheduleImportProposal(
+        item: eligible ? rosterCodeReplacement(saved, candidate) : candidate,
+        sourceText: item.importProvenance!.sourceText,
+      ),
+      existing: saved,
+      sourceName: _sourceName,
+      included: eligible,
+      ambiguousMatch: !eligible,
     );
   }
 
@@ -5283,13 +5336,33 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             unresolvedAssociations: evidence.length,
           );
         }
-        final savedNames = {
-          for (final link in reviewed) link.workerKey: _normalizeStaffName(link.name),
-        };
-        unresolved += evidence.where((link) {
-          final prior = savedNames[link.workerKey];
-          return prior != null && prior != _normalizeStaffName(link.name);
+        final savedLinks = {for (final link in reviewed) link.workerKey: link};
+        final conflicts = evidence.where((link) {
+          final prior = savedLinks[link.workerKey];
+          if (prior == null) return false;
+          // Definition IDs can change on reimport. Compare the dated facts.
+          return _normalizeStaffName(prior.name) != _normalizeStaffName(link.name) ||
+              prior.code != link.code ||
+              prior.role != link.role ||
+              prior.zone != link.zone ||
+              prior.dayOffset != link.dayOffset ||
+              prior.multiple != link.multiple ||
+              prior.confidence != link.confidence ||
+              !setEquals(prior.shared.toSet(), link.shared.toSet()) ||
+              !listEquals(prior.intervals, link.intervals);
         }).length;
+        if (conflicts > 0) {
+          return _ImportRow(
+            proposal: matchedProposal,
+            existing: existing,
+            included: false,
+            requiresLinkReview: true,
+            associations: evidence,
+            reviewedAssociations: reviewed,
+            unresolvedAssociations: unresolved + conflicts,
+            rosterOccurrenceDate: occurrenceDate,
+          );
+        }
         evidence = _mergeEvidence(reviewed, evidence);
       }
       final priorCoworkers = isRecurring
@@ -5771,6 +5844,35 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _error = null;
     });
     try {
+      final codeChanges = selected.where((row) => row.changesCode).toList();
+      if (codeChanges.isNotEmpty) {
+        final use24 = preferenceUses24Hour(ref.read(appPreferencesProvider).value, context);
+        String describe(ScheduleItem item) => [
+          item.code,
+          item.codeMeaning,
+          item.intervals.map((part) => formatInterval(part, use24Hour: use24)).join(' / '),
+        ].whereType<String>().join(' · ');
+        final allowed = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            scrollable: true,
+            title: const Text('Change the planned shift code?'),
+            content: Text([
+              for (final row in codeChanges)
+                '${row.existing!.startDate} · ${row.existing!.employerName}\n'
+                'Saved: ${describe(row.existing!)}\n'
+                'New: ${describe(row.proposal.item)}',
+            ].join('\n\n')),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('Back to review')),
+              FilledButton(onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('Confirm code change')),
+            ],
+          ),
+        );
+        if (!mounted || allowed != true) return;
+      }
       final daysOff = [
         for (final row in selected)
           if (row.replacesShiftWithDayOff) row,
@@ -5849,7 +5951,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
       final eventDuplicateCount = selected
-          .where((row) => row.existing != null && !row.coworkerOnly && !row.revisesPlan && !row.replacesShiftWithDayOff)
+          .where((row) => row.existing != null && !row.coworkerOnly && !row.revisesPlan && !row.changesCode && !row.replacesShiftWithDayOff)
           .length;
       if (_replaceMatches && eventDuplicateCount > 0) {
         final confirmed = await showDialog<bool>(
@@ -5999,6 +6101,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 profile.id: savedProfiles.containsKey(profile.id) ? profile : null,
             },
             supervisorProfiles: supervisorsToSave,
+            confirmedCodeChangeIds: {for (final row in codeChanges) row.proposal.item.id},
             confirmedDayOffIds: {for (final row in daysOff) row.proposal.item.id},
             automaticPlanIds: automatic,
             confirmedTrackedPlanIds: tracked.keys.toSet(),
@@ -6929,6 +7032,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       nameObservations: row.nameObservations,
       rowId: row.rowId,
       staffId: row.staffId,
+      staffIdReadings: row.staffIdReadings,
       nameConflicts: row.nameConflicts,
       nameEvidenceRevision: row.nameEvidenceRevision,
       detectedLabel: row.detectedLabel ?? row.label,
@@ -7022,7 +7126,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       value: index,
       contentPadding: stack ? EdgeInsets.zero : null,
       title: Text(row.label),
-      subtitle: row.labelNeedsReview
+      subtitle: row.staffIdReadings.isNotEmpty
+          ? Text(
+              'Staff ID needs review · ${row.staffIdReadings.join(' / ')}. '
+              'Check the name. These readings will not be used as an ID.',
+            )
+          : row.labelNeedsReview
           ? const Text(
               'Name unclear — review or confirm the spelling before continuing.',
             )
@@ -7621,6 +7730,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _NoticeCard(error: true, message: _error!),
             ],
             _stepProgress(4, 'Review changes'),
+            if (_rows.any((row) => row.changesCode && row.ambiguousMatch))
+              const _NoticeCard(
+                icon: Icons.people_outline,
+                message: 'Review linked work or uncertain codes before replacing a shift. Conflicting entries are excluded.',
+              ),
             if (_pendingSupervisorCount > 0)
               const _NoticeCard(
                 icon: Icons.badge_outlined,
@@ -8319,17 +8433,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       !row.ambiguousMatch &&
       !row.coworkerOnly &&
       !row.revisesPlan &&
+      !row.changesCode &&
       !row.replacesShiftWithDayOff &&
       row.existing != null;
 
   String _reviewRowSummary(List<_ImportRow> rows) {
     final selected = rows.where((row) => row.included && !row.ambiguousMatch);
     final newCount = selected.where((row) => row.existing == null).length;
+    final recoded = selected.where((row) => row.changesCode).length;
     final cancellations = selected.where((row) => row.replacesShiftWithDayOff).length;
     final revisions = selected.where((row) => row.revisesPlan).length;
     final matches = rows.where(_selectedEventMatch).length;
-    if (matches > 0 || revisions > 0 || cancellations > 0) {
+    if (matches > 0 || revisions > 0 || cancellations > 0 || recoded > 0) {
       return [
+        if (recoded > 0) '$recoded code change${recoded == 1 ? '' : 's'} to confirm',
         if (cancellations > 0) '$cancellations day off change${cancellations == 1 ? '' : 's'} to confirm',
         if (revisions > 0) '$revisions planned time update${revisions == 1 ? '' : 's'}',
         if (newCount > 0) '$newCount new',
@@ -9337,6 +9454,7 @@ Map<String, Object?> _encodeRosterDetection(RosterGridDetection detection) => {
               'label': row.label,
               'rowId': row.rowId,
               'staffId': ?row.staffId,
+              if (row.staffIdReadings.isNotEmpty) 'staffIdReadings': row.staffIdReadings,
               'markers': row.markers,
               'labelNeedsReview': row.labelNeedsReview,
               'nameConflicts': row.nameConflicts
@@ -9481,6 +9599,7 @@ RosterGridRow _decodeRosterRow(
     label: label,
     rowId: _draftString(map['rowId']) ?? '',
     staffId: _draftString(map['staffId']),
+    staffIdReadings: _draftList(map['staffIdReadings']).whereType<String>().toList(),
     labelNeedsReview:
         evidenceChanged ||
         (!confirmationIsCurrent &&
@@ -9800,6 +9919,7 @@ class _ProposalCard extends StatelessWidget {
                   title: Text(item.title),
                   subtitle: Text([
                     localizations.formatFullDate(date),
+                    if (row.changesCode && !row.ambiguousMatch) 'Review change from ${row.existing!.code} to ${item.code}',
                     if (row.replacesShiftWithDayOff) 'Replace scheduled shift after confirmation',
                     if (row.revisesPlan) 'Update planned hours only',
                     if (row.requiresLinkReview) 'Assignment changed. Review the original roster again.',
@@ -9833,7 +9953,9 @@ class _ProposalCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      item.isDayOff
+                      row.changesCode
+                          ? 'Review linked work before changing this assignment. The saved shift and coworkers will stay unchanged.'
+                          : item.isDayOff
                           ? 'This day off conflicts with saved work. Check the original shift before making changes.'
                           : 'Ambiguous match: multiple saved events match this import. Review before adding.',
                       style: TextStyle(

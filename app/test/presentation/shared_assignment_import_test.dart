@@ -72,30 +72,33 @@ Synthetic unrelated,T3,OFF,OFF
         return {'name': 'synthetic-workshop.csv', 'bytes': utf8.encode(csv)};
       });
       addTearDown(() => messenger.setMockMethodCallHandler(files, null));
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            scheduleDatabaseProvider.overrideWithValue(db),
-            deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
-          ],
-          child: const MaterialApp(
-            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+      Future<void> reviewFile() async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleDatabaseProvider.overrideWithValue(db),
+              deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+            ],
+            child: const MaterialApp(
+              home: SettingsPage(mode: ScheduleMode.workAndSchool),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
-      await tester.tap(find.text('Choose a file'));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
-      await selectRosterStaffRow(tester, 'Synthetic owner');
-      final scope = find.byKey(const ValueKey('roster-coworker-scope'));
-      await tester.ensureVisible(scope);
-      await tester.tap(scope);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Shared assignments').last);
-      await tester.pumpAndSettle();
-      await showBuildRosterReview(tester);
+        );
+        await tester.pumpAndSettle();
+        await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+        await tester.tap(find.text('Choose a file'));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        await selectRosterStaffRow(tester, 'Synthetic owner');
+        final scope = find.byKey(const ValueKey('roster-coworker-scope'));
+        await tester.ensureVisible(scope);
+        await tester.tap(scope);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Shared assignments').last);
+        await tester.pumpAndSettle();
+        await showBuildRosterReview(tester);
+      }
+      await reviewFile();
       expect(await schedule.getItems(), isEmpty);
       expect(await links.getAll(), isEmpty);
       final save = find.byKey(const ValueKey('smart-import-save-changes'));
@@ -123,6 +126,38 @@ Synthetic unrelated,T3,OFF,OFF
       expect(evidence.confidence, AssociationConfidence.confirmed);
       expect(evidence.sourceDefinitionId, 'definition-T1');
       expect(evidence.definitionId, 'definition-T2');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await reviewFile();
+      expect(find.textContaining('Assignment changed.'), findsNothing);
+      expect((await links.getForOccurrence(shift.id, date))!.associations.single, evidence);
+
+      // A revised role must not silently inherit the prior confirmation.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await WorkCodeLegendRepository(db).save(
+        WorkCodeLegend(
+          id: 'definition-T2',
+          employer: employer,
+          code: 'T2',
+          timeWindows: const [
+            WorkCodeTimeWindow(startMinute: 540, endMinute: 720),
+          ],
+          effectiveStartDate: date,
+          effectiveEndDate: date.addDays(2),
+          flightIds: const ['Bench 3', 'Bench 5'],
+          assignmentRole: const AssignmentRole(
+            role: OperationalRole.crew,
+            referenceType: 'Work area',
+            explicitAssignments: true,
+          ),
+        ),
+      );
+      await reviewFile();
+      expect(find.textContaining('Assignment changed.'), findsOneWidget);
+      expect((await links.getForOccurrence(shift.id, date))!.associations.single, evidence);
+      expect(await schedule.getItems(), hasLength(3));
     },
   );
 }

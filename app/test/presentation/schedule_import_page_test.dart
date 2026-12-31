@@ -1682,6 +1682,8 @@ date,title,category,start,end,time_zone,location
     WidgetTester tester, {
     required bool dayOff,
     bool blank = false,
+    bool recode = false,
+    bool linked = false,
   }) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
@@ -1698,7 +1700,9 @@ date,title,category,start,end,time_zone,location
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(fileChannel, (call) async {
       final rows = [
-        if (dayOff && revised)
+        if (recode && revised)
+          '001-A,Synthetic Owner,BC,X,X'
+        else if (dayOff && revised)
           blank ? '001-A,Synthetic Owner,,X,X' : '001-A,Synthetic Owner,X,X,X'
         else
           '001-A,Synthetic Owner,AV,X,X',
@@ -1708,7 +1712,10 @@ date,title,category,start,end,time_zone,location
         'Employee ID,Employee,May 12 2034,May 13 2034,May 14 2034',
         ...(revised ? rows.reversed : rows),
         'SHIFT LEGEND,,,,',
-        'AV,${tracked ? "11:00-19:00" : revised ? "10:00-18:00" : "08:00-16:00"},Reception,,',
+        if (recode && revised)
+          'BC,10:00-18:00,Dispatch,,'
+        else
+          'AV,${tracked ? "11:00-19:00" : revised ? "10:00-18:00" : "08:00-16:00"},Reception,,',
       ].join('\n');
       return {
         'name': revised ? 'amended.csv' : 'original.csv',
@@ -1726,7 +1733,7 @@ date,title,category,start,end,time_zone,location
     ));
     for (final round in [0, 1, 2]) {
       final update = round > 0;
-      tracked = !dayOff && round == 2;
+      tracked = !recode && !dayOff && round == 2;
       revised = update;
       await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
       await tester.tap(find.text('Choose a file'));
@@ -1740,6 +1747,37 @@ date,title,category,start,end,time_zone,location
       await tester.tap(find.text('Staff ID 001-A'));
       await tester.pumpAndSettle();
       await showBuildRosterReview(tester);
+      if (recode && update) {
+        if (round == 2 || linked) {
+          expect(find.textContaining('code change to confirm'), findsNothing);
+          if (linked) {
+            expect(find.textContaining('Review linked work'), findsWidgets);
+            final saved = (await repository.getItems()).singleWhere((e) => e.id == savedId);
+            expect(saved.code, 'AV');
+            expect(saved.coworkers, ['Synthetic peer']);
+          }
+          expect(await repository.getItems(), hasLength(3));
+          break;
+        }
+        await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+        await tester.pumpAndSettle();
+        expect(find.text('Change the planned shift code?'), findsOneWidget);
+        await tester.tap(find.text('Back to review'));
+        await tester.pumpAndSettle();
+        expect((await repository.getItems()).singleWhere((e) => e.id == savedId).code, 'AV');
+        await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm code change'));
+        await tester.pumpAndSettle();
+        final items = await repository.getItems();
+        expect(items, hasLength(3));
+        final changed = items.singleWhere((e) => e.id == savedId);
+        expect(changed.code, 'BC');
+        expect(changed.codeMeaning, 'Dispatch');
+        expect(changed.notes, 'Keep this note');
+        expect(changed.intervals.single.startMinute, 600);
+        continue;
+      }
       if (blank && update) {
         expect(find.text('Review shifts'), findsOneWidget);
         expect(find.textContaining('day off change to confirm'), findsNothing);
@@ -1820,7 +1858,8 @@ date,title,category,start,end,time_zone,location
         expect(session.isActive, isTrue);
       }
       if (!update) {
-        await repository.save(shift.copyWith(notes: 'Keep this note'));
+        await repository.save(shift.copyWith(notes: 'Keep this note',
+            coworkers: linked ? ['Synthetic peer'] : null));
       } else {
         expect(shift.notes, 'Keep this note');
         expect(shift.importProvenance!.sourceName, 'amended.csv');
@@ -1836,6 +1875,11 @@ date,title,category,start,end,time_zone,location
 
   testWidgets('explicit day off replaces only the confirmed planned occurrence',
       (tester) => exerciseRosterRevision(tester, dayOff: true));
+
+  testWidgets('changed roster code confirms existing plan and keeps its ID',
+      (tester) => exerciseRosterRevision(tester, dayOff: false, recode: true));
+  testWidgets('changing codes never transfers previously linked people',
+      (tester) => exerciseRosterRevision(tester, dayOff: false, recode: true, linked: true));
 
   testWidgets('two explicit same-role observations require separate decisions', (
     tester,
