@@ -28,6 +28,26 @@ class WorkSessionRepository {
           .map(_fromRow)
           .toList(growable: false);
 
+  Future<Map<String, String>> sessionIdsForPlans(Set<String> planIds) async {
+    final result = <String, String>{};
+    final table = database.workSessionRows;
+    final ids = planIds.toList(growable: false);
+    for (var start = 0; start < ids.length; start += 400) {
+      final rows = await (database.selectOnly(table)
+            ..addColumns([table.scheduleItemId, table.id])
+            ..where(table.scheduleItemId.isIn(ids.skip(start).take(400))))
+          .get();
+      for (final row in rows) {
+        final id = row.read(table.scheduleItemId)!;
+        if (result.containsKey(id)) {
+          throw const FormatException('Multiple sessions need review before changing this plan.');
+        }
+        result[id] = row.read(table.id)!;
+      }
+    }
+    return result;
+  }
+
   Future<WorkSession?> getById(String id) async {
     final row = await (database.select(
       database.workSessionRows,

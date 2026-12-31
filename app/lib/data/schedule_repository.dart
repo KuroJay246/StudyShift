@@ -636,6 +636,9 @@ class ScheduleRepository {
   /// Legacy callers without a snapshot replace the current code as before.
   Future<ScheduleImportResult> applyRosterImport({
     required List<ScheduleItem> eventItems,
+    Set<String> automaticPlanIds = const {},
+    Set<String> confirmedTrackedPlanIds = const {},
+    Map<String, String> reviewedSessionIds = const {},
     Map<String, ScheduleItem?>? reviewedItems,
     Map<(String, CivilDate), List<String>?>? reviewedOccurrenceNames,
     Map<(String, CivilDate), List<RosterAssociation>> rosterAssociations =
@@ -659,6 +662,22 @@ class ScheduleRepository {
     )) {
       throw const FormatException(
         'The roster import contains a shift without source information or a duplicate shift.',
+      );
+    }
+    final revisionIds = {...automaticPlanIds, ...confirmedTrackedPlanIds};
+    if (!eventIds.containsAll(revisionIds) ||
+        automaticPlanIds.any(confirmedTrackedPlanIds.contains) ||
+        revisionIds.any((id) => reviewedItems?[id] == null) ||
+        confirmedTrackedPlanIds.any((id) => reviewedSessionIds[id] == null) ||
+        occurrenceCoworkerUpdates.any(
+          (row) => revisionIds.contains(row.shiftItemId),
+        ) ||
+        rosterAssociations.entries.any(
+          (entry) =>
+              revisionIds.contains(entry.key.$1) && entry.value.isNotEmpty,
+        )) {
+      throw const FormatException(
+        'The roster change no longer matches its reviewed shift. Review it again.',
       );
     }
     final coworkerIds = coworkerUpdates.map((item) => item.id).toSet();
@@ -1063,17 +1082,64 @@ class ScheduleRepository {
       }
       for (final item in eventItems) {
         if (existingIds.contains(item.id)) {
-          if (!replaceExisting) {
+          final revisePlan = revisionIds.contains(item.id);
+          if (!replaceExisting && !revisePlan) {
             skipped++;
             continue;
           }
           final previous = byId[item.id]!;
+          final employer = previous.employerName?.trim().toLowerCase();
+          if (previous.kind == ScheduleKind.work &&
+              ((employer != null &&
+                      employer.isNotEmpty &&
+                      employer != item.employerName?.trim().toLowerCase()) ||
+                  rosterStaffConflict(previous, item))) {
+            throw const FormatException(
+              'This shift belongs to a different employer or employee. Review the roster match.',
+            );
+          }
           final linkedSessions =
               await (database.select(database.workSessionRows)
                     ..where((row) => row.scheduleItemId.equals(item.id))
-                    ..limit(1))
+                    ..limit(2))
                   .get();
-          if (previous.isCompleted || linkedSessions.isNotEmpty) {
+          final hasHistory =
+              previous.isCompleted ||
+              (previous.kind == ScheduleKind.work &&
+                  await _hasRecordedShiftEvidence(item.id));
+          if (revisePlan) {
+            final tracked = confirmedTrackedPlanIds.contains(item.id);
+            final sessionMatches = tracked
+                ? linkedSessions.length == 1 &&
+                      linkedSessions.single.id == reviewedSessionIds[item.id] &&
+                      linkedSessions.single.completedAt == null &&
+                      linkedSessions.single.occurrenceDate ==
+                          previous.startDate.toString()
+                : linkedSessions.isEmpty;
+            final datedLink =
+                await (database.select(database.workOccurrenceCoworkerRows)
+                      ..where((row) => row.shiftItemId.equals(item.id))
+                      ..limit(1))
+                    .getSingleOrNull();
+            if (hasHistory ||
+                !sessionMatches ||
+                datedLink != null ||
+                !canReviseRosterPlan(previous, item)) {
+              throw const FormatException(
+                'This shift or its linked records changed. Review the planned hours again.',
+              );
+            }
+            // A timing-only revision owns neither user edits nor tracked facts.
+            await save(
+              previous.copyWith(
+                intervals: item.intervals,
+                importProvenance: item.importProvenance,
+              ),
+            );
+            replaced++;
+            continue;
+          }
+          if (hasHistory || linkedSessions.isNotEmpty) {
             if (!_sameImportedOccurrence(previous, item)) {
               throw const FormatException(
                 'This saved shift has completed or tracked work. Keep its recorded hours and review the roster change separately.',
@@ -1220,6 +1286,23 @@ class ScheduleRepository {
         List.generate(current.intervals.length, (index) => index).every(
           (index) => current.intervals[index] == reviewed.intervals[index],
         );
+  }
+
+  // Occurrence-level completion, submitted time and corrections can all
+  // exist independently of the event's completion flag and timer session.
+  Future<bool> _hasRecordedShiftEvidence(String id) async {
+    final overtime =
+        await (database.select(database.workOvertimeRows)
+              ..where((row) => row.shiftItemId.equals(id))
+              ..limit(1))
+            .getSingleOrNull();
+    if (overtime != null) return true;
+    final correction =
+        await (database.select(database.workFinishTimeCorrectionRows)
+              ..where((row) => row.shiftItemId.equals(id))
+              ..limit(1))
+            .getSingleOrNull();
+    return correction != null;
   }
 
   bool _sameImportedOccurrence(ScheduleItem saved, ScheduleItem incoming) {

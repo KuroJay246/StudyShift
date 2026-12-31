@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/data/roster_review_snapshot.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/data/work_session_repository.dart';
@@ -521,6 +522,253 @@ void main() {
   });
 
   tearDown(() async => db.close());
+
+  group('roster plan revision', () {
+    const date = CivilDate(2032, 2, 24);
+    const receipt = 'abababababababababababababababab';
+    ScheduleItem planned({
+      String? employer = 'Workshop',
+      int start = 480,
+      String staff = 'staff01',
+    }) {
+      final plan = ScheduleItem(
+        id: 'roster-ocr-plan',
+        kind: ScheduleKind.work,
+        title: 'Service desk',
+        startDate: date,
+        code: 'SD',
+        codeMeaning: 'Reception',
+        timeZoneId: 'UTC',
+        intervals: [
+          EventInterval.sameDay(startMinute: start, endMinute: start + 240),
+        ],
+        employerName: employer,
+      );
+      return plan.copyWith(
+        importProvenance: ScheduleImportProvenance(
+          format: 'csv-roster-table',
+          uid: employer == null
+              ? 'roster-cell-legacy'
+              : rosterPlanUid(plan, staff),
+          sourceName: 'schedule.csv',
+          sourceText: 'Roster cell SD',
+          importedAt: DateTime.utc(2032, 2, 1),
+        ),
+      );
+    }
+
+    test('matching item ID cannot move or erase an employer', () async {
+      final saved = planned();
+      await repository.save(saved);
+      for (final employer in ['Clinic', null]) {
+        await expectLater(
+          repository.applyRosterImport(
+            draftId: receipt,
+            reviewedItems: {saved.id: saved},
+            eventItems: [planned(employer: employer, start: 540)],
+            coworkerUpdates: const [],
+            replaceExisting: true,
+          ),
+          throwsFormatException,
+        );
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+        expect((await repository.getItems()).single.employerName, 'Workshop');
+      }
+    });
+
+    test(
+      'explicit replacement cannot substitute a different employee',
+      () async {
+        final saved = planned();
+        await repository.save(saved);
+        await expectLater(
+          repository.applyRosterImport(
+            draftId: receipt,
+            reviewedItems: {saved.id: saved},
+            eventItems: [planned(staff: 'staff02', start: 540)],
+            coworkerUpdates: const [],
+            replaceExisting: true,
+          ),
+          throwsFormatException,
+        );
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+        expect(
+          (await repository.getItems()).single.intervals.single.startMinute,
+          480,
+        );
+      },
+    );
+
+    Future<ScheduleImportResult> revise(
+      ScheduleItem saved, {
+      String? session,
+    }) => repository.applyRosterImport(
+      draftId: receipt,
+      reviewedItems: {saved.id: saved},
+      eventItems: [planned(start: 540)],
+      coworkerUpdates: const [],
+      replaceExisting: false,
+      automaticPlanIds: {if (session == null) saved.id},
+      confirmedTrackedPlanIds: {if (session != null) saved.id},
+      reviewedSessionIds: {saved.id: ?session},
+    );
+
+    test('elapsed plans cannot be automatically revised after their end', () {
+      final original = planned();
+      final revision = planned(start: 540);
+      expect(canReviseRosterPlan(original, revision,
+          now: DateTime.utc(2032, 2, 24, 11, 59)), isTrue);
+      expect(canReviseRosterPlan(original, revision,
+          now: DateTime.utc(2032, 2, 24, 12)), isFalse);
+      expect(canReviseRosterPlan(revision, original,
+          now: DateTime.utc(2032, 2, 24, 12)), isFalse);
+    });
+
+    test('automatic plan change retains manual fields and identity', () async {
+      final saved = planned().copyWith(
+        notes: 'Visitor badge',
+        reminderMinutesBefore: 15,
+      );
+      await repository.save(saved);
+      expect((await revise(saved)).replaced, 1);
+      final revised = (await repository.getItems()).single;
+      expect(revised.id, saved.id);
+      expect(revised.notes, 'Visitor badge');
+      expect(revised.reminderMinutesBefore, 15);
+      expect(revised.intervals.single.startMinute, 540);
+      expect(await repository.wasImportDraftCommitted(receipt), isTrue);
+    });
+
+    test(
+      'manual schedule edits and missing reviews stop automatic changes',
+      () async {
+        final original = planned();
+        await repository.save(original);
+        await expectLater(
+          repository.applyRosterImport(
+            draftId: receipt,
+            eventItems: [planned(start: 540)],
+            coworkerUpdates: const [],
+            replaceExisting: true,
+            automaticPlanIds: {original.id},
+          ),
+          throwsFormatException,
+        );
+        final edited = original.copyWith(
+          intervals: [EventInterval.sameDay(startMinute: 420, endMinute: 660)],
+        );
+        await repository.save(edited);
+        await expectLater(revise(original), throwsFormatException);
+        await expectLater(revise(edited), throwsFormatException);
+        expect(
+          (await repository.getItems()).single.intervals.single.startMinute,
+          420,
+        );
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      },
+    );
+
+    test('retained finish correction blocks a plan revision', () async {
+      final saved = planned();
+      await repository.save(saved);
+      await db
+          .into(db.workFinishTimeCorrectionRows)
+          .insert(
+            WorkFinishTimeCorrectionRowsCompanion.insert(
+              id: 'correction',
+              shiftItemId: saved.id,
+              occurrenceDate: date.toString(),
+              previousCompletedAt: '2032-02-24T12:03:00Z',
+              correctedCompletedAt: '2032-02-24T12:00:00Z',
+              correctedAt: '2032-02-24T13:00:00Z',
+            ),
+          );
+      await expectLater(revise(saved), throwsFormatException);
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      expect(
+        (await repository.getItems()).single.intervals.single.startMinute,
+        480,
+      );
+    });
+
+    test('new overtime evidence blocks both replacement paths', () async {
+      final saved = planned();
+      await repository.save(saved);
+      await db
+          .into(db.workOvertimeRows)
+          .insert(
+            WorkOvertimeRowsCompanion.insert(
+              shiftItemId: saved.id,
+              occurrenceDate: date.toString(),
+              minutes: 30,
+            ),
+          );
+      await expectLater(revise(saved), throwsFormatException);
+      await expectLater(
+        repository.applyRosterImport(
+          reviewedItems: {saved.id: saved},
+          eventItems: [planned(start: 540)],
+          coworkerUpdates: const [],
+          replaceExisting: true,
+        ),
+        throwsFormatException,
+      );
+      expect((await db.select(db.workOvertimeRows).getSingle()).minutes, 30);
+      expect(
+        (await repository.getItems()).single.intervals.single.startMinute,
+        480,
+      );
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
+
+    test('new dated link blocks automatic plan changes', () async {
+      final saved = planned();
+      await repository.save(saved);
+      await db
+          .into(db.workOccurrenceCoworkerRows)
+          .insert(
+            WorkOccurrenceCoworkerRowsCompanion.insert(
+              shiftItemId: saved.id,
+              occurrenceDate: date.toString(),
+              rosterCode: 'SD',
+              coworkersJson: '["Desk lead"]',
+            ),
+          );
+      await expectLater(revise(saved), throwsFormatException);
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      expect(
+        (await repository.getItems()).single.intervals.single.startMinute,
+        480,
+      );
+    });
+
+    test(
+      'active work requires the exact reviewed session and retains facts',
+      () async {
+        final saved = planned();
+        await repository.save(saved);
+        final sessions = WorkSessionRepository(db);
+        final session = await sessions.startScheduled(
+          saved,
+          date,
+          startedAt: DateTime.utc(2032, 2, 24, 8),
+        );
+        final before = await db.select(db.workSessionRows).getSingle();
+        await expectLater(revise(saved), throwsFormatException);
+        await expectLater(
+          revise(saved, session: 'old-session'),
+          throwsFormatException,
+        );
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+        expect((await revise(saved, session: session.id)).replaced, 1);
+        expect(await db.select(db.workSessionRows).getSingle(), before);
+        expect(
+          (await repository.getItems()).single.intervals.single.startMinute,
+          540,
+        );
+      },
+    );
+  });
 
   test(
     'bulk interval lookup returns each event intervals in stable order',

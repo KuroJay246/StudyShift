@@ -478,6 +478,7 @@ class ScheduleItem {
     Object? reminderMinutesBefore = _unchanged,
     bool? isCompleted,
     Object? actualIntervals = _unchanged,
+    ScheduleImportProvenance? importProvenance,
   }) => ScheduleItem(
     id: id,
     kind: kind,
@@ -510,7 +511,7 @@ class ScheduleItem {
         ? this.actualIntervals
         : actualIntervals as List<EventInterval>?,
     allDay: allDay,
-    importProvenance: importProvenance,
+    importProvenance: importProvenance ?? this.importProvenance,
     reminderMinutesBefore: identical(reminderMinutesBefore, _unchanged)
         ? this.reminderMinutesBefore
         : reminderMinutesBefore as int?,

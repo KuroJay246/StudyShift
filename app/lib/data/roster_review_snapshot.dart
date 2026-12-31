@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../domain/civil_time_resolver.dart';
 import '../domain/roster_association.dart';
 import '../domain/schedule.dart';
 import '../domain/work_code_legend.dart';
@@ -107,4 +108,84 @@ String reviewedDirectoryDigest(
   return sha256.convert(utf8.encode(jsonEncode(
     matches.map(encodeReviewedLegend).toList(),
   ))).toString();
+}
+
+// Source file coordinates are evidence, never a persistent staff identity.
+// Staff IDs are opaque strings. Preserve punctuation, case and leading zeros.
+String _planHash(List<Object?> fields) =>
+    sha256.convert(utf8.encode(jsonEncode(fields))).toString();
+
+String _rosterScope(String? employer) =>
+    (employer ?? '').trim().toLowerCase();
+
+String _planStamp(ScheduleItem item) => _planHash([
+  _rosterScope(item.employerName),
+  item.startDate.toString(),
+  item.code,
+  item.codeMeaning,
+  item.timeZoneId,
+  item.workCategory?.name,
+  item.intervals.map(encodeReviewedInterval).toList(),
+]);
+
+String rosterPlanUid(ScheduleItem item, String staffId) {
+  final scope = _rosterScope(item.employerName);
+  if (scope.isEmpty || staffId.trim().isEmpty) {
+    throw ArgumentError('Roster identity requires employer and staff ID.');
+  }
+  final person = _planHash([scope, staffId.trim()]);
+  return 'roster-cell-v2-$person-${_planStamp(item)}';
+}
+
+final _planIdentity = RegExp(r'^roster-cell-v2-([0-9a-f]{64})-([0-9a-f]{64})$');
+
+String? _planPerson(ScheduleItem item) =>
+    _planIdentity.firstMatch(item.importProvenance?.uid ?? '')?.group(1);
+
+bool rosterStaffConflict(ScheduleItem saved, ScheduleItem incoming) {
+  final left = _planPerson(saved);
+  final right = _planPerson(incoming);
+  return left != null && right != null && left != right;
+}
+
+/// Narrow timing-only revision. Keep manual edits, independent assignments,
+/// actuals and sourced coworker links out of implicit revisions.
+bool canReviseRosterPlan(
+  ScheduleItem saved,
+  ScheduleItem incoming, {
+  DateTime? now,
+}) {
+  final instant = now ?? DateTime.now().toUtc();
+  final person = _planPerson(saved);
+  if (person == null || person != _planPerson(incoming)) return false;
+  for (final item in [saved, incoming]) {
+    if (item.kind != ScheduleKind.work ||
+        item.workCategory != WorkCategory.shift ||
+        item.isCompleted ||
+        item.actualIntervals != null ||
+        item.recurrence != null ||
+        item.coworkers.isNotEmpty ||
+        item.intervals.isEmpty ||
+        _rosterScope(item.employerName).isEmpty ||
+        (item.code ?? '').trim().isEmpty ||
+        !item.importProvenance!.uid.endsWith('-${_planStamp(item)}')) {
+      return false;
+    }
+    final end = item.intervals.last;
+    final zone = item.timeZoneId;
+    if (zone == null) return false;
+    final finish = CivilTimeResolver().resolve(
+      item.startDate.addDays(end.endDayOffset),
+      end.endMinute,
+      zone,
+    ).select(null);
+    if (finish == null || !finish.isAfter(instant)) return false;
+  }
+  return saved.id == incoming.id &&
+      saved.startDate == incoming.startDate &&
+      _rosterScope(saved.employerName) == _rosterScope(incoming.employerName) &&
+      saved.code == incoming.code &&
+      saved.codeMeaning == incoming.codeMeaning &&
+      saved.timeZoneId == incoming.timeZoneId &&
+      saved.importProvenance!.uid != incoming.importProvenance!.uid;
 }
