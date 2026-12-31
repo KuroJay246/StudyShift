@@ -9,16 +9,22 @@ class WidgetLaunchDestinationBridge {
 
   static const MethodChannel _channel = MethodChannel('app.shiftstudy/widget');
 
+  static String? _supported(String? value) => switch (value) {
+    'today' || 'week' || 'work' || 'study' => value,
+    _ => null,
+  };
+
+  // Android reserves the first two arguments for the launch appearance.
+  static String? fromEntrypointArgs(List<String> args) =>
+      args.length > 2 ? _supported(args[2]) : null;
+
   Future<String?> getInitialDestination() async {
     if (defaultTargetPlatform != TargetPlatform.android) return null;
     try {
       final destination = await _channel
           .invokeMethod<String>('initialDestination')
           .timeout(const Duration(seconds: 1));
-      return switch (destination) {
-        'today' || 'week' || 'work' || 'study' => destination,
-        _ => null,
-      };
+      return _supported(destination);
     } on MissingPluginException {
       return null;
     } on PlatformException {

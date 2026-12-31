@@ -11,6 +11,7 @@ import 'platform/background_update.dart';
 import 'platform/reminder_refill.dart';
 import 'data/preferences_repository.dart';
 import 'platform/startup_appearance_bridge.dart';
+import 'platform/widget_launch_destination.dart';
 import 'platform/secure_screen_bridge.dart';
 import 'presentation/app.dart';
 
@@ -47,7 +48,18 @@ void main(List<String> args) {
     });
   }
   final startupAppearance = StartupAppearanceBridge.fromEntrypointArgs(args);
-  runApp(ProviderScope(child: MainApp(startupAppearance: startupAppearance)));
+  final destination = WidgetLaunchDestinationBridge.fromEntrypointArgs(args);
+  runApp(
+    ProviderScope(
+      overrides: [
+        if (destination != null)
+          widgetLaunchDestinationProvider.overrideWith(
+            (ref) async => destination,
+          ),
+      ],
+      child: MainApp(startupAppearance: startupAppearance),
+    ),
+  );
 }
 
 class MainApp extends ConsumerStatefulWidget {

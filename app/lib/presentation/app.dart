@@ -307,6 +307,8 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     final initialIndex = _items.indexWhere(
       (item) => item.destination == _selected,
     );
+    // Launcher widgets can outlive a change of planner mode.
+    if (initialIndex < 0) _selected = _Destination.today;
     _pagePosition = ValueNotifier<double>(
       (initialIndex < 0 ? 0 : initialIndex).toDouble(),
     );

@@ -9,6 +9,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('app.shiftstudy/widget');
 
+  test('widget launch arguments preserve only supported destinations', () {
+    final parse = WidgetLaunchDestinationBridge.fromEntrypointArgs;
+    expect(parse(['dark', 'blue']), isNull);
+    expect(parse(['dark', 'blue', 'settings']), isNull);
+    expect(parse(['dark', 'blue', '']), isNull);
+    for (final value in ['today', 'week', 'work', 'study']) {
+      expect(parse(['dark', 'blue', value]), value);
+    }
+  });
+
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

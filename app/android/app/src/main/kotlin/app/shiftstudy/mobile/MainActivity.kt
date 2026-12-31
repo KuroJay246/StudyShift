@@ -99,6 +99,8 @@ class MainActivity : FlutterActivity() {
         return listOf(
             preferences.getString("theme", "").orEmpty(),
             preferences.getString("accentTheme", "").orEmpty(),
+            // Deliver the tap with the first frame even if the platform channel is busy.
+            intent.getStringExtra(EXTRA_SCHEDULE_DESTINATION).orEmpty(),
         )
     }
 

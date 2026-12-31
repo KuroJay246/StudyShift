@@ -100,6 +100,15 @@ void main() {
           ),
         );
 
+    // A retained Work widget can be tapped after switching to study only.
+    await tester.pumpWidget(
+      shell(ScheduleMode.schoolOnly, destination: 'work'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Today’s schedule'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+
     await tester.pumpWidget(
       shell(ScheduleMode.workAndSchool, destination: 'work'),
     );
