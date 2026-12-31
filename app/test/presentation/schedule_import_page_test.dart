@@ -17,6 +17,7 @@ import 'package:shift_study/data/work_code_legend_repository.dart';
 import 'package:shift_study/data/work_occurrence_coworker_repository.dart';
 import 'package:shift_study/data/csv_schedule_import.dart';
 import 'package:shift_study/data/preferences_repository.dart';
+import 'package:shift_study/data/work_session_repository.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_legend_import.dart';
 import 'package:shift_study/domain/schedule.dart';
@@ -1676,6 +1677,101 @@ date,title,category,start,end,time_zone,location
       );
     },
   );
+
+  testWidgets('renamed revised grid keeps the selected staff ID and saved plan',
+      (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await PreferencesRepository(database).setPlannerPersonalization(
+      PlannerPersonalizationPreferences(
+        work: WorkProfilePreferences(workplace: 'Synthetic clinic'),
+      ),
+    );
+    final repository = ScheduleRepository(database);
+    var revised = false;
+    var tracked = false;
+    final sessions = WorkSessionRepository(database);
+    String? savedId;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(fileChannel, (call) async {
+      final rows = [
+        '001-A,Synthetic Owner,AV,X,X',
+        '01-A,Synthetic Owner,X,AV,X',
+      ];
+      final csv = [
+        'Employee ID,Employee,May 12 2034,May 13 2034,May 14 2034',
+        ...(revised ? rows.reversed : rows),
+        'SHIFT LEGEND,,,,',
+        'AV,${tracked ? "11:00-19:00" : revised ? "10:00-18:00" : "08:00-16:00"},Reception,,',
+      ].join('\n');
+      return {
+        'name': revised ? 'amended.csv' : 'original.csv',
+        'bytes': Uint8List.fromList(utf8.encode(csv)),
+      };
+    });
+    addTearDown(() => TestDefaultBinaryMessengerBinding.instance
+        .defaultBinaryMessenger.setMockMethodCallHandler(fileChannel, null));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(database),
+        deviceTimeZoneIdProvider.overrideWith((ref) async => 'America/Barbados'),
+      ],
+      child: const MaterialApp(home: SettingsPage(mode: ScheduleMode.workAndSchool)),
+    ));
+    for (final round in [0, 1, 2]) {
+      final update = round > 0;
+      tracked = round == 2;
+      revised = update;
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('roster-staff-search')), '001-A');
+      await tester.pumpAndSettle();
+      expect(find.text('Staff ID 001-A'), findsOneWidget);
+      expect(find.text('Staff ID 01-A'), findsNothing);
+      await tester.tap(find.text('Staff ID 001-A'));
+      await tester.pumpAndSettle();
+      await showBuildRosterReview(tester);
+      if (update) expect(find.textContaining('1 planned time update'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+      await tester.pumpAndSettle();
+      if (tracked) {
+        expect(find.text('Change the plan for tracked work?'), findsOneWidget);
+        await tester.tap(find.text('Back to review'));
+        await tester.pumpAndSettle();
+        expect((await repository.getItems()).singleWhere((e) => e.id == savedId)
+            .intervals.single.startMinute, 600);
+        await tester.tap(find.byKey(const ValueKey('smart-import-save-changes')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Update planned hours'));
+        await tester.pumpAndSettle();
+      }
+      final items = await repository.getItems();
+      expect(items, hasLength(3));
+      final shift = items.singleWhere((e) => e.code == 'AV');
+      expect(shift.startDate, CivilDate(2034, 5, 12));
+      savedId ??= shift.id;
+      expect(shift.id, savedId);
+      expect(shift.intervals.single.startMinute, tracked ? 660 : update ? 600 : 480);
+      if (round == 1) {
+        await sessions.startScheduled(shift, shift.startDate,
+            startedAt: DateTime.utc(2034, 5, 12, 14));
+      }
+      if (tracked) {
+        final session = (await sessions.getAll()).single;
+        expect(session.intervals.single.startedAt, DateTime.utc(2034, 5, 12, 14));
+        expect(session.isActive, isTrue);
+      }
+      if (!update) {
+        await repository.save(shift.copyWith(notes: 'Keep this note'));
+      } else {
+        expect(shift.notes, 'Keep this note');
+        expect(shift.importProvenance!.sourceName, 'amended.csv');
+      }
+    }
+  });
 
   testWidgets('two explicit same-role observations require separate decisions', (
     tester,
