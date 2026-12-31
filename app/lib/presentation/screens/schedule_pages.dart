@@ -136,6 +136,10 @@ class _TodayPageState extends ConsumerState<TodayPage>
   }
 
   void _scheduleClockRefresh() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      return;
+    }
     final now = _now();
     final delay =
         const Duration(minutes: 1) -
@@ -155,6 +159,11 @@ class _TodayPageState extends ConsumerState<TodayPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      // Native reminders and widgets refresh separately from the Today UI.
+      _clockRefresh?.cancel();
+      return;
+    }
     if (state == AppLifecycleState.resumed && mounted) {
       // A timer armed before sleep can miss the next wall-clock minute.
       _clockRefresh?.cancel();

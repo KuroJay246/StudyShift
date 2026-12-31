@@ -2497,10 +2497,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Android sleep advances civil time while timer time is suspended.
+    // Android can leave the Dart isolate running before the device sleeps.
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    now = now.add(const Duration(minutes: 1));
+    await tester.pump(const Duration(minutes: 1));
+    final ticksWhilePaused = ticks;
+    // Civil time can then advance while timer time is suspended.
     now = DateTime(2026, 12, 22, 12, 59, 59);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(ticksWhilePaused, 0, reason: 'Today should be idle while paused.');
     now = now.add(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     expect(ticks, 1);
