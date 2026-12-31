@@ -937,9 +937,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _restoringDraft = false;
           }
         } else if (resume == false) {
-          _discardingDraft = true;
-          await _clearDraft();
-          _discardingDraft = false;
+          _draftRecoveryPending = true;
+          await _discardUnreadableDraft();
         }
       } else if (result.status != ScheduleImportDraftLoadStatus.none) {
         setState(() {
@@ -1128,11 +1127,27 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ],
       ),
     );
-    if (discard == true && mounted) {
-      _discardingDraft = true;
-      await _clearDraft();
-      if (!mounted) return;
+    if (discard == true && mounted) await _closeDraft();
+  }
+
+  Future<void> _closeDraft() async {
+    if (_saving || _loading || _discardingDraft) return;
+    _draftSaveTimer?.cancel();
+    _discardingDraft = true;
+    setState(() => _saving = true);
+    final cleared = await _clearDraft();
+    if (!mounted) return;
+    if (cleared) {
       Navigator.of(context).pop();
+      return;
+    }
+    _discardingDraft = false;
+    setState(() {
+      _saving = false;
+      _error = 'Could not close this review. Saved entries are unchanged. Try again.';
+    });
+    if (_reviewScrollController.hasClients) {
+      _reviewScrollController.jumpTo(_reviewScrollController.position.minScrollExtent);
     }
   }
 
@@ -7321,6 +7336,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           (profile) => _selectedSupervisorIds.contains(profile.id),
         ) ||
         manualSupervisorProfiles.isNotEmpty;
+    // A partial transaction has its own history. Closing an explicitly
+    // excluded remainder must not write an empty import or a second receipt.
+    final finishExcluded = _continuingReview &&
+        !hasChanges &&
+        !_hasOutstandingReview &&
+        _rows.isEmpty &&
+        _rosterLegendProposals.isEmpty &&
+        _rosterLegendConflicts.isEmpty &&
+        _unresolvedRosterCells.every((cell) => cell.excluded) &&
+        _supervisorProposals.every((p) => _excludedSupervisorIds.contains(p.id));
     final hasPendingRows =
         !hasChanges &&
         _rows.any((row) {
@@ -7562,7 +7587,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 label: const Text('Add another file'),
               ),
             ],
-            if (!hasChanges && !_hasOutstandingReview && _error == null) ...[
+            if (!finishExcluded && !hasChanges && !_hasOutstandingReview && _error == null) ...[
               const SizedBox(height: 12),
               Card(
                 key: const ValueKey('smart-import-empty-review'),
@@ -7861,7 +7886,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ],
         ),
       ),
-      bottomNavigationBar: !hasChanges && pendingRosterReviewCount == 0
+      bottomNavigationBar: finishExcluded
+          ? SafeArea(
+              minimum: const EdgeInsets.all(16),
+              child: FilledButton(
+                onPressed: _saving || _loading ? null : _closeDraft,
+                child: const Text('Finish review'),
+              ),
+            )
+          : !hasChanges && pendingRosterReviewCount == 0
           ? null
           : SafeArea(
               top: false,

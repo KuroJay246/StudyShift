@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/data/schedule_import_history_repository.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/data/work_code_legend_repository.dart';
 import 'package:shift_study/domain/schedule.dart';
@@ -30,10 +31,12 @@ void main() {
 
   const fileChannel = MethodChannel('app.shiftstudy/import');
   const draftChannel = MethodChannel('app.shiftstudy/import_draft');
+  var failClear = false;
   final platformDraft = <String?>[null];
   final selectedFile = <String, Object?>{};
 
   setUp(() {
+    failClear = false;
     platformDraft[0] = null;
     selectedFile
       ..clear()
@@ -60,6 +63,7 @@ void main() {
             platformDraft[0] = call.arguments as String;
             return true;
           case 'clear':
+            if (failClear) return false;
             platformDraft[0] = null;
             return true;
           default:
@@ -1455,6 +1459,45 @@ void main() {
       expect(find.textContaining('Work Directory changed after review'), findsOneWidget);
     },
   );
+
+  testWidgets('last skipped cells finish a partial review without another commit',
+      (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await stagePartialReview(tester, database);
+    final repository = ScheduleRepository(database);
+    await tester.tap(find.byKey(const ValueKey('smart-import-save-confirmed')));
+    await tester.pumpAndSettle();
+    final saved = (await repository.getItems()).single;
+    await tester.tap(find.text('Review shifts'));
+    await tester.pumpAndSettle();
+    for (final index in [0, 1]) {
+      final skip = find.byKey(ValueKey('exclude-roster-cell-$index'));
+      await tester.ensureVisible(skip);
+      await tester.pumpAndSettle();
+      await tester.tap(skip);
+      await tester.pumpAndSettle();
+    }
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft.single, isNotNull);
+    final finish = find.text('Finish review');
+    expect(finish, findsOneWidget);
+    failClear = true;
+    await tester.tap(finish);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(platformDraft.single, isNotNull);
+    expect(find.textContaining('Could not close this review'), findsOneWidget);
+    failClear = false;
+    await tester.tap(finish);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(platformDraft.single, isNull);
+    expect((await repository.getItems()).single.id, saved.id);
+    final history = await ScheduleImportHistoryRepository(database).getEntries();
+    expect(history.single.acceptedCount, 1);
+  });
 
   testWidgets(
     'partial save retains unresolved evidence across interrupted cleanup',
