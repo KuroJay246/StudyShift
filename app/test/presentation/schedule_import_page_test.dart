@@ -3540,6 +3540,11 @@ Taylor Reed
               .join(' | '),
         );
         await ensureImportListVisible(tester, correction);
+        expect(find.text('Page 1 · Colour detected'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Detected cell colour #00AA44'),
+          findsOneWidget,
+        );
         if (conflict) {
           expect(
             find.byKey(const ValueKey('confirm-roster-cell-visual-0')),
@@ -3585,6 +3590,14 @@ Taylor Reed
           await ensureImportListVisible(tester, confirmVisual);
           await tester.tap(confirmVisual);
           await tester.pumpAndSettle();
+          final dialog = find.byType(AlertDialog);
+          expect(
+            find.descendant(
+              of: dialog,
+              matching: find.text('Page 1 · Colour detected'),
+            ),
+            findsOneWidget,
+          );
           await tester.tap(
             find.byKey(const ValueKey('confirm-roster-cell-visual-meaning')),
           );

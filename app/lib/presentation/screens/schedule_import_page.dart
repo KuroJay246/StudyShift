@@ -181,23 +181,71 @@ class _RosterCellCorrectionDialog extends StatefulWidget {
       _RosterCellCorrectionDialogState();
 }
 
+class _RosterFillHint extends StatelessWidget {
+  const _RosterFillHint({required this.page, required this.fills});
+
+  final int? page;
+  final Set<int> fills;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          page == null ? 'Colour detected' : 'Page $page · Colour detected',
+          style: theme.textTheme.bodySmall,
+        ),
+        for (final fill in fills)
+          Semantics(
+            image: true,
+            label: 'Detected cell colour #${(fill & 0xffffff).toRadixString(16).padLeft(6, '0').toUpperCase()}',
+            child: Container(
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                color: Color(fill),
+                border: Border.all(color: theme.colorScheme.outline),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _RosterCellVisualConfirmationDialog extends StatelessWidget {
   const _RosterCellVisualConfirmationDialog({
     required this.review,
     required this.dateLabel,
+    required this.fillHint,
   });
 
   final _RosterCellReview review;
   final String dateLabel;
+  final Widget? fillHint;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: const Text('Check this cell colour'),
-    content: Text(
-      '$dateLabel: no confirmed legend entry explains this fill. The recognized code is '
-      '“${review.correctedCode ?? review.rawCode}”. If you checked the roster '
-      'legend and confirmed the colour does not change this shift, keep the '
-      'code. Otherwise correct the code or exclude this cell.',
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (fillHint != null) ...[fillHint!, const SizedBox(height: 12)],
+        Text('$dateLabel · ${review.correctedCode ?? review.rawCode}'),
+        const SizedBox(height: 8),
+        const Text(
+          'Check the original roster and its legend. Keep this code only if '
+          'the colour leaves the shift unchanged. Otherwise, go back to '
+          'correct the code or skip this shift.',
+        ),
+      ],
     ),
     actions: [
       TextButton(
@@ -4266,6 +4314,32 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
   }
 
+  Widget? _rosterFillHint(_RosterCellReview review) {
+    final tables = _rosterDetection?.candidates;
+    final index = review.candidateIndex;
+    final row = review.rowIndex;
+    final column = review.columnIndex;
+    if (tables == null || index == null || index < 0 || index >= tables.length ||
+        row == null || column == null || row < 0 || column < 0) {
+      return null;
+    }
+    final table = tables[index];
+    if (row >= table.rows.length || column >= table.rows[row].cells.length) {
+      return null;
+    }
+    final fills = {
+      for (final fill in table.rows[row].cells[column].visualFills)
+        if (fill.page == table.page) fill.argb,
+    };
+    if (fills.isEmpty) return null;
+    return _RosterFillHint(
+      page: _sourceName?.toLowerCase().endsWith('.pdf') == true
+          ? table.page + 1
+          : null,
+      fills: fills,
+    );
+  }
+
   Future<void> _confirmRosterCellVisualMeaning(int index) async {
     if (index < 0 || index >= _unresolvedRosterCells.length) return;
     final review = _unresolvedRosterCells[index];
@@ -4281,6 +4355,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       context: context,
       builder: (_) => _RosterCellVisualConfirmationDialog(
         review: review,
+        fillHint: _rosterFillHint(review),
         dateLabel: MaterialLocalizations.of(context).formatMediumDate(date),
       ),
     );
@@ -7175,12 +7250,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       Text(rawLabel),
                     if (review.visualReviewRequired &&
                         !review.visualReviewConfirmed &&
-                        !review.excluded)
+                        !review.excluded) ...[
+                      ?_rosterFillHint(review),
                       Text(
                         review.canConfirmColour
-                            ? 'Check the colour against your roster. Keep the code only if it matches.'
-                            : 'Check the code on your roster first. Then confirm the colour.',
+                            ? 'Check the colour against your roster.'
+                            : 'Choose a code first, then check the colour.',
                       ),
+                    ],
                     if (stateLabel != null) Text(stateLabel),
                   ],
                 ),
