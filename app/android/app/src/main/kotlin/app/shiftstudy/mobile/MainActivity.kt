@@ -434,6 +434,26 @@ class MainActivity : FlutterActivity() {
                                     it.importance != NotificationManager.IMPORTANCE_NONE
                                 },
                                 "exactAlarmsAllowed" to exactAlarmsAllowed,
+                                // Local diagnostics only. Reading availability never
+                                // requests a fix, device coordinates or new access.
+                                "backgroundRestricted" to systemStatus {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                        getSystemService(android.app.ActivityManager::class.java)
+                                            ?.isBackgroundRestricted
+                                    } else null
+                                },
+                                "powerSaveMode" to systemStatus {
+                                    getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode
+                                },
+                                "locationEnabled" to systemStatus {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                        getSystemService(LocationManager::class.java)?.isLocationEnabled
+                                    } else null
+                                },
+                                "approximateLocationAllowed" to systemStatus {
+                                    checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                                        PackageManager.PERMISSION_GRANTED
+                                },
                             ),
                         )
                     }
@@ -1049,6 +1069,13 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    // An unavailable OEM service must not hide the remaining diagnostic rows.
+    private fun systemStatus(read: () -> Boolean?): Boolean? = try {
+        read()
+    } catch (_: RuntimeException) {
+        null
+    }
+
     private fun requestApproximateLocation(result: MethodChannel.Result, permissionOnly: Boolean = false) {
         if (pendingLocationResult != null) {
             result.error("location_request_in_progress", "A location request is already running.", null)
@@ -1122,7 +1149,7 @@ class MainActivity : FlutterActivity() {
         fun permitted() = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
-        fun respond(location: Location?) {
+        fun respond(location: Location?, anotherPending: Boolean = false) {
             if (!permitted()) {
                 request.fail("location_permission_denied")
                 return
@@ -1131,7 +1158,7 @@ class MainActivity : FlutterActivity() {
                     location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
                 )
             ) {
-                request.unavailable()
+                request.unavailable(anotherPending)
             } else {
                 if (!request.takeFix()) return
                 resolveApproximateAreaName(location) { areaName ->
@@ -1157,12 +1184,37 @@ class MainActivity : FlutterActivity() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            var signal = android.os.CancellationSignal()
+            // Approximate fixes can be rate-limited. Reuse only a still-current
+            // OS fix under the same permission, age and foreground rules.
+            fun recentFix(): Location? {
+                if (!foreground || !permitted()) return null
+                val fixes = providers.mapNotNull { name ->
+                    try {
+                        if (manager.isProviderEnabled(name)) manager.getLastKnownLocation(name) else null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                }
+                return freshestWeatherFix(fixes, android.os.SystemClock.elapsedRealtimeNanos()) {
+                    it.elapsedRealtimeNanos
+                }
+            }
+
+            // All callbacks run on the main thread. A slow primary may still
+            // return a valid fix while the second provider is trying.
+            val pending = mutableSetOf<android.os.CancellationSignal>()
             fun query(name: String) {
-                val current = signal
-                manager.getCurrentLocation(name, current, mainExecutor) { location ->
-                    // A queued primary reply must not complete the replacement request.
-                    if (signal === current && !current.isCanceled) respond(location)
+                val signal = android.os.CancellationSignal()
+                pending.add(signal)
+                try {
+                    manager.getCurrentLocation(name, signal, mainExecutor) { location ->
+                        if (pending.remove(signal)) respond(location, pending.isNotEmpty())
+                    }
+                } catch (_: IllegalArgumentException) {
+                    pending.remove(signal)
+                    request.unavailable(pending.isNotEmpty())
                 }
             }
             fun networkEnabled(): Boolean {
@@ -1170,7 +1222,10 @@ class MainActivity : FlutterActivity() {
                 return foreground && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
             }
 
-            val timeout = Runnable { request.fail("location_timeout") }
+            val timeout = Runnable {
+                val cached = recentFix()
+                if (cached != null) respond(cached) else request.fail("location_timeout")
+            }
             val slowFix = Runnable { request.onSlowFix(::networkEnabled) }
             val fallback: (() -> Unit)? = if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -1178,11 +1233,8 @@ class MainActivity : FlutterActivity() {
             ) {
                 {
                     if (networkEnabled()) {
-                        val primary = signal
-                        signal = android.os.CancellationSignal()
-                        primary.cancel()
                         query(LocationManager.NETWORK_PROVIDER)
-                    } else {
+                    } else if (pending.isEmpty()) {
                         request.fail()
                     }
                 }
@@ -1191,11 +1243,18 @@ class MainActivity : FlutterActivity() {
                 stop = {
                     locationHandler.removeCallbacks(timeout)
                     locationHandler.removeCallbacks(slowFix)
-                    signal.cancel()
+                    val signals = pending.toList()
+                    pending.clear()
+                    for (signal in signals) signal.cancel()
                 },
                 fallback = fallback,
             ) {
-                // Reserve five seconds of the existing deadline for a stalled fused provider.
+                val cached = recentFix()
+                if (cached != null) {
+                    respond(cached)
+                    return@start
+                }
+                // Both providers share a single twelve-second deadline.
                 locationHandler.postDelayed(timeout, 12_000)
                 if (fallback != null) locationHandler.postDelayed(slowFix, 7_000)
                 query(provider)

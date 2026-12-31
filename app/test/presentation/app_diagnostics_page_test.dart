@@ -87,6 +87,10 @@ void main() {
               'reminderChannelExists': true,
               'reminderChannelEnabled': false,
               'exactAlarmsAllowed': false,
+              'backgroundRestricted': true,
+              'powerSaveMode': false,
+              'locationEnabled': true,
+              'approximateLocationAllowed': false,
             },
             'openNotificationSettings' || 'openExactAlarmSettings' => true,
             _ => null,
@@ -122,6 +126,13 @@ void main() {
     );
     expect(find.text('Open notification settings'), findsOneWidget);
     expect(find.text('Review exact alarm access'), findsOneWidget);
+    expect(find.text('Restricted by Android\nPower saving off'), findsOneWidget);
+    expect(
+      find.text('Device location on\nApproximate access not granted'),
+      findsOneWidget,
+    );
+    expect(report.text, isNot(contains('Restricted by Android')));
+    expect(report.text, isNot(contains('Approximate access')));
 
     await tester.scrollUntilVisible(
       find.text('Open notification settings'),

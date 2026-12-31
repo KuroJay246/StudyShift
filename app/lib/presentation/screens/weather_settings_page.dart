@@ -75,7 +75,10 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     if (error is! PlatformException) return null;
     return switch (error.code) {
       'location_permission_denied' => 'Allow approximate location for StudyShift in Android settings, then refresh.',
-      'location_timeout' || 'location_unavailable' =>
+      'location_timeout' =>
+        'Location check timed out. If Location is on, refresh with StudyShift '
+            'open or choose a fixed place.',
+      'location_unavailable' =>
         'Check that Location is on, then refresh or choose a place.',
       'location_interrupted' =>
         'Location check interrupted. Keep StudyShift open and refresh.',

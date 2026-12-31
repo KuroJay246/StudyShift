@@ -37,8 +37,28 @@ void main() {
       expect(status.reminderChannelExists, isTrue);
       expect(status.reminderChannelEnabled, isFalse);
       expect(status.exactAlarmsAllowed, isTrue);
+      expect(status.backgroundRestricted, isNull);
+      expect(status.powerSaveMode, isNull);
+      expect(status.locationEnabled, isNull);
+      expect(status.approximateLocationAllowed, isNull);
     },
   );
+
+  test('an unavailable device check leaves other statuses intact', () {
+    final status = AndroidNotificationDiagnostics.fromPlatformValue({
+      'notificationsEnabled': true,
+      'reminderChannelExists': false,
+      'exactAlarmsAllowed': true,
+      'backgroundRestricted': false,
+      'powerSaveMode': true,
+      'locationEnabled': 'unknown',
+      'approximateLocationAllowed': true,
+    });
+    expect(status.backgroundRestricted, isFalse);
+    expect(status.powerSaveMode, isTrue);
+    expect(status.locationEnabled, isNull);
+    expect(status.approximateLocationAllowed, isTrue);
+  });
 
   test('rejects malformed notification status instead of guessing', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

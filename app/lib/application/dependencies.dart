@@ -149,7 +149,11 @@ final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
     weatherLocationJson: query.fixedArea,
   );
   if (preferences.weatherEnabled == true && preferences.weatherFollowLocation) {
-    final listener = AppLifecycleListener(onResume: () => ref.invalidateSelf());
+    // The person may have moved. Show loading while checking the new area
+    // instead of presenting the previous location as current on Today.
+    final listener = AppLifecycleListener(
+      onResume: () => ref.invalidateSelf(asReload: true),
+    );
     ref.onDispose(listener.dispose);
     return ref.read(weatherRepositoryProvider).load(
       preferences,

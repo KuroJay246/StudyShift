@@ -6,19 +6,27 @@ bool supportsAndroidNotificationControls({
   required TargetPlatform platform,
 }) => !isWeb && platform == TargetPlatform.android;
 
-/// Read-only Android status for the reminder permission and app-owned channel.
+/// Read-only Android status. Device checks stay on the diagnostics screen.
 class AndroidNotificationDiagnostics {
   const AndroidNotificationDiagnostics({
     required this.notificationsEnabled,
     required this.reminderChannelExists,
     required this.reminderChannelEnabled,
     required this.exactAlarmsAllowed,
+    this.backgroundRestricted,
+    this.powerSaveMode,
+    this.locationEnabled,
+    this.approximateLocationAllowed,
   });
 
   final bool notificationsEnabled;
   final bool reminderChannelExists;
   final bool? reminderChannelEnabled;
   final bool exactAlarmsAllowed;
+  final bool? backgroundRestricted;
+  final bool? powerSaveMode;
+  final bool? locationEnabled;
+  final bool? approximateLocationAllowed;
 
   static AndroidNotificationDiagnostics fromPlatformValue(Object? value) {
     if (value is! Map ||
@@ -35,11 +43,20 @@ class AndroidNotificationDiagnostics {
     if (channelExists != (channelEnabled is bool)) {
       throw const FormatException('Notification status is incomplete.');
     }
+    bool? optionalStatus(String key) {
+      final status = value[key];
+      return status is bool ? status : null;
+    }
+
     return AndroidNotificationDiagnostics(
       notificationsEnabled: value['notificationsEnabled'] as bool,
       reminderChannelExists: channelExists,
       reminderChannelEnabled: channelEnabled as bool?,
       exactAlarmsAllowed: value['exactAlarmsAllowed'] as bool,
+      backgroundRestricted: optionalStatus('backgroundRestricted'),
+      powerSaveMode: optionalStatus('powerSaveMode'),
+      locationEnabled: optionalStatus('locationEnabled'),
+      approximateLocationAllowed: optionalStatus('approximateLocationAllowed'),
     );
   }
 }

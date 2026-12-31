@@ -4,6 +4,13 @@ package app.shiftstudy.mobile
 internal fun isFreshWeatherFix(fixNanos: Long, nowNanos: Long): Boolean =
     fixNanos > 0 && nowNanos - fixNanos in 0L..60_000_000_000L
 
+// Android may retain a fix much longer than the app considers current.
+internal fun <T> freshestWeatherFix(
+    fixes: Iterable<T>,
+    nowNanos: Long,
+    capturedAt: (T) -> Long,
+): T? = fixes.filter { isFreshWeatherFix(capturedAt(it), nowNanos) }.maxByOrNull(capturedAt)
+
 // Flutter can request a refresh while the activity is leaving the foreground.
 // Pause the lookup without implying that the user changed Android permissions.
 internal fun foregroundWeatherError(foreground: Boolean, permitted: () -> Boolean): String? = when {
@@ -40,8 +47,8 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
     }
 
     // Both attempts share the same timeout and foreground cancellation.
-    fun unavailable() {
-        if (finished || stopUpdates == null) return
+    fun unavailable(anotherPending: Boolean = false) {
+        if (finished || stopUpdates == null || anotherPending) return
         val next = fallback
         fallback = null
         if (next == null) fail() else attempt(next)

@@ -7,6 +7,30 @@ import org.junit.Test
 
 class WeatherFixTest {
     @Test
+    fun freshCoarseCacheUsesNewestUsableFixOnly() {
+        val now = 180_000_000_000L
+        val valid = now - 35_000_000_000L
+        val expired = now - 60_000_000_001L
+        val times = listOf(0L, now + 1, expired)
+        assertEquals(null, freshestWeatherFix(times, now) { it })
+        assertEquals(valid, freshestWeatherFix(times + valid + (valid - 1000L), now) { it })
+    }
+
+    @Test
+    fun emptyNetworkReplyDoesNotDiscardPendingFusedFix() {
+        val errors = mutableListOf<String>()
+        var stops = 0
+        val request = WeatherFixRequest { errors.add(it) }
+        request.start(stop = { stops++ }, fallback = {}) {}
+        request.onSlowFix { true }
+        request.unavailable(anotherPending = true)
+        assertTrue(request.takeFix())
+        assertFalse(request.takeFix())
+        assertEquals(1, stops)
+        assertTrue(errors.isEmpty())
+    }
+
+    @Test
     fun pausedFollowRequestDoesNotReportPermissionDenialOrRequestAccess() {
         assertEquals("location_interrupted", foregroundWeatherError(false) { error("Unexpected check") })
         assertEquals("location_permission_denied", foregroundWeatherError(true) { false })

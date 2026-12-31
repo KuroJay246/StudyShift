@@ -273,6 +273,16 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
                 );
               }
               final status = snapshot.requireData;
+              final restriction = switch (status.backgroundRestricted) {
+                true => 'Restricted by Android',
+                false => 'No app restriction reported',
+                null => 'App restriction unknown',
+              };
+              final access = switch (status.approximateLocationAllowed) {
+                true => 'Approximate access allowed',
+                false => 'Approximate access not granted',
+                null => 'Approximate access unknown',
+              };
               return Card(
                 child: Column(
                   children: [
@@ -331,6 +341,21 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
                         ],
                       ),
                     ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.battery_saver_outlined),
+                      title: const Text('Background activity'),
+                      subtitle: Text(
+                        '$restriction\nPower saving ${_switchState(status.powerSaveMode)}',
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.location_on_outlined),
+                      title: const Text('Weather location'),
+                      subtitle: Text(
+                        'Device location ${_switchState(status.locationEnabled)}\n$access',
+                      ),
+                    ),
                   ],
                 ),
               );
@@ -339,4 +364,10 @@ class _AppDiagnosticsPageState extends State<AppDiagnosticsPage> {
       ],
     );
   }
+
+  String _switchState(bool? value) => switch (value) {
+    true => 'on',
+    false => 'off',
+    null => 'unknown',
+  };
 }

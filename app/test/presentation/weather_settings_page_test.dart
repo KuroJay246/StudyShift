@@ -648,12 +648,11 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final calls = <String>[];
+    final nextFix = Completer<Map<String, Object?>>();
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       if (call.method == 'requestFollowPermission') return null;
-      if (calls.length > 2) {
-        throw PlatformException(code: 'location_permission_denied');
-      }
+      if (calls.length > 2) return nextFix.future;
       return {'latitude': 12.5, 'longitude': -58.5, 'areaName': 'North'};
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -696,6 +695,22 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpAndSettle();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final pending = container.read(weatherReadingProvider);
+    expect(pending.isLoading, isTrue);
+    expect(pending.asData, isNull);
+    expect(
+      pending.when(
+        skipLoadingOnRefresh: !pending.hasError,
+        loading: () => 'checking',
+        data: (reading) => reading?.place.name,
+        error: (_, _) => 'error',
+      ),
+      'checking',
+      reason: 'Today must not present the last area during a new fix.',
+    );
+    nextFix.completeError(PlatformException(code: 'location_permission_denied'));
     await tester.pumpAndSettle();
     expect(calls, [
       'requestFollowPermission',
@@ -916,6 +931,54 @@ void main() {
     final moved = await PreferencesRepository(database).load();
     expect(moved.weatherLocationJson, contains('North'));
     expect(moved.weatherSnapshotJson, contains('North'));
+  });
+
+  testWidgets('follow timeout offers a fixed place without changing permission', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const channel = MethodChannel('app.shiftstudy/location');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getForegroundLocation');
+      throw PlatformException(code: 'location_timeout');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final preferences = PreferencesRepository(db);
+    await preferences.setWeatherLocations(
+      '[{"name":"West","label":"West","latitude":40,"longitude":10}]',
+    );
+    await preferences.setWeatherEnabled(true);
+    await preferences.setWeatherFollowLocation(true);
+    final service = _WeatherService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(db.close);
+            return db;
+          }),
+          openMeteoWeatherServiceProvider.overrideWith((ref) => service),
+        ],
+        child: const MaterialApp(home: WeatherSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final timeout = find.textContaining('Location check timed out');
+    expect(timeout, findsOneWidget);
+    expect(find.textContaining('Android settings'), findsNothing);
+    expect((await preferences.load()).weatherFollowLocation, isTrue);
+    expect(service.forecasts, 0);
+    await tester.scrollUntilVisible(find.text('West'), 180);
+    await tester.tap(find.text('West'));
+    await tester.pumpAndSettle();
+    expect(timeout, findsNothing);
+    expect(service.forecasts, 1);
+    expect((await preferences.load()).weatherFollowLocation, isFalse);
   });
 
   testWidgets('one-time fix failure clears on a follow retry', (tester) async {
