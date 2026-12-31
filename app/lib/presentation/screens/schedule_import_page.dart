@@ -2658,7 +2658,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
       final prior = merged[priorIndex];
       final names = [...prior.proposal.item.coworkers];
-      for (final name in row.proposal.item.coworkers) {
+      final links = _mergeEvidence(prior.associations, row.associations);
+      for (final name in [
+        for (final raw in row.proposal.item.coworkers)
+          if (!row.associations.any((link) => link.name == raw)) raw,
+        for (final link in links) link.name,
+      ]) {
         if (!names.any(
           (existing) =>
               existing.trim().toLowerCase() == name.trim().toLowerCase(),
@@ -2667,7 +2672,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
       merged[priorIndex] = prior.copyWith(
-        associations: _mergeEvidence(prior.associations, row.associations),
+        associations: links,
         proposal: ScheduleImportProposal(
           item: prior.proposal.item.copyWith(coworkers: names),
           sourceText:
@@ -3665,15 +3670,29 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           continue;
         }
         final normalizedCell = cell.rawCode.trim().toUpperCase();
+        // A regular weekly file can reuse the same name, row and column.
+        // Keep old IDs only for the very same saved occurrence.
+        String cellKey(String text, String? employer) {
+          final day = CivilDate(date.year, date.month, date.day);
+          final coordinates = '$_sourceName\n${table.page}\n$selectedRow\n$columnIndex\n$text';
+          final legacy = sha256.convert(utf8.encode(coordinates)).toString();
+          final prior = byId['roster-ocr-$legacy'];
+          final scope = _rosterEmployerKey(employer);
+          if (prior != null &&
+              prior.startDate == day &&
+              (_rosterEmployerKey(prior.employerName) == scope ||
+                  (prior.workCategory == WorkCategory.dayOff &&
+                      _rosterEmployerKey(prior.employerName).isEmpty &&
+                      prior.code?.trim().toUpperCase() == normalizedCell))) {
+            return legacy;
+          }
+          final identity = jsonEncode([coordinates, day.toString(), scope]);
+          return sha256.convert(utf8.encode(identity)).toString();
+        }
+
         if (_isOffMarker(normalizedCell)) {
           final sourceText = 'Roster cell ${cell.rawCode}';
-          final key = sha256
-              .convert(
-                utf8.encode(
-                  '$_sourceName\n${table.page}\n$selectedRow\n$columnIndex\n$sourceText',
-                ),
-              )
-              .toString();
+          final key = cellKey(sourceText, _savedWorkplace);
           final item = ScheduleItem(
             id: 'roster-ocr-$key',
             kind: ScheduleKind.work,
@@ -3682,6 +3701,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             intervals: const [],
             code: normalizedCell,
             codeMeaning: 'Day off',
+            employerName: _savedWorkplace,
             workCategory: WorkCategory.dayOff,
             importProvenance: ScheduleImportProvenance(
               format: importFormat,
@@ -3798,13 +3818,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                         .toList(growable: false),
                     coworkerScope: _rosterCoworkerScope,
                   ));
-        final key = sha256
-            .convert(
-              utf8.encode(
-                '$_sourceName\n${table.page}\n$selectedRow\n$columnIndex\n$sourceText',
-              ),
-            )
-            .toString();
+        final key = cellKey(sourceText, legend.employer);
         final title = _rosterEventTitle(legend, workplace: _savedWorkplace);
         final item = ScheduleItem(
           id: 'roster-ocr-$key',
@@ -4805,6 +4819,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     String? sourceName,
   }) {
     final exactIdMatch = byId[proposal.item.id];
+    if (rosterProposal && exactIdMatch != null &&
+        (!_occursOn(exactIdMatch, coworkerDate ?? proposal.item.startDate) ||
+            _rosterEmployerKey(exactIdMatch.employerName) !=
+                _rosterEmployerKey(proposal.item.employerName))) {
+      return _ImportRow(
+        proposal: proposal,
+        existing: exactIdMatch,
+        included: false,
+        ambiguousMatch: true,
+        sourceName: sourceName ?? proposal.item.importProvenance?.sourceName,
+      );
+    }
     final match = exactIdMatch == null
         ? _takeMatchingOcrEvent(
             proposal.item,
@@ -4825,6 +4851,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     CivilDate? rosterOccurrenceDate;
     var evidence = associationReview?.links ?? const <RosterAssociation>[];
     var reviewed = const <RosterAssociation>[];
+    var unresolved = associationReview?.unresolved ?? 0;
     if (existing != null && rosterProposal && !match.ambiguous) {
       final isRecurring = existing.recurrence != null;
       final occurrenceDate = coworkerDate ?? proposal.item.startDate;
@@ -4848,6 +4875,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             unresolvedAssociations: evidence.length,
           );
         }
+        final savedNames = {
+          for (final link in reviewed) link.workerKey: _normalizeStaffName(link.name),
+        };
+        unresolved += evidence.where((link) {
+          final prior = savedNames[link.workerKey];
+          return prior != null && prior != _normalizeStaffName(link.name);
+        }).length;
         evidence = _mergeEvidence(reviewed, evidence);
       }
       final priorCoworkers = isRecurring
@@ -4861,7 +4895,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             !isRecurring &&
             savedOccurrence != null)
           ...savedOccurrence.coworkers,
-        ...proposal.item.coworkers,
+        if (evidence.isEmpty)
+          ...proposal.item.coworkers
+        else
+          for (final link in evidence) link.name,
       ]) {
         if (!mergedCoworkers.any(
           (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
@@ -4891,6 +4928,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         rosterOccurrenceDate = occurrenceDate;
         coworkerOnly = coworkerOnly || evidence.length != reviewed.length;
       }
+      if (evidence.isNotEmpty && !coworkerOnly) {
+        matchedProposal = ScheduleImportProposal(
+          item: matchedProposal.item.copyWith(coworkers: mergedCoworkers),
+          sourceText: matchedProposal.sourceText,
+        );
+      }
       if (coworkerOnly) {
         matchedProposal = ScheduleImportProposal(
           item: existing.copyWith(coworkers: mergedCoworkers),
@@ -4901,7 +4944,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return _ImportRow(
       associations: evidence,
       reviewedAssociations: reviewed,
-      unresolvedAssociations: associationReview?.unresolved ?? 0,
+      unresolvedAssociations: unresolved,
       proposal: matchedProposal,
       existing: existing,
       included: (existing == null || coworkerOnly) && !match.ambiguous,
@@ -4959,6 +5002,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
     return saved.kind == proposed.kind &&
+        _rosterEmployerKey(saved.employerName) ==
+            _rosterEmployerKey(proposed.employerName) &&
         saved.deadlineType == proposed.deadlineType &&
         normalize(saved.title) == normalize(proposed.title) &&
         normalize(saved.code ?? '') == normalize(proposed.code ?? '') &&

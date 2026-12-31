@@ -1325,9 +1325,21 @@ void main() {
     },
   );
 
-  testWidgets('resumed column mapping keeps earlier batch rows', (
-    tester,
-  ) async {
+  Future<void> resumeBatchMapping(
+    WidgetTester tester, {
+    required bool sameName,
+  }) async {
+    if (sameName) {
+      selectedFile
+        ..['name'] = 'second.csv'
+        ..['sourceUri'] = 'content://example.test/document/51'
+        ..['bytes'] = Uint8List.fromList(
+          utf8.encode(
+            'date,title,category,start,end,time_zone\n'
+            '2030-01-06,Chemistry lecture,shift,09:00,13:00,UTC\n',
+          ),
+        );
+    }
     await tester.binding.setSurfaceSize(const Size(800, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -1357,6 +1369,12 @@ void main() {
     await tester.tap(find.text('Duty name').last);
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 600));
+    if (sameName) {
+      final state = jsonDecode(platformDraft.single!)['state'] as Map;
+      expect(state['pendingTableName'], 'second (2).csv');
+      expect(state['pendingTableOriginalName'], 'second.csv');
+      expect(state['pendingTableSourceUri'], 'content://example.test/document/52');
+    }
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
 
@@ -1371,6 +1389,16 @@ void main() {
     expect(find.text('Synthetic shift'), findsOneWidget);
     expect(find.text('Chemistry lecture'), findsOneWidget);
     expect(await ScheduleRepository(database).getItems(), isEmpty);
+  }
+
+  testWidgets('resumed column mapping keeps earlier batch rows', (tester) async {
+    await resumeBatchMapping(tester, sameName: false);
+  });
+
+  testWidgets('resumed column mapping uses the original name for a batch alias', (
+    tester,
+  ) async {
+    await resumeBatchMapping(tester, sameName: true);
   });
 
   Future<void> openStaffSheet(WidgetTester tester, ScheduleDatabase db) async {

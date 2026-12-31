@@ -21,6 +21,69 @@ import 'schedule_import_page_test.dart'
     show openMoreItem, selectRosterStaffRow, showBuildRosterReview;
 
 void main() {
+  testWidgets('same PDF filename and grid can cover a different week', (tester) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await PreferencesRepository(db).setPlannerPersonalization(
+      PlannerPersonalizationPreferences(
+        work: WorkProfilePreferences(workplace: 'Example Workshop'),
+      ),
+    );
+    const files = MethodChannel('app.shiftstudy/import');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var tokens = _rosterTokens();
+    messenger.setMockMethodCallHandler(files, (call) async => {
+      'name': 'weekly.pdf',
+      'text': 'Synthetic workshop roster',
+      'tokens': tokens,
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(files, null));
+
+    Future<void> saveWeek() async {
+      await _review(tester, db);
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    }
+
+    await saveWeek();
+    final original = await _snapshot(db);
+    // A changed OCR spelling at the same source position must not add
+    // another coworker under the already reviewed worker identity.
+    final originalTokens = tokens;
+    tokens = tokens.replaceAll('Synthetic partner', 'Synthetic parlner');
+    await _review(tester, db);
+    expect(find.text('No new changes found'), findsOneWidget);
+    expect(await _snapshot(db), original);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    tokens = originalTokens;
+    tokens = tokens
+        .replaceAll('2032-11-10', '2032-11-17')
+        .replaceAll('2032-11-11', '2032-11-18')
+        .replaceAll('2032-11-12', '2032-11-19')
+        .replaceAll('Synthetic partner', 'Another partner');
+    await saveWeek();
+    final items = await ScheduleRepository(db).getItems();
+    expect(items, hasLength(6));
+    expect(items.map((item) => item.id).toSet(), hasLength(6));
+    expect(items.where((item) => item.hasNoTime), hasLength(4));
+    expect({
+      for (final item in items.where((item) => item.startDate.day < 17))
+        item.id: encodeReviewedItem(item),
+    }, original['schedule']);
+    for (final item in items.where((item) => !item.hasNoTime)) {
+      final occurrence = await WorkOccurrenceCoworkerRepository(db)
+          .getForOccurrence(item.id, item.startDate);
+      expect(occurrence!.coworkers, [
+        item.startDate.day == 10 ? 'Synthetic partner' : 'Another partner',
+      ]);
+    }
+  });
+
   testWidgets(
     'PDF roster keeps split shift, definitions and links on reopen and renamed reimport',
     (tester) async {
