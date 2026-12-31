@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "available": true,
   "status": "Stable release",
-  "version": "0.5.1",
-  "releaseDate": "2026-12-30",
+  "version": "0.5.2",
+  "releaseDate": "2026-12-31",
   "applicationId": "app.shiftstudy.mobile",
-  "versionCode": 62278,
+  "versionCode": 62279,
   "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
   "minimumSdk": 26,
   "architectures": [
@@ -13,15 +13,14 @@
     "armeabi-v7a",
     "x86_64"
   ],
-  "apkUrl": "https://drive.usercontent.google.com/download?id=1WeiEK6of4MBG3i8E66Iosf28f0E5UCO3&export=download&confirm=t",
-  "apkSha256": "75730b31a201605fcd704594715d78c3896f3795a5035fd1c62950f43e9bc2e8",
-  "apkSizeBytes": 59394618,
+  "apkUrl": "https://drive.usercontent.google.com/download?id=1u-283yy28n3B1r7NzQ1JjcVlXccbK7V8&export=download&confirm=t",
+  "apkSha256": "cddd4b14114d160c8c08ecad79c1bba94f9d55dabfe5911ae5bc55e21fe30de1",
+  "apkSizeBytes": 59556130,
   "compatibilityNotice": "Android 8.0 or newer.",
   "releaseNotes": [
-    "Smart Import keeps more names searchable in dense PDF rosters. Confirm unclear spellings and choose one code when readings disagree.",
-    "Shift codes you choose to keep in Work Directory survive the final colour check.",
-    "Open StudyShift once to refresh eligible older split-shift titles. Your scheduled and tracked hours stay the same.",
-    "Work hours explain time outside the roster and distinguish estimates from tracked work.",
-    "Improved location retries, reminder setup recovery, Today illustrations and access to academic terms at large text sizes."
+    "Smart Import reduces repeated text in PDF shift descriptions and protects words near page crop boundaries. Check flagged names, dates and shift codes before saving.",
+    "Review changes to saved Work Directory descriptions and references before replacing them. Existing saved descriptions stay as they are until you edit or replace them.",
+    "Weather settings keep location recovery available when permission is denied. You can also choose a fixed place.",
+    "Improved widget refresh scheduling, older shift labels, and readability of long import headings at larger text sizes."
   ]
 }
