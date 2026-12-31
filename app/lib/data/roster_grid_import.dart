@@ -638,6 +638,7 @@ class RosterGridRow {
     required this.label,
     required this.cells,
     this.rowId = '',
+    this.staffId,
     this.markers = const [],
     this.labelNeedsReview = false,
     this.nameObservations = const [],
@@ -651,6 +652,10 @@ class RosterGridRow {
   /// Stable physical-row identity. This is derived from page/table geometry,
   /// never from a recognized or user-corrected name.
   final String rowId;
+
+  /// Literal identifier from an explicit structured staff column. Scope this
+  /// to the employer. Never infer it from a name, row number or OCR geometry.
+  final String? staffId;
   final String label;
   final List<RosterGridCell> cells;
   final List<String> markers;
@@ -1578,6 +1583,8 @@ class RosterGridImportParser {
     var unresolved = 0;
     for (final (i, row) in table.rows.indexed) {
       if (i == selectedRow ||
+          row.staffId != null &&
+              row.staffId == table.rows[selectedRow].staffId ||
           row.labelNeedsReview ||
           row.rowId.isNotEmpty && row.rowId == table.rows[selectedRow].rowId) {
         continue;
@@ -1657,8 +1664,13 @@ class RosterGridImportParser {
               utf8.encode(
                 jsonEncode([
                   employerKey,
-                  table.page,
-                  row.rowId.isEmpty ? 'index-$i' : row.rowId,
+                  if (row.staffId != null) ...[
+                    'staff-id',
+                    row.staffId,
+                  ] else ...[
+                    table.page,
+                    row.rowId.isEmpty ? 'index-$i' : row.rowId,
+                  ],
                   otherCode,
                   date.toString(),
                   offset,
@@ -1753,6 +1765,8 @@ class RosterGridImportParser {
 
     for (var index = 0; index < table.rows.length; index++) {
       if (index == selectedRow ||
+          table.rows[index].staffId != null &&
+              table.rows[index].staffId == table.rows[selectedRow].staffId ||
           columnIndex >= table.rows[index].cells.length ||
           table.rows[index].labelNeedsReview) {
         continue;
@@ -2309,6 +2323,44 @@ class RosterGridImportParser {
   bool _isCompactCellReading(String text) =>
       RegExp(r'^[\p{L}\p{N}]{1,8}$', unicode: true).hasMatch(text.trim());
 
+  // Exact coordinates here come from decoded cells, not OCR. A lone
+  // numeric column, a name suffix or an unlabelled row number is insufficient.
+  double? _staffIdColumn(List<OcrTextToken> header, double boundary) {
+    final headings = <String, List<double>>{};
+    for (final token in header) {
+      if (token.geometryOrigin != RecognitionGeometryOrigin.structuredCell ||
+          token.centerX > boundary) {
+        continue;
+      }
+      final key = token.text.trim().toLowerCase().replaceAll(
+        RegExp(r'[ _-]+'),
+        ' ',
+      );
+      headings.putIfAbsent(key, () => []).add(token.centerX);
+    }
+    if (!headings.keys.any(
+      const {
+        'name',
+        'employee',
+        'employee name',
+        'staff',
+        'staff name',
+        'worker',
+        'worker name',
+        'person name',
+      }.contains,
+    )) {
+      return null;
+    }
+    final ids = [
+      for (final entry in headings.entries)
+        if (RegExp(r'^(employee|staff|worker|person) (id|number|no\.?)$')
+            .hasMatch(entry.key))
+          ...entry.value,
+    ];
+    return ids.length == 1 ? ids.single : null;
+  }
+
   List<RosterGridRow> _dataRows(
     List<List<OcrTextToken>> rows,
     int headerIndex,
@@ -2355,9 +2407,62 @@ class RosterGridImportParser {
       cells,
       firstDateBoundary,
     );
-    for (final row in physicalRows) {
+    final staffColumn = _staffIdColumn(rows[headerIndex], firstDateBoundary);
+    String? identifier(List<OcrTextToken> row) {
+      if (staffColumn == null) return null;
+      final values = row.where((t) => t.centerX == staffColumn);
+      if (values.length != 1) return null;
+      final value = values.single.text.trim();
+      return value.isEmpty ||
+              value.length > 128 ||
+              const {
+                '-',
+                '--',
+                'N/A',
+                'NULL',
+                'UNKNOWN',
+              }.contains(value.toUpperCase())
+          ? null
+          : value;
+    }
+
+    // A full-width section heading can occupy the first (ID) column.
+    // Detect that boundary before stripping the ID from a person's label.
+    final employeeRows = staffColumn == null
+        ? physicalRows
+        : physicalRows.takeWhile((row) {
+            final heading = _rowLabel(
+              row.where((token) => token.centerX <= firstDateBoundary),
+            );
+            return !_isRosterReferenceSection(heading);
+          }).toList(growable: false);
+
+    final labelsById = <String, String>{};
+    final conflicts = <String>{};
+    if (staffColumn != null) {
+      for (final row in employeeRows) {
+        final id = identifier(row);
+        if (id == null) continue;
+        final name = _rowLabel(
+          row.where(
+            (t) => t.centerX <= firstDateBoundary && t.centerX != staffColumn,
+          ),
+        );
+        if (_isRosterReferenceSection(name)) break;
+        if (name.isEmpty || _isStaffColumnHeading(name)) continue;
+        final key = name.toLowerCase();
+        if (labelsById.putIfAbsent(id, () => key) != key) conflicts.add(id);
+      }
+    }
+    for (final row in employeeRows) {
+      final id = identifier(row);
+      final identityConflict = conflicts.contains(id);
       final nameTokens = row
-          .where((token) => token.centerX <= firstDateBoundary)
+          .where(
+            (token) =>
+                token.centerX <= firstDateBoundary &&
+                token.centerX != staffColumn,
+          )
           .toList(growable: false);
       final label = _rowLabel(nameTokens);
       final markers = _rowMarkers(nameTokens);
@@ -2504,9 +2609,11 @@ class RosterGridImportParser {
                 ? 'Unclear staff row $unclearRowNumber'
                 : printedLabel ?? label,
             rowId: _physicalRowId(row),
+            staffId: identityConflict ? null : id,
             cells: List.unmodifiable(rowCells),
             markers: List.unmodifiable(markers),
-            labelNeedsReview: labelNeedsReview || printedLabel != null,
+            labelNeedsReview:
+                identityConflict || labelNeedsReview || printedLabel != null,
             nameObservations: immutableNameObservations,
             nameConflicts: nameConflicts,
             nameEvidenceRevision: rosterNameEvidenceRevision(

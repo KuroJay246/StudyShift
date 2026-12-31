@@ -89,6 +89,118 @@ void main() {
     legends: defs,
     mappedDates: dates,
   );
+  RosterGridCandidate identified(List<List<String>> rows) => parser
+      .detectMatrix([
+        [
+          'Employee ID',
+          'Employee',
+          'May 12 2034',
+          'May 13 2034',
+          'May 14 2034',
+        ],
+        for (final row in rows) [...row, 'X', 'X'],
+      ])
+      .candidates
+      .single;
+
+  test('a section heading in the ID column ends the employee grid', () {
+    final table = parser.detectMatrix([
+      ['Employee ID', 'Employee', 'May 12 2034', 'May 13 2034', 'May 14 2034'],
+      ['001-A', 'Synthetic Owner', 'AV', 'X', 'X'],
+      ['01-A', 'Synthetic Owner', 'X', 'AV', 'X'],
+      ['SHIFT LEGEND', '', '', '', ''],
+      ['AV', '08:00-16:00', 'Reception', '', ''],
+    ]).candidates.single;
+    expect(table.rows.map((row) => row.staffId), ['001-A', '01-A']);
+    expect(table.unmatchedTextRows, isEmpty);
+  });
+
+  test('structured staff IDs preserve homonyms across reordered rosters', () {
+    final rows = [
+      ['001-A', 'Sample Owner', 'A'],
+      ['001-B', 'Sample Worker', 'B'],
+      ['01-B', 'Sample Worker', 'B'],
+    ];
+    final first = identified(rows);
+    expect(first.rows.first.label, 'Sample Owner');
+    final original = review(first, definitions).links;
+    final later = review(
+      identified([rows.first, rows.last, rows[1]]),
+      definitions,
+    ).links;
+    expect(original, hasLength(2));
+    expect(original.map((link) => link.workerKey).toSet(), hasLength(2));
+    expect(later.first.workerKey, original.last.workerKey);
+    expect(later.last.workerKey, original.first.workerKey);
+    expect(original.first.name, 'Sample Worker');
+  });
+
+  test('duplicate staff IDs do not create self or duplicate links', () {
+    final t = identified([
+      ['001-A', 'Sample Owner', 'A'],
+      ['001-A', 'Sample Owner', 'A'],
+      ['001-B', 'Sample Peer', 'B'],
+      ['001-B', 'Sample Peer', 'B'],
+    ]);
+    expect(review(t, definitions).links.single.name, 'Sample Peer');
+    expect(
+      parser.coworkersForCell(t, selectedRow: 0, columnIndex: 0, code: 'A'),
+      isEmpty,
+    );
+  });
+
+  test('one staff identifier with conflicting names is not trusted', () {
+    final t = identified([
+      ['001-A', 'Sample Owner', 'A'],
+      ['001-B', 'Sample North', 'B'],
+      ['001-B', 'Sample South', 'B'],
+    ]);
+    expect(t.rows.first.staffId, '001-A');
+    expect(t.rows.skip(1).every((row) => row.staffId == null), isTrue);
+    expect(t.rows.skip(1).every((row) => row.labelNeedsReview), isTrue);
+    expect(review(t, definitions).links, isEmpty);
+  });
+
+  test(
+    'name-first grid preserves literal staff number and ignores missing IDs',
+    () {
+      final t = parser
+          .detectMatrix([
+            [
+              'Name',
+              'staff_number',
+              'May 12 2034',
+              'May 13 2034',
+              'May 14 2034',
+            ],
+            ['Sample Owner', '001.5', 'A', 'X', 'X'],
+            ['Sample One', '', 'B', 'X', 'X'],
+            ['Sample Two', 'N/A', 'B', 'X', 'X'],
+          ])
+          .candidates
+          .single;
+      expect(t.rows.map((r) => r.staffId), ['001.5', null, null]);
+      expect(t.rows.map((r) => r.label), [
+        'Sample Owner',
+        'Sample One',
+        'Sample Two',
+      ]);
+      expect(t.rows.first.cells.first.text, 'A');
+    },
+  );
+
+  test('unknown numeric columns are not promoted to staff identifiers', () {
+    final t = parser
+        .detectMatrix([
+          ['Row', 'Name', 'May 12 2034', 'May 13 2034', 'May 14 2034'],
+          ['123', 'Sample Owner', 'A', 'X', 'X'],
+          ['124', 'Sample Other', 'B', 'X', 'X'],
+        ])
+        .candidates
+        .single;
+    expect(t.rows.every((row) => row.staffId == null), isTrue);
+  });
+
   test('only direct shared operations across different codes', () {
     expect(
       parser.coworkersForCell(

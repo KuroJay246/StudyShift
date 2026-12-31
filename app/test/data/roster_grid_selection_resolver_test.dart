@@ -5,6 +5,54 @@ import 'package:shift_study/data/roster_grid_selection_resolver.dart';
 void main() {
   const resolver = RosterGridSelectionResolver();
 
+  RosterGridRow person(String? id, {String label = 'Alex Example'}) =>
+      RosterGridRow(
+        staffId: id,
+        label: label,
+        cells: const [
+          RosterGridCell(text: 'R', isAmbiguous: false),
+          RosterGridCell(text: 'S', isAmbiguous: false),
+        ],
+      );
+
+  List<RosterGridPageSelection>? join(
+    List<RosterGridRow> first,
+    List<RosterGridRow> next,
+  ) => resolver.resolveContiguousPagesForPerson(
+    detection: RosterGridDetection([
+      for (final (page, rows) in [first, next].indexed)
+        RosterGridCandidate(
+          page: page,
+          headerTop: .1,
+          rows: rows,
+          columns: [
+            for (final day in [1, 2])
+              RosterGridColumn(dayNumber: day + 2 * page, month: 12, year: 2026),
+          ],
+        ),
+    ]),
+    candidateIndex: 0,
+    selectedRowIndex: 0,
+    firstDate: DateTime(2026, 12, 1),
+  );
+
+  test('staff ID disambiguates reordered namesakes across pages', () {
+    final selected = person('010-2');
+    final peer = person('10-2');
+    final pages = join([selected, peer], [peer, selected]);
+    expect(pages?.map((page) => page.rowIndex), [0, 1]);
+  });
+
+  test('conflicting or incomplete staff ID evidence blocks automatic join', () {
+    final selected = person('010-2');
+    final renamed = person('010-2', label: 'Blair Sample');
+    expect(join([selected], [person('10-2')]), isNull);
+    expect(join([selected], [person(null)]), isNull);
+    expect(join([person(null)], [selected]), isNull);
+    expect(join([selected], [renamed]), isNull);
+    expect(join([selected], [selected, renamed]), isNull);
+  });
+
   test('combines consecutive pages only for the uniquely matched person', () {
     const detection = RosterGridDetection([
       RosterGridCandidate(

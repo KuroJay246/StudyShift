@@ -44,12 +44,23 @@ class RosterGridSelectionResolver {
           table.columns.any((column) => column.needsDateConfirmation)) {
         return null;
       }
-      final matchingRows = table.rows.indexed.where(
-        (entry) =>
-            !entry.$2.labelNeedsReview && key(entry.$2.label) == personKey,
-      );
+      // An explicit ID must match on every page. Count all rows carrying
+      // that ID before checking names so conflicting labels cannot be hidden
+      // by filtering first. Name-only grids keep the unique-name fallback.
+      final id = chosenRow.staffId;
+      final matchingRows = table.rows.indexed.where((entry) {
+        final row = entry.$2;
+        return id == null
+            ? !row.labelNeedsReview && key(row.label) == personKey
+            : row.staffId == id;
+      }).take(2).toList(growable: false);
       if (matchingRows.length != 1) return null;
-      final rowIndex = matchingRows.single.$1;
+      final (rowIndex, match) = matchingRows.single;
+      if (match.staffId != id ||
+          match.labelNeedsReview ||
+          key(match.label) != personKey) {
+        return null;
+      }
       final firstColumn = table.columns.first;
       final pageFirstDate = index == candidateIndex
           ? firstDate
