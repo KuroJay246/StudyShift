@@ -8492,7 +8492,6 @@ Synthetic Ramp Agent
       const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
 Synthetic Agent,A1,A1,OFF
 Sample Lead !,OFF,VA,VA
-Sample Lead !,VA,OFF,VA
 ''';
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(fileChannel, (call) async {
@@ -8664,6 +8663,89 @@ Alex Lee,VA,OFF,VA
       );
       expect(find.textContaining('2 new supervisors selected'), findsWidgets);
       expect(await SupervisorRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'one saved supervisor cannot absorb two same-name roster rows',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final supervisors = SupervisorRepository(database);
+      const permanent = SupervisorProfile(
+        id: 'synthetic-supervisor-0042',
+        name: 'Alex Lee',
+        type: SupervisorType.permanent,
+      );
+      await supervisors.save(permanent);
+      const csv = '''Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026
+Synthetic Agent,X,X,X
+Alex Lee,OFF,VA,VA
+Alex Lee,VA,OFF,VA
+''';
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(fileChannel, (call) async {
+        expect(call.method, 'openImport');
+        return {
+          'name': 'synthetic-two-supervisors.csv',
+          'bytes': Uint8List.fromList(utf8.encode(csv)),
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      await selectRosterStaffRow(tester, 'Synthetic Agent');
+      await showBuildRosterReview(tester);
+      await openImportSection(tester, 'smart-import-group-supervisors');
+      expect(find.textContaining('1 saved supervisor matched'), findsNothing);
+
+      Future<void> tapControl(String key) async {
+        final control = find.byKey(ValueKey(key));
+        await ensureImportListVisible(tester, control);
+        await tester.tap(control);
+        await tester.pumpAndSettle();
+      }
+
+      await tapControl('roster-supervisor-role-review');
+      await tapControl('roster-supervisor-candidate-0-1');
+      await tapControl('roster-supervisor-profile-0-1');
+      await tester.tap(find.textContaining('0042').last);
+      await tester.pumpAndSettle();
+      await tapControl('roster-supervisor-candidate-0-2');
+      // The only saved identity has already been allocated to the first row.
+      await tapControl('roster-supervisor-type-0-2');
+      await tester.tap(find.text('Acting supervisor').last);
+      await tester.pumpAndSettle();
+      expect(await supervisors.getItems(), [permanent]);
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final saved = await supervisors.getItems();
+      expect(saved, hasLength(2));
+      expect(saved, contains(permanent));
+      final added = saved.singleWhere((entry) => entry.id != permanent.id);
+      expect(added.name, permanent.name);
+      expect(added.type, SupervisorType.acting);
     },
   );
 

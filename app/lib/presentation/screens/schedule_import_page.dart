@@ -1362,6 +1362,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   };
 
   Future<void> _selectFile({bool appendToBatch = false}) async {
+    if (_selectedManualRosterSupervisorCandidateKeys.any(
+        (key) => !_manualRosterSupervisorProfiles.containsKey(key))) {
+      setState(() => _error = 'Finish or remove the pending supervisor choices first.');
+      return;
+    }
     if (_pendingCells) {
       setState(() => _error = 'Review or skip the remaining shifts before adding a file.');
       return;
@@ -1585,10 +1590,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _recognizedText = extractedText;
             _rosterDetection = detection;
             _rosterLegendDetection = legendDetection;
-            _supervisorProposals = supervisorProposals;
-            _selectedSupervisorIds = {
-              for (final profile in supervisorProposals) profile.id,
-            };
+            _stageSupervisorProfiles(supervisorProposals);
             _selectedRosterTable = 0;
             _selectedRosterRow = null;
             _suggestedRosterYear = suggested != null;
@@ -1629,10 +1631,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   : sourceType;
               _recognizedText = extractedText;
               _rosterLegendDetection = legendDetection;
-              _supervisorProposals = supervisorProposals;
-              _selectedSupervisorIds = {
-                for (final profile in supervisorProposals) profile.id,
-              };
+              _stageSupervisorProfiles(supervisorProposals);
               _error = _unreadableDates;
             });
           }
@@ -1691,10 +1690,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _sourceName = sourceName;
             _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
             _recognizedText = extractedText;
-            _supervisorProposals = supervisorProposals;
-            _selectedSupervisorIds = {
-              for (final profile in supervisorProposals) profile.id,
-            };
+            _stageSupervisorProfiles(supervisorProposals);
             if (preview.proposals.isEmpty && supervisorProposals.isEmpty) {
               _error = rosterGridMissing
                   ? _unreadableDates
@@ -2233,21 +2229,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final existing = await ref.read(supervisorRepositoryProvider).getItems();
     if (!mounted || _processingCancelRequested) return const [];
     _savedSupervisorProfiles = existing;
-    final existingNames = {
-      for (final profile in existing) _normalizeStaffName(profile.name),
-    };
+    final proposedRoles = <(String, SupervisorType)>{};
     final proposals = <SupervisorProfile>[];
     for (final entry in entries) {
       final key = _normalizeStaffName(entry.name);
       final matches = existing
           .where((profile) => _normalizeStaffName(profile.name) == key)
           .toList(growable: false);
-      if (matches.length == 1) {
+      if (matches.length == 1 && matches.single.type == entry.type) {
         _directoryMatchedSavedSupervisorIds.add(matches.single.id);
-      } else if (existingNames.add(key)) {
+      } else if (matches.isEmpty && proposedRoles.add((key, entry.type))) {
         proposals.add(
           SupervisorProfile(
-            id: 'roster-supervisor-${sha256.convert(utf8.encode(key)).toString().substring(0, 24)}',
+            id: 'roster-supervisor-${sha256.convert(utf8.encode(jsonEncode([key, entry.type.name]))).toString().substring(0, 24)}',
             name: entry.name,
             type: entry.type,
           ),
@@ -2262,14 +2256,30 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     required bool append,
   }) {
     if (!append) return incoming;
-    final merged = [..._supervisorProposals];
-    final names = {
-      for (final profile in merged) _normalizeStaffName(profile.name),
+    final merged = {
+      for (final profile in [
+        ..._supervisorProposals,
+        ..._selectedManualRosterSupervisors(),
+        ...incoming,
+      ]) profile.id: profile,
     };
-    for (final profile in incoming) {
-      if (names.add(_normalizeStaffName(profile.name))) merged.add(profile);
-    }
-    return List.unmodifiable(merged);
+    return List.unmodifiable(merged.values);
+  }
+
+  // The next document reuses table/row slots. Carry reviewed profiles in
+  // the batch, never the old checkboxes or bindings to those positions.
+  void _stageSupervisorProfiles(List<SupervisorProfile> profiles) {
+    final previous = _supervisorProposals.map((profile) => profile.id).toSet();
+    _selectedSupervisorIds = {
+      for (final profile in profiles)
+        if (!previous.contains(profile.id) || _selectedSupervisorIds.contains(profile.id))
+          profile.id,
+    };
+    _supervisorProposals = profiles;
+    _manualRosterSupervisorProfiles.clear();
+    _selectedManualRosterSupervisorCandidateKeys.clear();
+    _rosterSupervisorProfileChoices.clear();
+    _unassignedSupervisorProfiles.clear();
   }
 
   String _normalizeStaffName(String name) => name
@@ -2324,7 +2334,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           .where((profile) => _normalizeStaffName(profile.name) == key)
           .toList(growable: false);
       final alreadySavedIdentityIsClear =
-          name.isNotEmpty && savedMatches.length == 1;
+          name.isNotEmpty && nameCounts[key] == 1 && savedMatches.length == 1;
       if (name.isNotEmpty &&
           !alreadySavedIdentityIsClear &&
           (!knownNames.contains(key) ||
@@ -2367,7 +2377,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final savedMatches = _savedSupervisorProfiles.where(
         (profile) => _normalizeStaffName(profile.name) == key,
       );
-      if (savedMatches.length == 1) {
+      if (counts[key] == 1 && savedMatches.length == 1) {
         matchedProfileIds.add(savedMatches.single.id);
       }
     }
@@ -2396,7 +2406,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final name = _normalizeStaffName(candidate.name);
     final matches = <String, SupervisorProfile>{
       for (final profile in _savedSupervisorProfiles)
-        if (_normalizeStaffName(profile.name) == name) profile.id: profile,
+        if (_normalizeStaffName(profile.name) == name &&
+            !_manualRosterSupervisorProfiles.entries.any((entry) =>
+                entry.key != candidate.key && entry.value.id == profile.id))
+          profile.id: profile,
     };
     for (final profile in _unassignedSupervisorProfiles) {
       if (profile.id.trim().isEmpty ||
@@ -2437,8 +2450,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     });
   }
 
-  List<SupervisorProfile> _selectedManualRosterSupervisors() =>
-      List.unmodifiable(_manualRosterSupervisorProfiles.values);
+  List<SupervisorProfile> _selectedManualRosterSupervisors() => [
+    for (final key in _selectedManualRosterSupervisorCandidateKeys)
+      if (_manualRosterSupervisorProfiles[key] case final profile?) profile,
+  ];
 
   void _setRosterSupervisorSelected(
     _RosterSupervisorCandidate candidate,
@@ -2469,7 +2484,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       return;
     }
     final sourceIdentity = sha256
-        .convert(utf8.encode('${_sourceName ?? ''}\n${_recognizedText ?? ''}'))
+        .convert(utf8.encode(jsonEncode([
+          _sourceName, _openRosterPdfDigest, _recognizedText, _savedWorkplace,
+          _normalizeStaffName(candidate.name), _rosterFirstDate?.toIso8601String(),
+        ])))
         .toString()
         .substring(0, 16);
     final identitySeed =
@@ -2518,10 +2536,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _rosterDateCoverageNotice = null;
       _unresolvedRosterCells = const [];
       _coworkerRosterDetected = false;
-      _supervisorProposals = supervisorProposals;
-      _selectedSupervisorIds = {
-        for (final profile in supervisorProposals) profile.id,
-      };
+      _stageSupervisorProfiles(supervisorProposals);
     });
   }
 
