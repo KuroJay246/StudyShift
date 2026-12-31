@@ -301,12 +301,15 @@ END:VCALENDAR''';
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          appPreferencesProvider.overrideWith(
+            (_) async => const AppPreferences(use24HourTime: true),
+          ),
           scheduleImportHistoryProvider.overrideWith(
             (ref) => Stream.value([
               ScheduleImportHistoryEntry(
                 id: 1,
                 sourceType: ScheduleImportSourceType.csv,
-                importedAt: DateTime(2026, 4, 10),
+                importedAt: DateTime(2026, 4, 10, 17, 35),
                 parserVersion: '3',
                 proposedCount: 7,
                 acceptedCount: 4,
@@ -326,6 +329,7 @@ END:VCALENDAR''';
       findsOneWidget,
     );
     expect(find.textContaining('4 accepted changes'), findsOneWidget);
+    expect(find.textContaining('2026 · 17:35'), findsOneWidget);
     expect(find.text('Parser 3'), findsNothing);
     expect(find.textContaining('7 proposed'), findsNothing);
     await tester.tap(find.text('CSV'));
@@ -342,6 +346,7 @@ END:VCALENDAR''';
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
+    await PreferencesRepository(database).set24HourTime(true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(fileChannel, (call) async {
           expect(call.method, 'openImport');
@@ -425,6 +430,7 @@ END:VCALENDAR''';
     await tester.drag(find.byType(ListView), const Offset(0, -800));
     await tester.pumpAndSettle();
     expect(find.text('Chemistry lecture'), findsOneWidget);
+    expect(find.textContaining('2026 · 09:00 – 10:00'), findsOneWidget);
     expect(find.textContaining('classes.ics'), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, -1800));
     await tester.pumpAndSettle();
@@ -5350,6 +5356,28 @@ Taylor Reed
       await tester.pumpAndSettle();
       expect(find.textContaining('Shift code: A1'), findsOneWidget);
       expect(find.text('1 coworker in reviewed roster'), findsOneWidget);
+      final localizations = MaterialLocalizations.of(
+        tester.element(find.text('1 coworker in reviewed roster')),
+      );
+      final editOccurrence = find.byTooltip(
+        'Review or correct ${existingShift.title} · ${localizations.formatMediumDate(today)}',
+      );
+      expect(editOccurrence, findsOneWidget);
+      await tester.ensureVisible(editOccurrence);
+      await tester.tap(editOccurrence);
+      await tester.pumpAndSettle();
+      final dateTile = find.widgetWithText(ListTile, 'Roster date');
+      expect(tester.widget<ListTile>(dateTile).onTap, isNull);
+      expect(
+        find.descendant(
+          of: dateTile,
+          matching: find.text(localizations.formatFullDate(today)),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(importCoworkerDetails());
       await tester.tap(importCoworkerDetails());
       await tester.pumpAndSettle();
       expect(find.text('Synthetic Coworker'), findsOneWidget);

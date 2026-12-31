@@ -4768,6 +4768,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       builder: (_) => _ImportProposalEditor(
         item: row.proposal.item,
         deviceZone: deviceZone,
+        linkedDate: row.coworkerOnly ? row.rosterOccurrenceDate : null,
+        use24Hour: preferenceUses24Hour(
+          ref.read(appPreferencesProvider).value,
+          context,
+        ),
       ),
     );
     if (item != null && mounted) {
@@ -6427,6 +6432,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         ),
       );
     }
+    final use24Hour = _rows.isNotEmpty &&
+        preferenceUses24Hour(ref.watch(appPreferencesProvider).value, context);
     final scheduleRows = _rows
         .where(
           (row) =>
@@ -6724,7 +6731,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                           : (value) =>
                                 setState(() => _addShiftReminders = value),
                     ),
-                  ..._proposalRows(scheduleRows),
+                  ..._proposalRows(scheduleRows, use24Hour),
                   if (hasScheduleMatches)
                     SwitchListTile(
                       key: const ValueKey('replace-matching-import-events'),
@@ -6866,7 +6873,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 children: [
                   for (final row in coworkerRows)
                     if (row.coworkerOnly)
-                      ..._proposalRows([row])
+                      ..._proposalRows([row], use24Hour)
                     else
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -6898,7 +6905,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 summary: _reviewRowSummary(studyRows),
                 initiallyExpanded: studyRows.length <= 4,
                 children: [
-                  ..._proposalRows(studyRows),
+                  ..._proposalRows(studyRows, use24Hour),
                   if (hasStudyMatches && !hasScheduleMatches)
                     SwitchListTile(
                       key: const ValueKey('replace-matching-import-events'),
@@ -7103,11 +7110,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
-  List<Widget> _proposalRows(List<_ImportRow> rows) => [
+  List<Widget> _proposalRows(List<_ImportRow> rows, bool use24Hour) => [
     for (var index = 0; index < rows.length; index++) ...[
       if (index > 0) const Divider(height: 1),
       _ProposalCard(
         row: rows[index],
+        use24Hour: use24Hour,
         enabled: !_saving && !_loading,
         onSelected: (selected) {
           final rowIndex = _rows.indexOf(rows[index]);
@@ -8401,12 +8409,14 @@ DateTime? _draftDateTime(Object? value) =>
 class _ProposalCard extends StatelessWidget {
   const _ProposalCard({
     required this.row,
+    required this.use24Hour,
     required this.onSelected,
     required this.onEdit,
     required this.enabled,
   });
 
   final _ImportRow row;
+  final bool use24Hour;
   final ValueChanged<bool> onSelected;
   final VoidCallback onEdit;
   final bool enabled;
@@ -8414,10 +8424,10 @@ class _ProposalCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final item = row.proposal.item;
-    final date = MaterialLocalizations.of(context).formatMediumDate(
-      DateTime(item.startDate.year, item.startDate.month, item.startDate.day),
-    );
-    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    // A dated coworker link can refer to a later week of a saved series.
+    final date = (row.coworkerOnly ? row.occurrenceKey.$2 : item.startDate)
+        .toDateTime();
+    final localizations = MaterialLocalizations.of(context);
     final time = item.hasNoTime
         ? 'All day'
         : item.intervals
@@ -8465,7 +8475,7 @@ class _ProposalCard extends StatelessWidget {
                       : (value) => onSelected(value ?? false),
                   title: Text(item.title),
                   subtitle: Text([
-                    date,
+                    localizations.formatFullDate(date),
                     time,
                     if (item.title.trim().toLowerCase() != category.toLowerCase())
                       category,
@@ -8473,7 +8483,7 @@ class _ProposalCard extends StatelessWidget {
                 ),
               ),
               IconButton(
-                tooltip: 'Review or correct ${item.title} · $date',
+                tooltip: 'Review or correct ${item.title} · ${localizations.formatMediumDate(date)}',
                 constraints: const BoxConstraints.tightFor(width: 48, height: 48),
                 onPressed: enabled ? onEdit : null,
                 icon: const Icon(Icons.edit_outlined),
@@ -8697,10 +8707,17 @@ class _NoticeCard extends StatelessWidget {
 }
 
 class _ImportProposalEditor extends StatefulWidget {
-  const _ImportProposalEditor({required this.item, required this.deviceZone});
+  const _ImportProposalEditor({
+    required this.item,
+    required this.deviceZone,
+    required this.linkedDate,
+    required this.use24Hour,
+  });
 
   final ScheduleItem item;
   final String deviceZone;
+  final CivilDate? linkedDate;
+  final bool use24Hour;
 
   @override
   State<_ImportProposalEditor> createState() => _ImportProposalEditorState();
@@ -8842,10 +8859,19 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
     if (value != null) setState(() => _date = CivilDate.fromDateTime(value));
   }
 
+  String _formatTime(TimeOfDay time) => MaterialLocalizations.of(context)
+      .formatTimeOfDay(time, alwaysUse24HourFormat: widget.use24Hour);
+
   Future<void> _pickTime({required bool start}) async {
     final value = await showTimePicker(
       context: context,
       initialTime: start ? _start : _end,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          alwaysUse24HourFormat: widget.use24Hour,
+        ),
+        child: child!,
+      ),
     );
     if (value != null) setState(() => start ? _start = value : _end = value);
   }
@@ -9034,26 +9060,28 @@ class _ImportProposalEditorState extends State<_ImportProposalEditor> {
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Date'),
+                title: Text(widget.linkedDate == null ? 'Date' : 'Roster date'),
                 subtitle: Text(
-                  MaterialLocalizations.of(context).formatMediumDate(
-                    DateTime(_date.year, _date.month, _date.day),
+                  MaterialLocalizations.of(context).formatFullDate(
+                    (widget.linkedDate ?? _date).toDateTime(),
                   ),
                 ),
-                trailing: const Icon(Icons.edit_calendar_outlined),
-                onTap: _pickDate,
+                trailing: widget.linkedDate == null
+                    ? const Icon(Icons.edit_calendar_outlined)
+                    : null,
+                onTap: widget.linkedDate == null ? _pickDate : null,
               ),
               if (!_allDay) ...[
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Starts'),
-                  subtitle: Text(_start.format(context)),
+                  subtitle: Text(_formatTime(_start)),
                   onTap: () => _pickTime(start: true),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Ends'),
-                  subtitle: Text(_end.format(context)),
+                  subtitle: Text(_formatTime(_end)),
                   onTap: () => _pickTime(start: false),
                 ),
                 SwitchListTile(

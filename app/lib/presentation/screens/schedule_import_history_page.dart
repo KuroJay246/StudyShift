@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../data/schedule_import_history_repository.dart';
 import '../design/studyshift_spacing.dart';
+import '../schedule_format.dart';
 import '../widgets/local_load_error.dart';
 
 class ScheduleImportHistoryPage extends ConsumerWidget {
@@ -12,6 +13,8 @@ class ScheduleImportHistoryPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final history = ref.watch(scheduleImportHistoryProvider);
+    final use24Hour = history.asData?.value.isNotEmpty == true &&
+        preferenceUses24Hour(ref.watch(appPreferencesProvider).value, context);
     return Scaffold(
       appBar: AppBar(title: const Text('Import history')),
       body: history.when(
@@ -79,7 +82,7 @@ class ScheduleImportHistoryPage extends ConsumerWidget {
               ),
               const SizedBox(height: StudyShiftSpacing.x2),
               for (final entry in entries) ...[
-                _ImportHistoryCard(entry: entry),
+                _ImportHistoryCard(entry: entry, use24Hour: use24Hour),
                 const SizedBox(height: StudyShiftSpacing.x2),
               ],
             ],
@@ -91,17 +94,21 @@ class ScheduleImportHistoryPage extends ConsumerWidget {
 }
 
 class _ImportHistoryCard extends StatelessWidget {
-  const _ImportHistoryCard({required this.entry});
+  const _ImportHistoryCard({required this.entry, required this.use24Hour});
 
   final ScheduleImportHistoryEntry entry;
+  final bool use24Hour;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final local = entry.importedAt.toLocal();
-    final date = MaterialLocalizations.of(context).formatMediumDate(local);
-    final time = MaterialLocalizations.of(context)
-        .formatTimeOfDay(TimeOfDay.fromDateTime(local));
+    final localizations = MaterialLocalizations.of(context);
+    final date = localizations.formatShortDate(local);
+    final time = localizations.formatTimeOfDay(
+      TimeOfDay.fromDateTime(local),
+      alwaysUse24HourFormat: use24Hour,
+    );
     return Card(
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
