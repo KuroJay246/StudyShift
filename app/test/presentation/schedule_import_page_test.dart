@@ -932,12 +932,48 @@ END:VCALENDAR''';
       expect(tester.widget<FilledButton>(next).onPressed, isNull);
       final worker = find.byKey(const ValueKey('roster-staff-option-0'));
       final other = find.byKey(const ValueKey('roster-staff-option-1'));
+      // The source may contain a name on a line without reliable date
+      // columns. Finding text must never offer the line as an employee.
+      await tester.enterText(search, 'section0');
+      await tester.pumpAndSettle();
+      expect(find.text('Found in other text'), findsOneWidget);
+      expect(find.text(notes.first), findsOneWidget);
+      if (count > 1) expect(find.text(notes.last), findsNothing);
+      expect(worker, findsNothing);
+      expect(other, findsNothing);
+      expect(find.text('No rows match that search.'), findsNothing);
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      await tester.enterText(search, '');
+      await tester.pumpAndSettle();
+      expect(title, findsOneWidget);
+      expect(find.text('Found in other text'), findsNothing);
       await tester.enterText(search, 'Eximple   Worker');
       await tester.pumpAndSettle();
       expect(find.textContaining('Possible matches'), findsOneWidget);
       expect(worker, findsOneWidget);
       expect(other, findsOneWidget);
       expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      // Word boundaries and a single dropped or repeated glyph are common
+      // OCR errors. Suggestions must leave every source row unselected.
+      for (final query in [
+        'Exmple Worker',
+        'Exaample Worker',
+        'ExampleWorker',
+      ]) {
+        await tester.enterText(search, query);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Possible matches'),
+          findsOneWidget,
+          reason: query,
+        );
+        expect(worker, findsOneWidget, reason: query);
+        expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      }
+      await tester.enterText(search, 'Exmple Worrker');
+      await tester.pumpAndSettle();
+      expect(worker, findsNothing);
+      expect(other, findsNothing);
       await tester.enterText(search, 'Eximple Elsewhere');
       await tester.pumpAndSettle();
       expect(worker, findsNothing);

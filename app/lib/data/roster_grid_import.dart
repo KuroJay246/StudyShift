@@ -843,6 +843,7 @@ class RosterGridImportParser {
     r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?',
     caseSensitive: false,
   );
+  static final _staffLetterPattern = RegExp(r'\p{L}', unicode: true);
   static final _separatorsPattern = RegExp(r'[/|,;]');
   static const _maximumVisualColorChannelDifference = 8;
 
@@ -2821,7 +2822,7 @@ class RosterGridImportParser {
             .replaceAll(RegExp(r'[*†‡]+$'), '')
             .trim();
         if (word.isEmpty ||
-            (!RegExp(r'[A-Za-zÀ-ÿ]').hasMatch(word) &&
+            (!_staffLetterPattern.hasMatch(word) &&
                 !RegExp(r'^\d{2,}$').hasMatch(word))) {
           continue;
         }

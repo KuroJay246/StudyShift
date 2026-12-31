@@ -1842,6 +1842,35 @@ void main() {
     },
   );
 
+  test('retains non-Latin staff labels on the original review row', () {
+    const name = '测试 员工';
+    final table = parser
+        .detect([
+          ..._sampleGrid(),
+          const OcrTextToken(
+            text: name,
+            left: .02,
+            top: .35,
+            right: .11,
+            bottom: .37,
+            source: RecognitionSource.fullPageOcr,
+            confidence: .42,
+          ),
+          const OcrTextToken(
+            text: 'Q7',
+            left: .18,
+            top: .35,
+            right: .22,
+            bottom: .37,
+          ),
+        ])
+        .candidates
+        .single;
+    expect(table.rows.last.label, name);
+    expect(table.rows.last.labelNeedsReview, isTrue);
+    expect(table.rows.last.cells.first.text, 'Q7');
+  });
+
   test('keeps OCR names with unavailable confidence for review', () {
     final tokens = [
       ..._sampleGrid(),

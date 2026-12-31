@@ -489,6 +489,12 @@ class _OcrMatchResult {
   final bool ambiguous;
 }
 
+typedef _RosterStaffMatches = ({
+  List<(int, RosterGridRow)> rows,
+  bool suggested,
+  List<String> reviewHits,
+});
+
 enum _SmartImportStep {
   chooseFile,
   confirmDates,
@@ -566,6 +572,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   // In-memory only. This identifies the already open, fully scanned roster.
   String? _openRosterPdfDigest;
   String _rosterStaffSearch = '';
+  ({RosterGridCandidate table, String query, _RosterStaffMatches result})?
+  _lastStaffSearch;
   final GlobalKey _rosterDateCoverageKey = GlobalKey();
   final GlobalKey _unresolvedReviewKey = GlobalKey();
   final GlobalKey _correctedCellKey = GlobalKey();
@@ -841,6 +849,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _recognizedText = null;
     _sourceType = null;
     _rosterDetection = null;
+    _lastStaffSearch = null;
     _supplementalTimetablePreview = null;
     _rosterLegendDetection = null;
     _rosterLegendProposals = const [];
@@ -5773,13 +5782,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   // Suggestions belong to search only. They never resolve identity, pick a
   // row, change its evidence or influence coworker matching.
-  ({List<(int, RosterGridRow)> rows, bool suggested}) _visibleRosterStaffRows(
-    RosterGridCandidate table,
-  ) {
+  _RosterStaffMatches _visibleRosterStaffRows(RosterGridCandidate table) {
     final indexed = table.rows.indexed;
     if (_rosterStaffSearch.isEmpty) {
       final visible = _showAllRosterStaffRows ? indexed : indexed.take(6);
-      return (rows: visible.toList(growable: false), suggested: false);
+      _lastStaffSearch = null;
+      return (
+        rows: visible.toList(growable: false),
+        suggested: false,
+        reviewHits: const [],
+      );
+    }
+    // Selection and draft saves rebuild this screen. A new import or a name
+    // correction replaces the table, so only reuse this exact table/query.
+    final query = _rosterStaffSearch.toLowerCase();
+    final previous = _lastStaffSearch;
+    if (previous != null &&
+        identical(previous.table, table) &&
+        previous.query == query) {
+      return previous.result;
     }
     final separators = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
     List<String> words(String text) => text
@@ -5787,8 +5808,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .split(separators)
         .where((word) => word.isNotEmpty)
         .toList();
-    final query = _rosterStaffSearch.toLowerCase();
     final parts = words(query);
+    final compactQuery = parts.join();
     final matches = <(int, RosterGridRow)>[];
     final suggestions = <(int, RosterGridRow)>[];
     for (final entry in indexed) {
@@ -5797,36 +5818,70 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         matches.add(entry);
         continue;
       }
-      if (parts.length < 2) continue;
+      if (parts.isEmpty) continue;
       final available = words(label);
+      // A scanner can join a full name or split one word into fragments.
+      // Only compare the entire normalized spelling, never a substring.
+      final sameSpelling = compactQuery == available.join();
+      if (parts.length == 1) {
+        if (sameSpelling) suggestions.add(entry);
+        continue;
+      }
       final missing = [
         for (final part in parts)
           if (!available.remove(part)) part,
       ];
       if (missing.isEmpty) {
         matches.add(entry);
-      } else if (missing.length == 1 &&
-          parts.any((p) => p != missing.single && p.length >= 3) &&
-          available.any((word) => _oneLetterDifferent(missing.single, word))) {
+      } else if (sameSpelling ||
+          (missing.length == 1 &&
+              parts.any((p) => p != missing.single && p.length >= 3) &&
+              available.any(
+                (word) => _oneLetterDifferent(missing.single, word),
+              ))) {
         suggestions.add(entry);
       }
     }
-    if (matches.isEmpty && suggestions.isNotEmpty) {
-      return (rows: suggestions, suggested: true);
-    }
-    return (rows: matches, suggested: false);
+    final suggested = matches.isEmpty && suggestions.isNotEmpty;
+    // Plain text with no reliable cells stays outside the selection model.
+    final result = (
+      rows: suggested ? suggestions : matches,
+      suggested: suggested,
+      reviewHits: matches.isEmpty && !suggested
+          ? table.unmatchedTextRows
+                .where((line) => line.toLowerCase().contains(query))
+                .toList(growable: false)
+          : const <String>[],
+    );
+    _lastStaffSearch = (table: table, query: query, result: result);
+    return result;
   }
 
   bool _oneLetterDifferent(String query, String word) {
     final left = query.runes.toList();
     final right = word.runes.toList();
-    if (left.length < 4 || left.length != right.length) return false;
-    var changes = 0;
-    for (var i = 0; i < left.length; i++) {
-      if (left[i] != right[i]) changes++;
-      if (changes > 1) return false;
+    if (left.length < 4 ||
+        right.length < 4 ||
+        (left.length - right.length).abs() > 1) {
+      return false;
     }
-    return changes == 1;
+    // One substitution, insertion or omission, anchored by another exact
+    // word. Skip only the extra rune when the lengths differ.
+    var i = 0;
+    var j = 0;
+    var changed = false;
+    while (i < left.length && j < right.length) {
+      if (left[i] == right[j]) {
+        i++;
+        j++;
+      } else {
+        if (changed) return false;
+        changed = true;
+        if (left.length >= right.length) i++;
+        if (right.length >= left.length) j++;
+      }
+    }
+    return changed || left.length != right.length;
   }
 
   Future<void> _correctRosterStaffName(int rowIndex) async {
@@ -5897,12 +5952,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     });
   }
 
-  Widget _rosterUnmatchedText(List<String> lines) {
+  Widget _rosterUnmatchedText(List<String> lines, {bool found = false}) {
     // Unmatched OCR may contain a whole page, even as a single long line.
     // Keep the search and selection controls reachable without losing evidence.
-    const title = 'Other text found in the document';
-    final summary =
-        '${lines.length} ${lines.length == 1 ? 'line' : 'lines'} for review, separate from staff rows.';
+    final title = found
+        ? 'Found in other text'
+        : 'Other text found in the document';
+    final summary = found
+        ? 'No matching staff row. Check the original roster for dates and shifts. Clear search to see all lines.'
+        : '${lines.length} ${lines.length == 1 ? 'line' : 'lines'} for review, separate from staff rows.';
     if (lines.length <= 3 && lines.join().length <= 180) {
       return Card(
         child: Padding(
@@ -5927,7 +5985,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         key: ObjectKey(lines),
         shape: const Border(),
         collapsedShape: const Border(),
-        title: const Text(title),
+        initiallyExpanded: found,
+        title: Text(title),
         subtitle: Text(summary),
         childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
         children: [
@@ -5985,10 +6044,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               const SizedBox(height: 12),
               _NoticeCard(icon: Icons.error_outline, message: _error!),
             ],
-            if (table.unmatchedTextRows.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _rosterUnmatchedText(table.unmatchedTextRows),
-            ],
             const SizedBox(height: 14),
             TextField(
               key: const ValueKey('roster-staff-search'),
@@ -6017,6 +6072,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               }),
             ),
             const SizedBox(height: 8),
+            if (visible.reviewHits.isNotEmpty)
+              _rosterUnmatchedText(visible.reviewHits, found: true)
+            else if (table.unmatchedTextRows.isNotEmpty)
+              _rosterUnmatchedText(table.unmatchedTextRows),
             if (visible.suggested)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 8),
@@ -6067,7 +6126,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 ],
               ),
             ),
-            if (visible.rows.isEmpty)
+            if (visible.rows.isEmpty && visible.reviewHits.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Text('No rows match that search.'),
