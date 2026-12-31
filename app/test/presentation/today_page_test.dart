@@ -2148,6 +2148,9 @@ void main() {
             if (++requests == 1) {
               throw PlatformException(code: 'location_timeout');
             }
+            if (requests == 2) {
+              throw PlatformException(code: 'location_disabled');
+            }
             return _weatherReading(now);
           }),
         ],
@@ -2177,6 +2180,9 @@ void main() {
       await tester.tap(find.text('Location unavailable · Retry'));
       await tester.pumpAndSettle();
       expect(requests, 2);
+      await tester.tap(find.text('Location is off · Retry'));
+      await tester.pumpAndSettle();
+      expect(requests, 3);
       expect(find.textContaining('Location unavailable'), findsNothing);
       expect(
         find.bySemanticsLabel(RegExp('Swipe to change location')),
@@ -2197,7 +2203,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Open app settings'), findsOneWidget);
-      expect(requests, 3);
+      expect(requests, 4);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.byType(BottomSheet), findsNothing);
@@ -2206,7 +2212,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Local weather'), findsOneWidget);
       expect(find.text('Open app settings'), findsOneWidget);
-      expect(requests, 3);
+      expect(requests, 4);
       expect(tester.takeException(), isNull);
     },
   );

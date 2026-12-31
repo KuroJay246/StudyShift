@@ -578,6 +578,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                             );
                           }
                           return _WeatherUnavailableSummary(
+                            label: '${_locationErrorTitle(error)} · Retry',
                             onRetry: _invalidateWeatherReading,
                             onChoose: () => _openWeatherSettings(context),
                           );
@@ -588,7 +589,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                           );
                         }
                         return _WeatherUnavailableSummary(
-                          placeName: activeWeatherPlace?.name ?? 'Current area',
+                          label: 'Weather unavailable · '
+                              '${activeWeatherPlace?.name ?? 'Current area'}',
                           onRetry: _invalidateWeatherReading,
                           onChoose: () => _openWeatherSettings(context),
                         );
@@ -889,7 +891,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                   children: [
                     Text(
                       error is PlatformException
-                          ? 'Location unavailable'
+                          ? _locationErrorTitle(error)
                           : 'Weather unavailable',
                       style: Theme.of(sheet).textTheme.titleMedium,
                     ),
@@ -1325,14 +1327,17 @@ class _WeatherSetupSummary extends StatelessWidget {
   );
 }
 
+String _locationErrorTitle(PlatformException error) =>
+    error.code == 'location_disabled' ? 'Location is off' : 'Location unavailable';
+
 class _WeatherUnavailableSummary extends StatelessWidget {
   const _WeatherUnavailableSummary({
-    this.placeName,
+    required this.label,
     required this.onRetry,
     required this.onChoose,
   });
 
-  final String? placeName;
+  final String label;
   final VoidCallback onRetry;
   final VoidCallback onChoose;
 
@@ -1344,11 +1349,7 @@ class _WeatherUnavailableSummary extends StatelessWidget {
         child: TextButton.icon(
           onPressed: onRetry,
           icon: const Icon(Icons.refresh_rounded),
-          label: Text(
-            placeName == null
-                ? 'Location unavailable · Retry'
-                : 'Weather unavailable · $placeName',
-          ),
+          label: Text(label),
         ),
       ),
       IconButton(

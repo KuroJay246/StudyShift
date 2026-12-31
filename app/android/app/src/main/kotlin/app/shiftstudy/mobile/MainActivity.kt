@@ -1113,6 +1113,7 @@ class MainActivity : FlutterActivity() {
         weatherFixes.start(following, onError = { code ->
             val message = when (code) {
                 "location_permission_denied" -> "Approximate location permission was denied."
+                "location_disabled" -> "Location is off on this device."
                 "location_timeout" -> "Could not get a location fix. Choose a place manually."
                 "location_interrupted" -> "Location check interrupted."
                 else -> "A location fix is unavailable. Choose a place manually."
@@ -1130,6 +1131,10 @@ class MainActivity : FlutterActivity() {
             return
         }
         val manager = getSystemService(LOCATION_SERVICE) as LocationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !manager.isLocationEnabled) {
+            request.fail("location_disabled")
+            return
+        }
         val providers = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)

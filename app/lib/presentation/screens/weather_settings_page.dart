@@ -99,6 +99,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     if (error is! PlatformException) return null;
     return switch (error.code) {
       'location_permission_denied' => 'Allow approximate location for StudyShift in Android settings, then refresh.',
+      'location_disabled' =>
+        'Location is off. Turn it on and refresh, or choose a fixed place.',
       'location_timeout' =>
         'Location check timed out. If Location is on, refresh with StudyShift '
             'open or choose a fixed place.',
@@ -752,6 +754,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
             'Approximate location permission was denied. '
                 'You can choose a place manually.',
           'location_interrupted' => _locationInterrupted,
+          'location_disabled' => _locationGuidance(error)!,
           'location_unavailable' || 'location_timeout' =>
             'The device could not get a location fix. Check Location is on, '
                 'or choose a place manually.',
