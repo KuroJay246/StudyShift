@@ -190,6 +190,86 @@ void main() {
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
+  testWidgets('legacy partial shift needs review only for its source', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final proposals = [
+      {
+        'id': 'partial',
+        'code': 'T8',
+        'employer': 'Example',
+        'assignmentDetails': '1300-16O0 Dispatch',
+        'windows': [
+          {'start': 480, 'end': 720, 'endDayOffset': 0},
+        ],
+      },
+    ];
+    platformDraft[0] = jsonEncode({
+      'version': 1,
+      'state': {
+        'step': 'review',
+        'sourceName': 'second.pdf',
+        'sourceType': 'batch',
+        'rosterLegendProposalsBySource': {'first.pdf': proposals},
+        'rosterLegendConflictsBySource': {},
+        'rosterLegendConflictPeersBySource': {},
+        'rosterDateOverrides': {},
+        'manualSupervisorProfileChoices': {},
+        'rosterLegendProposals': proposals,
+        'rows': [
+          for (final file in ['first.pdf', 'second.pdf'])
+            {
+              'sourceName': file,
+              'included': true,
+              'proposal': {
+                'item': {
+                  'id': 'row-$file',
+                  'kind': 'work',
+                  'title': 'Shift from $file',
+                  'code': 'T8',
+                  'employerName': 'Example',
+                  'startDate': '2034-03-01',
+                  'intervals': [
+                    {'startMinute': 480, 'endMinute': 720},
+                  ],
+                },
+              },
+            },
+        ],
+      },
+    });
+    final first = find.widgetWithText(CheckboxListTile, 'Shift from first.pdf');
+    final other = find.widgetWithText(CheckboxListTile, 'Shift from second.pdf');
+    Future<void> resume() async {
+      await tester.pumpWidget(draftApp(database));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume import'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        first,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await resume();
+    expect(tester.widget<CheckboxListTile>(first).value, isFalse);
+    expect(tester.widget<CheckboxListTile>(other).value, isTrue);
+    await tester.ensureVisible(first);
+    await tester.pumpAndSettle();
+    await tester.tap(first);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await resume();
+    expect(tester.widget<CheckboxListTile>(first).value, isTrue);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
   testWidgets(
     'resumed code replacement requires review after a directory edit',
     (tester) async {

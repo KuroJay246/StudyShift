@@ -3456,6 +3456,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         for (final entry in proposedDefinitions)
           '${entry.employer.trim().toLowerCase()}|${entry.code.trim().toUpperCase()}',
       };
+      // A partially read time can still produce a usable first interval.
+      // Review its dependent changes just like the new Directory definition.
+      final uncertainDefinitionIds = {
+        for (final entry in proposedDefinitions)
+          if (!_rosterLegendParser.isSafeToPreselect(entry)) entry.id,
+      };
       final legendsForDrafts = [
         for (final saved in legends)
           if (!replacingCodeKeys.contains(
@@ -3592,6 +3598,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
           continue;
         }
+        final canPreselect =
+            !_visualVerificationIncomplete &&
+            !uncertainDefinitionIds.contains(legend.id);
         final nonTimedCategory = nonTimedRosterCategory(legend);
         if (legend.timeWindows.isEmpty && nonTimedCategory == null) {
           unresolved.add(
@@ -3750,7 +3759,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 rosterOccurrenceDate: evidence.isEmpty
                     ? null
                     : existing.startDate,
-                included: coworkerOnly && !_visualVerificationIncomplete,
+                included: coworkerOnly && canPreselect,
                 coworkerOnly: coworkerOnly,
                 sourceName: _sourceName,
               ),
@@ -3770,7 +3779,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         proposals.add(
           reviewRow.copyWith(
             included:
-                !_visualVerificationIncomplete &&
+                canPreselect &&
                 (reviewRow.existing == null || reviewRow.coworkerOnly) &&
                 !reviewRow.ambiguousMatch,
           ),
@@ -3847,7 +3856,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _selectedRosterLegendIds = {
           ...retainedSelections,
           ...proposedDefinitions
-              .where(_rosterLegendParser.isSafeToPreselect)
+              .where((entry) => !uncertainDefinitionIds.contains(entry.id))
               .where((entry) => _changedSavedAssignment(entry, legends) == null)
               .map((entry) => entry.id),
         };
@@ -6832,7 +6841,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   if (hasAmbiguousOcrTime)
                     const ListTile(
                       leading: Icon(Icons.schedule_outlined),
-                      title: Text('Some scanned code times need verification.'),
+                      title: Text(
+                        'Check unclear code times before selecting affected '
+                        'shifts or coworker updates.',
+                      ),
                     ),
                   for (final notice in _notices)
                     ListTile(
@@ -7698,6 +7710,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'step': _step.name,
     'addShiftReminders': _addShiftReminders,
     'visualVerificationIncomplete': _visualVerificationIncomplete,
+    'checkedLegendDependencies': true,
     'sourceName': _sourceName,
     'recognizedText': _recognizedText,
     'sourceType': _sourceType?.name,
@@ -7978,6 +7991,36 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterLegendProposals = _draftList(state['rosterLegendProposals'])
         .map((value) => _decodeLegend(_draftMap(value)))
         .toList();
+    // Older previews selected shifts even when their scanned time was
+    // uncertain. Keep edits, but require a fresh selection in that file.
+    if (state['checkedLegendDependencies'] != true) {
+      final uncertain = {
+        for (final source in _rosterLegendProposalsBySource.entries)
+          for (final legend in source.value)
+            if (!_rosterLegendParser.isSafeToPreselect(legend))
+              (
+                source.key,
+                _rosterEmployerKey(legend.employer),
+                legend.code.trim().toUpperCase(),
+              ),
+      };
+      if (uncertain.isNotEmpty) {
+        _rows = _rows.map((row) {
+          final item = row.proposal.item;
+          final key = (
+            row.effectiveSourceName ?? _sourceName,
+            _rosterEmployerKey(item.employerName),
+            item.code?.trim().toUpperCase(),
+          );
+          if (row.included &&
+              item.kind == ScheduleKind.work &&
+              uncertain.contains(key)) {
+            return row.copyWith(included: false);
+          }
+          return row;
+        }).toList();
+      }
+    }
     _recheckReplacements(
       _selectedRosterLegendIds,
       state['reviewedReplacements'],

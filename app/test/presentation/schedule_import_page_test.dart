@@ -4867,6 +4867,7 @@ Taylor Reed
     bool undated = false,
     bool previousWeek = false,
     bool firstDayOff = false,
+    String hours = '0630-0930/1200-1600',
   }) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
@@ -4939,7 +4940,7 @@ Taylor Reed
         'page': 0,
       },
       {
-        'text': sameTimeDepartments ? '0630-0930 病棟' : '0630-0930/1200-1600',
+        'text': sameTimeDepartments ? '0630-0930 病棟' : hours,
         'left': .67,
         'top': .34,
         'right': .78,
@@ -5044,6 +5045,31 @@ Taylor Reed
     await showBuildRosterReview(tester);
     return database;
   }
+
+  testWidgets('damaged legend cannot silently save a partial shift', (
+    tester,
+  ) async {
+    final database = await reviewQ7Roster(
+      tester,
+      conflict: false,
+      firstDayOff: true,
+      hours: '0800-1200 1300-16O0 Dispatch',
+    );
+    await openImportSection(tester, 'smart-import-group-codes');
+    final code = find.widgetWithText(CheckboxListTile, 'Q7');
+    expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await ensureImportListVisible(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final items = await ScheduleRepository(database).getItems();
+    expect(items.map((item) => item.code), ['OFF', 'OFF']);
+    final saved = await WorkCodeLegendRepository(database).getItems();
+    final original = saved.singleWhere(
+      (item) => item.code == 'Q7' && item.employer == 'Synthetic employer',
+    );
+    expect(original.id, 'saved-q7-definition');
+  });
 
   Future<void> openQ7Choices(WidgetTester tester) async {
     expect(find.textContaining('1 shift needs review'), findsOneWidget);
