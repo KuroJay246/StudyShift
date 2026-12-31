@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,19 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/platform/local_pdf_text_extractor.dart';
+
+// Count source reads instead of relying on wall time or a particular machine.
+class _CountedTokens extends UnmodifiableListView<OcrTextToken> {
+  _CountedTokens(super.source);
+
+  int reads = 0;
+
+  @override
+  OcrTextToken operator [](int index) {
+    reads++;
+    return super[index];
+  }
+}
 
 void main() {
   test('merges duplicate PDF and Android text without repeating the page', () {
@@ -457,6 +471,33 @@ void main() {
     );
 
     expect(merged, hasLength(3));
+  });
+
+  test('dense repeated codes only compare nearby PDF rows', () {
+    const count = 128;
+    OcrTextToken token(int row, {required bool printed}) => OcrTextToken(
+      text: 'R7',
+      left: .25,
+      right: .31,
+      top: (row + .1) / count,
+      bottom: (row + .8) / count,
+      source: printed ? RecognitionSource.pdfText : RecognitionSource.regionOcr,
+      observationId: printed ? 'pdf-$row' : 'scan-$row',
+    );
+    final printed = _CountedTokens([
+      for (var i = count - 1; i >= 0; i--) token(i, printed: true),
+    ]);
+    final merged = mergePdfTextAndOcrTokens(
+      textLayerTokens: printed,
+      ocrTokens: [for (var i = 0; i < count; i++) token(i, printed: false)],
+    );
+    expect(merged, hasLength(count));
+    for (final (index, token) in merged.indexed) {
+      final row = count - 1 - index;
+      expect(token.observationId, 'pdf-$row');
+      expect(token.corroboratingObservations.single.observationId, 'scan-$row');
+    }
+    expect(printed.reads, lessThan(count * 8));
   });
 
   test('extracts selectable PDF text with positioned tokens locally', () async {

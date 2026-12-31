@@ -34,42 +34,60 @@ List<OcrTextToken> mergePdfTextAndOcrTokens({
   required List<OcrTextToken> textLayerTokens,
   required List<OcrTextToken> ocrTokens,
 }) {
-  final pdfByPageAndText = <(int, String), List<int>>{};
+  final pdfByPageAndText = <(int, String), List<({double y, int index})>>{};
   for (var index = 0; index < textLayerTokens.length; index++) {
     final token = textLayerTokens[index];
     final text = token.text.trim();
-    if (text.isEmpty) continue;
-    pdfByPageAndText.putIfAbsent((token.page, text), () => []).add(index);
+    if (text.isEmpty || !_hasValidNormalizedBounds(token)) continue;
+    pdfByPageAndText.putIfAbsent((token.page, text), () => []).add((
+      y: token.centerY,
+      index: index,
+    ));
+  }
+  for (final entries in pdfByPageAndText.values) {
+    if (entries.length > 1) entries.sort((a, b) => a.y.compareTo(b.y));
   }
 
-  final pdfCandidatesByOcr = List.generate(ocrTokens.length, (_) => <int>[]);
-  final ocrCandidatesByPdf = List.generate(
-    textLayerTokens.length,
-    (_) => <int>[],
-  );
+  // Only one-to-one observations can corroborate a cell. Counts preserve
+  // ambiguous relationships without storing every pair of duplicate boxes.
+  final pdfMatches = List.filled(ocrTokens.length, 0);
+  final ocrMatches = List.filled(textLayerTokens.length, 0);
+  final matchedPdf = List.filled(ocrTokens.length, 0);
   for (var ocrIndex = 0; ocrIndex < ocrTokens.length; ocrIndex++) {
     final ocr = ocrTokens[ocrIndex];
     if (ocr.text.trim().isEmpty || !_hasValidNormalizedBounds(ocr)) continue;
     final candidates = pdfByPageAndText[(ocr.page, ocr.text.trim())];
     if (candidates == null) continue;
-    for (final pdfIndex in candidates) {
-      final pdf = textLayerTokens[pdfIndex];
-      if (!_hasValidNormalizedBounds(pdf) ||
-          !_areDuplicateObservations(pdf, ocr)) {
+    // The existing 85% PDF-area overlap requires its vertical midpoint
+    // inside the OCR box. Find that range before testing exact geometry.
+    var low = 0;
+    var high = candidates.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (candidates[mid].y < ocr.top) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    for (var i = low; i < candidates.length; i++) {
+      final entry = candidates[i];
+      if (entry.y > ocr.bottom) break;
+      if (!_areDuplicateObservations(textLayerTokens[entry.index], ocr)) {
         continue;
       }
-      pdfCandidatesByOcr[ocrIndex].add(pdfIndex);
-      ocrCandidatesByPdf[pdfIndex].add(ocrIndex);
+      pdfMatches[ocrIndex]++;
+      ocrMatches[entry.index]++;
+      matchedPdf[ocrIndex] = entry.index;
     }
   }
 
   final confirmedDuplicates = <int>{};
   final confirmedOcrByPdf = <int, List<int>>{};
-  for (var ocrIndex = 0; ocrIndex < pdfCandidatesByOcr.length; ocrIndex++) {
-    final pdfCandidates = pdfCandidatesByOcr[ocrIndex];
-    if (pdfCandidates.length != 1) continue;
-    final pdfIndex = pdfCandidates.single;
-    if (ocrCandidatesByPdf[pdfIndex].length == 1) {
+  for (var ocrIndex = 0; ocrIndex < ocrTokens.length; ocrIndex++) {
+    if (pdfMatches[ocrIndex] != 1) continue;
+    final pdfIndex = matchedPdf[ocrIndex];
+    if (ocrMatches[pdfIndex] == 1) {
       confirmedDuplicates.add(ocrIndex);
       confirmedOcrByPdf.putIfAbsent(pdfIndex, () => []).add(ocrIndex);
     }
