@@ -199,6 +199,26 @@ class WeatherFixTest {
     }
 
     @Test
+    fun slowNetworkFixFitsInsideSharedDeadlineWhenFusedStalls() {
+        // Synthetic clock. Fused never answers, network takes 6.8 seconds.
+        val replies = mutableListOf<String>()
+        var stops = 0
+        val request = WeatherFixRequest { replies.add(it) }
+        val events = sortedMapOf<Long, () -> Unit>()
+        events[WeatherFixRequest.TIMEOUT_MS] = { request.fail("location_timeout") }
+        events[WeatherFixRequest.NETWORK_START_MS] = { request.onSlowFix { true } }
+        request.start(stop = { stops++ }, fallback = {
+            events[WeatherFixRequest.NETWORK_START_MS + 6_800L] = {
+                if (request.takeFix()) request.finish { replies.add("network") }
+            }
+        }) {}
+        while (events.isNotEmpty()) events.remove(events.firstKey())!!.invoke()
+        assertEquals(12_000L, WeatherFixRequest.TIMEOUT_MS)
+        assertEquals(1, stops)
+        assertEquals(listOf("network"), replies)
+    }
+
+    @Test
     fun slowProviderHandsOffOnlyOnceBeforeAbsoluteTimeout() {
         val errors = mutableListOf<String>()
         var alternatives = 0

@@ -1264,8 +1264,8 @@ class MainActivity : FlutterActivity() {
                     return@start
                 }
                 // Both providers share a single twelve-second deadline.
-                locationHandler.postDelayed(timeout, 12_000)
-                if (fallback != null) locationHandler.postDelayed(slowFix, 7_000)
+                locationHandler.postDelayed(timeout, WeatherFixRequest.TIMEOUT_MS)
+                if (fallback != null) locationHandler.postDelayed(slowFix, WeatherFixRequest.NETWORK_START_MS)
                 query(provider)
             }
             return

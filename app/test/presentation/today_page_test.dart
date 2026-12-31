@@ -1977,6 +1977,17 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(weatherLoads, 2, reason: 'Resume refreshes are throttled.');
+
+    // A clock correction must not suppress forecasts until the old time.
+    now = now.subtract(const Duration(hours: 2));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(weatherLoads, 3);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(weatherLoads, 3, reason: 'Only rebase once after a correction.');
   });
 
   testWidgets('Today pull to refresh reloads weather and schedule', (
@@ -2042,6 +2053,7 @@ void main() {
       final now = DateTime(2034, 3, 3, 18);
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       var requests = 0;
+      var denied = false;
       final container = ProviderContainer(
         overrides: [
           scheduleDatabaseProvider.overrideWith((ref) {
@@ -2056,6 +2068,10 @@ void main() {
             ),
           ),
           weatherReadingProvider.overrideWith((_) async {
+            if (denied) {
+              requests++;
+              throw PlatformException(code: 'location_permission_denied');
+            }
             if (++requests == 1) {
               throw PlatformException(code: 'location_timeout');
             }
@@ -2093,6 +2109,16 @@ void main() {
         find.bySemanticsLabel(RegExp('Swipe to change location')),
         findsNothing,
       );
+      // A revoked permission cannot be repaired by retrying the same fix.
+      denied = true;
+      container.invalidate(weatherReadingProvider);
+      await tester.pumpAndSettle();
+      expect(find.text('Location unavailable · Retry'), findsNothing);
+      await tester.tap(find.text('Manage location access'));
+      await tester.pumpAndSettle();
+      expect(find.text('Local weather'), findsOneWidget);
+      expect(find.text('Open app settings'), findsOneWidget);
+      expect(requests, 3);
       expect(tester.takeException(), isNull);
     },
   );

@@ -74,6 +74,12 @@ internal class WeatherFixLifecycle {
 
 /** One main-thread request, including its optional asynchronous area lookup. */
 internal class WeatherFixRequest(private val onError: (String) -> Unit) {
+    companion object {
+        const val TIMEOUT_MS = 12_000L
+        // Give fused a head start, but leave eight seconds for a cold network fix.
+        const val NETWORK_START_MS = 4_000L
+    }
+
     private var stopUpdates: (() -> Unit)? = null
     private var finished = false
 

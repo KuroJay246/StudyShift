@@ -186,7 +186,10 @@ class _TodayPageState extends ConsumerState<TodayPage>
       _lastWeatherRefreshAttempt = now;
       return;
     }
-    if (now.difference(lastAttempt) < _weatherRefreshInterval) return;
+    // Rebase a future timestamp after a wall-clock correction. The next
+    // refresh still observes the normal interval from the corrected time.
+    final elapsed = now.difference(lastAttempt);
+    if (!elapsed.isNegative && elapsed < _weatherRefreshInterval) return;
     _invalidateWeatherReading();
   }
 
@@ -559,6 +562,13 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       loading: () => const _WeatherLoadingSummary(),
                       error: (error, _) {
                         if (following && error is PlatformException) {
+                          if (error.code == 'location_permission_denied') {
+                            return TextButton.icon(
+                              onPressed: () => _openWeatherSettings(context),
+                              icon: const Icon(Icons.location_off_outlined),
+                              label: const Text('Manage location access'),
+                            );
+                          }
                           return _WeatherUnavailableSummary(
                             onRetry: _invalidateWeatherReading,
                             onChoose: () => _openWeatherSettings(context),
