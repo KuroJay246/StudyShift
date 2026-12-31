@@ -29,6 +29,72 @@ void main() {
   const channel = MethodChannel('app.shiftstudy/backup');
   const resetChannel = MethodChannel('app.shiftstudy/app_state_reset');
 
+  testWidgets(
+    'rapid backup confirmation taps cannot dismiss the page underneath',
+    (tester) async {
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+          child: MaterialApp(
+            home: const Scaffold(body: Text('Data settings')),
+            initialRoute: '/backup',
+            routes: {'/backup': (_) => const BackupRestorePage()},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Create backup'));
+      await tester.pumpAndSettle();
+      final cancel = tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
+          .onPressed!;
+      cancel();
+      cancel();
+      await tester.pumpAndSettle();
+      expect(find.byType(BackupRestorePage), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing);
+    },
+  );
+
+  testWidgets('rapid backup picker taps open once and a cancel permits retry', (
+    tester,
+  ) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final pending = Completer<Uint8List?>();
+    var opens = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'openBackup') return null;
+      opens++;
+      return pending.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+        child: const MaterialApp(home: BackupRestorePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final choose = find.text('Choose backup file');
+    await tester.ensureVisible(choose);
+    await tester.pumpAndSettle();
+    await tester.tap(choose);
+    await tester.tap(choose);
+    await tester.pump();
+    expect(opens, 1);
+    pending.complete(null);
+    await tester.pumpAndSettle();
+    await tester.tap(choose);
+    await tester.pumpAndSettle();
+    expect(opens, 2);
+    expect(find.byType(TextFormField), findsNothing);
+  });
+
   testWidgets('missing employers can be filled without restoring a schedule', (
     tester,
   ) async {
@@ -1093,8 +1159,12 @@ void main() {
         .getItems();
     expect(preservedDuringCleanup.map((item) => item.id), [event.id]);
 
+    // The page can be removed while native cleanup is running. A confirmed
+    // reset must finish in the app's provider scope even without its route.
+    await tester.pumpWidget(const SizedBox.shrink());
     finishReminderCleanup.complete();
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
     expect(
       await container.read(scheduleRepositoryProvider).getItems(),
       isEmpty,

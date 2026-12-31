@@ -16,6 +16,14 @@ import '../design/studyshift_spacing.dart';
 
 enum _RestoreChoice { merge, replace, linkEmployers }
 
+// A second activation during a dialog's exit animation must not pop the
+// backup page or another confirmation that has just opened.
+void _closeDialog<T>(BuildContext context, [T? result]) {
+  if (context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+    Navigator.pop(context, result);
+  }
+}
+
 class BackupRestorePage extends ConsumerStatefulWidget {
   const BackupRestorePage({super.key});
 
@@ -28,6 +36,9 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
   final _codec = const ScheduleBackupCodec();
   final _files = const ScheduleBackupFileBridge();
   bool _working = false;
+  bool _committing = false;
+  bool get _canBegin =>
+      mounted && !_working && ModalRoute.of(context)?.isCurrent == true;
   String? _message;
   bool _messageIsError = false;
   ScheduleBackupMetadata? _backupMetadata;
@@ -146,6 +157,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
   }
 
   Future<void> _createBackup() async {
+    if (!_canBegin) return;
     final passphrase = await _askForPassphrase(confirm: true);
     if (passphrase == null || !mounted) return;
     setState(() {
@@ -157,6 +169,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         ref.read(scheduleDatabaseProvider),
         passphrase: passphrase,
       );
+      if (!mounted) return;
       final now = DateTime.now();
       final saved = await _files.save(
         bytes,
@@ -192,6 +205,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
   }
 
   Future<void> _restoreBackup() async {
+    if (!_canBegin) return;
     setState(() {
       _working = true;
       _message = null;
@@ -214,7 +228,8 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       final backup = await _codec.decode(bytes, passphrase: passphrase);
       if (!mounted) return;
       const service = ScheduleBackupRestoreService();
-      final database = ref.read(scheduleDatabaseProvider);
+      final scope = ProviderScope.containerOf(context, listen: false);
+      final database = scope.read(scheduleDatabaseProvider);
       List<ScheduleItem> links;
       try {
         links = await service.missingEmployers(database, backup);
@@ -246,27 +261,28 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       if (choice == null || !mounted) return;
       if (choice == _RestoreChoice.linkEmployers) {
         if (await _confirmLinks(links) != true || !mounted) return;
+        setState(() => _committing = true);
         await service.linkMissingEmployers(database, backup, links);
-        if (!mounted) return;
-        ref.invalidate(scheduleItemsProvider);
-        ref.invalidate(workOccurrenceCoworkersProvider);
+        scope.invalidate(scheduleItemsProvider);
+        scope.invalidate(workOccurrenceCoworkersProvider);
         _showMessage(
           'Employer links updated for ${links.length} ${links.length == 1 ? "shift" : "shifts"}.',
         );
         return;
       }
-      final result = await const ScheduleBackupRestoreService().restore(
-        ref.read(scheduleDatabaseProvider),
+      setState(() => _committing = true);
+      final result = await service.restore(
+        database,
         backup,
         replaceExisting: choice == _RestoreChoice.replace,
       );
-      ref.invalidate(scheduleItemsProvider);
-      ref.invalidate(workCodeLegendsProvider);
-      ref.invalidate(academicTermsProvider);
-      ref.invalidate(supervisorProfilesProvider);
-      ref.invalidate(workOvertimeAdjustmentsProvider);
-      ref.invalidate(workOccurrenceCoworkersProvider);
-      ref.invalidate(workSessionsProvider);
+      scope.invalidate(scheduleItemsProvider);
+      scope.invalidate(workCodeLegendsProvider);
+      scope.invalidate(academicTermsProvider);
+      scope.invalidate(supervisorProfilesProvider);
+      scope.invalidate(workOvertimeAdjustmentsProvider);
+      scope.invalidate(workOccurrenceCoworkersProvider);
+      scope.invalidate(workSessionsProvider);
       if (mounted) {
         final count = backup.hourDocuments.map((doc) => doc.id).toSet().length;
         final detail = count == 0
@@ -277,11 +293,20 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
     } on Object catch (error) {
       if (mounted) _showMessage(_safeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _working = false);
+      _finishOperation();
     }
   }
 
+  void _finishOperation() {
+    if (!mounted) return;
+    setState(() {
+      _working = false;
+      _committing = false;
+    });
+  }
+
   Future<void> _resetAppData() async {
+    if (!_canBegin) return;
     final firstConfirmation = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -291,11 +316,11 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         ),
         title: const Text('Reset StudyShift?'),
         content: const Text(
-            'This permanently clears your StudyShift schedule, hour records and revisions, pay profiles and assignments, overtime, coworkers, shift codes, supervisors, terms, import history, preferences and widget settings. Android permission grants, home-screen widget placements, Clock and Calendar entries, and backup files you saved are kept. Create a backup first if you may need this data.',
+          'This permanently clears your StudyShift schedule, hour records and revisions, pay profiles and assignments, overtime, coworkers, shift codes, supervisors, terms, import history, preferences and widget settings. Android permission grants, home-screen widget placements, Clock and Calendar entries, and backup files you saved are kept. Create a backup first if you may need this data.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => _closeDialog(context, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
@@ -303,7 +328,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
               backgroundColor: Theme.of(context).colorScheme.error,
               foregroundColor: Theme.of(context).colorScheme.onError,
             ),
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => _closeDialog(context, true),
             child: const Text('Continue'),
           ),
         ],
@@ -316,21 +341,30 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       builder: (context) => const _FactoryResetConfirmDialog(),
     );
     if (confirmed != true || !mounted) return;
+    // A confirmed reset belongs to the live app scope, even if navigation
+    // removes this route while Android is clearing the app's own reminders.
+    final scope = ProviderScope.containerOf(context, listen: false);
     setState(() {
       _working = true;
+      _committing = true;
       _message = null;
     });
     var existingSchedule = const <ScheduleItem>[];
     var scheduleSnapshotLoaded = false;
     var nativeSettingsCleared = false;
-    var reminderCleanupStarted = false;
+    var cleaningReminders = false;
     var scheduleDataCleared = false;
     try {
-      existingSchedule = await ref.read(scheduleRepositoryProvider).getItems();
+      existingSchedule = await scope
+          .read(scheduleRepositoryProvider)
+          .getItems();
       scheduleSnapshotLoaded = true;
       final nativeStateCleared = await const AppOwnedStateResetBridge().clear();
       if (!nativeStateCleared) {
-        final remindersRestored = await _resyncReminders(existingSchedule);
+        final remindersRestored = await _resyncReminders(
+          scope,
+          existingSchedule,
+        );
         if (mounted) {
           _showMessage(
             remindersRestored
@@ -342,20 +376,22 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         return;
       }
       nativeSettingsCleared = true;
-      reminderCleanupStarted = true;
-      await ref
+      cleaningReminders = true;
+      await scope
           .read(localReminderServiceProvider)
           .reconcile(const <ScheduleItem>[]);
-      await ref.read(scheduleDatabaseProvider).resetLocalData();
+      cleaningReminders = false;
+      await scope.read(scheduleDatabaseProvider).resetLocalData();
       scheduleDataCleared = true;
-      ref.invalidate(appPreferencesProvider);
-      ref.invalidate(scheduleItemsProvider);
-      ref.invalidate(workCodeLegendsProvider);
-      ref.invalidate(supervisorProfilesProvider);
-      ref.invalidate(workOvertimeAdjustmentsProvider);
-      ref.invalidate(workOccurrenceCoworkersProvider);
-      ref.invalidate(academicTermsProvider);
-      ref.invalidate(scheduleImportHistoryProvider);
+      scope.invalidate(appPreferencesProvider);
+      scope.invalidate(scheduleItemsProvider);
+      scope.invalidate(workCodeLegendsProvider);
+      scope.invalidate(supervisorProfilesProvider);
+      scope.invalidate(workOvertimeAdjustmentsProvider);
+      scope.invalidate(workOccurrenceCoworkersProvider);
+      scope.invalidate(workSessionsProvider);
+      scope.invalidate(academicTermsProvider);
+      scope.invalidate(scheduleImportHistoryProvider);
       if (mounted) {
         _showMessage(
           'StudyShift data and settings were reset. Home-screen widgets remain in place with default settings. Android permissions, external calendar entries and saved backup files were kept.',
@@ -365,12 +401,12 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       final remindersRestored =
           scheduleSnapshotLoaded &&
           !scheduleDataCleared &&
-          await _resyncReminders(existingSchedule);
+          await _resyncReminders(scope, existingSchedule);
       if (mounted) {
         final message = switch ((
           scheduleSnapshotLoaded,
           nativeSettingsCleared,
-          reminderCleanupStarted,
+          cleaningReminders,
           scheduleDataCleared,
           remindersRestored,
         )) {
@@ -387,13 +423,16 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         _showMessage(message, isError: true);
       }
     } finally {
-      if (mounted) setState(() => _working = false);
+      _finishOperation();
     }
   }
 
-  Future<bool> _resyncReminders(List<ScheduleItem> schedule) async {
+  Future<bool> _resyncReminders(
+    ProviderContainer scope,
+    List<ScheduleItem> schedule,
+  ) async {
     try {
-      await ref.read(localReminderServiceProvider).reconcile(schedule);
+      await scope.read(localReminderServiceProvider).reconcile(schedule);
       return true;
     } on Object {
       return false;
@@ -446,11 +485,11 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context, false),
+          onPressed: () => _closeDialog(context, false),
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(context, true),
+          onPressed: () => _closeDialog(context, true),
           child: Text(
             shifts.map((s) => s.employerName).toSet().length == 1
                 ? 'Link employer'
@@ -524,7 +563,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
             if (canLink)
               OutlinedButton.icon(
                 onPressed: () =>
-                    Navigator.pop(context, _RestoreChoice.linkEmployers),
+                    _closeDialog(context, _RestoreChoice.linkEmployers),
                 icon: const Icon(Icons.link_rounded),
                 label: const Text('Review missing employers'),
               ),
@@ -532,18 +571,18 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => _closeDialog(context),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, _RestoreChoice.merge),
+            onPressed: () => _closeDialog(context, _RestoreChoice.merge),
             child: const Text('Merge schedules'),
           ),
           TextButton(
             style: TextButton.styleFrom(
               foregroundColor: Theme.of(context).colorScheme.error,
             ),
-            onPressed: () => Navigator.pop(context, _RestoreChoice.replace),
+            onPressed: () => _closeDialog(context, _RestoreChoice.replace),
             child: const Text('Replace schedule'),
           ),
         ],
@@ -552,6 +591,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
   );
 
   void _showMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
     setState(() {
       _message = message;
       _messageIsError = isError;
@@ -574,10 +614,16 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !_committing, child: _page(context));
+
+  Widget _page(BuildContext context) {
     final palette = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Backup & restore')),
+      appBar: AppBar(
+        automaticallyImplyLeading: !_committing,
+        title: const Text('Backup & restore'),
+      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [
@@ -748,7 +794,7 @@ class _FactoryResetConfirmDialogState
     ),
     actions: [
       TextButton(
-        onPressed: () => Navigator.pop(context, false),
+        onPressed: () => _closeDialog(context, false),
         child: const Text('Cancel'),
       ),
       FilledButton(
@@ -757,7 +803,7 @@ class _FactoryResetConfirmDialogState
           foregroundColor: Theme.of(context).colorScheme.onError,
         ),
         onPressed: _confirmation.text == 'StudyShift'
-            ? () => Navigator.pop(context, true)
+            ? () => _closeDialog(context, true)
             : null,
         child: const Text('Reset permanently'),
       ),
@@ -815,7 +861,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
             },
             onFieldSubmitted: (_) {
               if (!widget.confirm && _formKey.currentState!.validate()) {
-                Navigator.pop(context, _passphrase.text);
+                _closeDialog(context, _passphrase.text);
               }
             },
           ),
@@ -834,7 +880,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
                   : null,
               onFieldSubmitted: (_) {
                 if (_formKey.currentState!.validate()) {
-                  Navigator.pop(context, _passphrase.text);
+                  _closeDialog(context, _passphrase.text);
                 }
               },
             ),
@@ -844,13 +890,13 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
     ),
     actions: [
       TextButton(
-        onPressed: () => Navigator.pop(context),
+        onPressed: () => _closeDialog(context),
         child: const Text('Cancel'),
       ),
       FilledButton(
         onPressed: () {
           if (_formKey.currentState!.validate()) {
-            Navigator.pop(context, _passphrase.text);
+            _closeDialog(context, _passphrase.text);
           }
         },
         child: Text(widget.confirm ? 'Create encrypted file' : 'Unlock'),
