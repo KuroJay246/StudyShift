@@ -639,6 +639,7 @@ class RosterGridRow {
     required this.cells,
     this.rowId = '',
     this.staffId,
+    this.staffIdReadings = const [],
     this.markers = const [],
     this.labelNeedsReview = false,
     this.nameObservations = const [],
@@ -653,9 +654,12 @@ class RosterGridRow {
   /// never from a recognized or user-corrected name.
   final String rowId;
 
-  /// Literal identifier from an explicit structured staff column. Scope this
+  /// Literal identifier from an explicit staff column. Scope this
   /// to the employer. Never infer it from a name, row number or OCR geometry.
   final String? staffId;
+
+  /// Unresolved literal readings. Never use these alternatives as match keys.
+  final List<String> staffIdReadings;
   final String label;
   final List<RosterGridCell> cells;
   final List<String> markers;
@@ -2361,6 +2365,93 @@ class RosterGridImportParser {
     return ids.length == 1 ? ids.single : null;
   }
 
+  // Only isolate a positioned ID column when the entire non-date header
+  // consists of two distinct, explicitly named fields.
+  ({double left, double right})? _positionedIdBand(
+    List<OcrTextToken> header,
+    double boundary,
+  ) {
+    final words = header.where((t) => t.centerX <= boundary).toList()
+      ..sort((a, b) => a.left.compareTo(b.left));
+    if (words.any(
+      (t) =>
+          t.hasUncertainOcrEvidence ||
+          !_preciseIdBounds(RecognitionObservationEvidence.fromToken(t)) ||
+          t.corroboratingObservations.any(
+            (other) =>
+                other.text.trim().toLowerCase() != t.text.trim().toLowerCase(),
+          ),
+    )) {
+      return null;
+    }
+    final id = RegExp(r'^(employee|staff|worker|person) (id|number|no\.?)$');
+    final name = RegExp(r'^((employee|staff|worker|person) )?name$');
+    String label(Iterable<OcrTextToken> tokens) => tokens
+        .map((t) => t.text.trim().toLowerCase())
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ');
+    for (var i = 1; i < words.length; i++) {
+      final end = words[i - 1].right;
+      final start = words[i].left;
+      if (end >= start) continue;
+      final split = (end + start) / 2;
+      final first = label(words.take(i)), second = label(words.skip(i));
+      if (id.hasMatch(first) && name.hasMatch(second)) {
+        return (left: 0.0, right: split);
+      }
+      if (name.hasMatch(first) && id.hasMatch(second)) {
+        return (left: split, right: boundary);
+      }
+    }
+    return null;
+  }
+
+  bool _preciseIdBounds(RecognitionObservationEvidence e) =>
+      e.left < e.right &&
+      e.top < e.bottom &&
+      (e.isOcr &&
+              e.geometryOrigin == RecognitionGeometryOrigin.ocrElementBounds ||
+          e.source == RecognitionSource.pdfText &&
+              const {
+                RecognitionGeometryOrigin.pdfCharacterBounds,
+                RecognitionGeometryOrigin.pdfWordBounds,
+              }.contains(e.geometryOrigin));
+
+  bool _corroboratedId(
+    Iterable<OcrTextToken> values,
+    ({double left, double right}) band,
+  ) {
+    final token = values.first;
+    if (values.any((t) => t.hasUncertainOcrEvidence) ||
+        !RegExp(
+          r'^[\p{L}\p{N}][\p{L}\p{N}._/-]*$',
+          unicode: true,
+        ).hasMatch(token.text.trim())) {
+      return false;
+    }
+    final sources = <RecognitionSource>{};
+    for (final e in [
+      for (final value in values) ...[
+        RecognitionObservationEvidence.fromToken(value),
+        ...value.corroboratingObservations,
+      ],
+    ]) {
+      if (!_preciseIdBounds(e) ||
+          e.text.trim() != token.text.trim() ||
+          e.page != token.page ||
+          e.left < band.left ||
+          e.right > band.right ||
+          e.left > token.centerX ||
+          e.right < token.centerX ||
+          e.top > token.centerY ||
+          e.bottom < token.centerY) {
+        return false;
+      }
+      sources.add(e.source);
+    }
+    return sources.length >= 2;
+  }
+
   List<RosterGridRow> _dataRows(
     List<List<OcrTextToken>> rows,
     int headerIndex,
@@ -2408,11 +2499,20 @@ class RosterGridImportParser {
       firstDateBoundary,
     );
     final staffColumn = _staffIdColumn(rows[headerIndex], firstDateBoundary);
+    final band = staffColumn == null
+        ? _positionedIdBand(rows[headerIndex], firstDateBoundary)
+        : null;
+    bool isIdToken(OcrTextToken t) => band == null
+        ? t.centerX == staffColumn
+        : t.centerX >= band.left && t.centerX <= band.right;
     String? identifier(List<OcrTextToken> row) {
-      if (staffColumn == null) return null;
-      final values = row.where((t) => t.centerX == staffColumn);
-      if (values.length != 1) return null;
-      final value = values.single.text.trim();
+      if (staffColumn == null && band == null) return null;
+      final values = row.where(isIdToken);
+      if (values.isEmpty ||
+          (band == null ? values.length != 1 : !_corroboratedId(values, band))) {
+        return null;
+      }
+      final value = values.first.text.trim();
       return value.isEmpty ||
               value.length > 128 ||
               const {
@@ -2428,25 +2528,25 @@ class RosterGridImportParser {
 
     // A full-width section heading can occupy the first (ID) column.
     // Detect that boundary before stripping the ID from a person's label.
-    final employeeRows = staffColumn == null
+    final employeeRows = staffColumn == null && band == null
         ? physicalRows
-        : physicalRows.takeWhile((row) {
-            final heading = _rowLabel(
-              row.where((token) => token.centerX <= firstDateBoundary),
-            );
-            return !_isRosterReferenceSection(heading);
-          }).toList(growable: false);
+        : physicalRows
+              .takeWhile((row) {
+                final heading = _rowLabel(
+                  row.where((token) => token.centerX <= firstDateBoundary),
+                );
+                return !_isRosterReferenceSection(heading);
+              })
+              .toList(growable: false);
 
     final labelsById = <String, String>{};
     final conflicts = <String>{};
-    if (staffColumn != null) {
+    if (staffColumn != null || band != null) {
       for (final row in employeeRows) {
         final id = identifier(row);
         if (id == null) continue;
         final name = _rowLabel(
-          row.where(
-            (t) => t.centerX <= firstDateBoundary && t.centerX != staffColumn,
-          ),
+          row.where((t) => t.centerX <= firstDateBoundary && !isIdToken(t)),
         );
         if (_isRosterReferenceSection(name)) break;
         if (name.isEmpty || _isStaffColumnHeading(name)) continue;
@@ -2456,12 +2556,11 @@ class RosterGridImportParser {
     }
     for (final row in employeeRows) {
       final id = identifier(row);
-      final identityConflict = conflicts.contains(id);
+      final identityConflict =
+          conflicts.contains(id) || band != null && id == null;
       final nameTokens = row
           .where(
-            (token) =>
-                token.centerX <= firstDateBoundary &&
-                token.centerX != staffColumn,
+            (token) => token.centerX <= firstDateBoundary && !isIdToken(token),
           )
           .toList(growable: false);
       final label = _rowLabel(nameTokens);
@@ -2600,7 +2699,7 @@ class RosterGridImportParser {
         final unclearRowNumber =
             result.where((candidate) => candidate.labelNeedsReview).length + 1;
         final immutableNameObservations = List<OcrTextToken>.unmodifiable(
-          nameTokens,
+          band == null ? nameTokens : [...nameTokens, ...row.where(isIdToken)],
         );
         final nameConflicts = _nameConflictGroups(nameTokens);
         result.add(
@@ -2610,6 +2709,15 @@ class RosterGridImportParser {
                 : printedLabel ?? label,
             rowId: _physicalRowId(row),
             staffId: identityConflict ? null : id,
+            staffIdReadings: identityConflict
+                ? List<String>.unmodifiable({
+                    for (final t in row.where(isIdToken)) ...[
+                      t.text.trim(),
+                      for (final other in t.corroboratingObservations)
+                        other.text.trim(),
+                    ],
+                  })
+                : const [],
             cells: List.unmodifiable(rowCells),
             markers: List.unmodifiable(markers),
             labelNeedsReview:

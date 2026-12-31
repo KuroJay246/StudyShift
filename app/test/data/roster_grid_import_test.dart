@@ -88,6 +88,101 @@ class _MeasuredFill extends OcrVisualRegion {
 }
 
 void main() {
+  group('positioned staff ID', () {
+    List<RosterGridRow> scan({
+      String heading = 'ID',
+      String? second = '001-A',
+      double score = .99,
+      bool separate = false,
+    }) {
+      OcrTextToken word(String text, double x, double y, {String? other}) =>
+          OcrTextToken(
+            text: text,
+            left: x,
+            right: x + .03,
+            top: y,
+            bottom: y + .01,
+            source: RecognitionSource.fullPageOcr,
+            geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+            confidence: .99,
+            corroboratingObservations: [
+              if (other != null)
+                RecognitionObservationEvidence(
+                  text: other,
+                  left: x + .001,
+                  right: x + .031,
+                  top: y,
+                  bottom: y + .01,
+                  page: 0,
+                  source: RecognitionSource.regionOcr,
+                  geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+                  confidence: score,
+                ),
+            ],
+          );
+      return const RosterGridImportParser()
+          .detect([
+            word('Staff', .01, .09),
+            word(heading, .05, .09),
+            word('Name', .14, .09),
+            for (var i = 0; i < 5; i++) word('${i + 1}', .3 + i * .12, .09),
+            for (var j = 0; j < 3; j++) ...[
+              word(
+                j == 0 ? '001-A' : '00${j + 1}-A',
+                .02,
+                .14 + .02 * j,
+                other: j == 0 ? (separate ? null : second) : '00${j + 1}-A',
+              ),
+              if (separate && j == 0 && second != null)
+                OcrTextToken(
+                  text: second,
+                  left: .021,
+                  right: .051,
+                  top: .14,
+                  bottom: .15,
+                  source: RecognitionSource.regionOcr,
+                  geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+                  confidence: score,
+                ),
+              word('Taylor', .14, .14 + .02 * j),
+              word('Sample', .19, .14 + .02 * j),
+              for (var i = 0; i < 5; i++)
+                word('R$i', .3 + i * .12, .14 + .02 * j),
+            ],
+          ])
+          .candidates
+          .single
+          .rows;
+    }
+
+    test('preserves literal corroborated identifiers for same names', () {
+      final rows = scan();
+      expect(rows.map((r) => r.staffId), ['001-A', '002-A', '003-A']);
+      expect(rows.map((r) => r.label), everyElement('Taylor Sample'));
+      expect(scan(heading: 'Rank').first.staffId, isNull);
+    });
+
+    test('uses independently positioned regional observations', () {
+      expect(scan(separate: true).first.staffId, '001-A');
+      final conflict = scan(separate: true, second: '001-B').first;
+      expect(conflict.staffId, isNull);
+      expect(conflict.staffIdReadings, unorderedEquals(['001-A', '001-B']));
+      expect(conflict.labelNeedsReview, isTrue);
+    });
+    test('withholds conflicting, weak and uncorroborated readings', () {
+      expect(scan(second: '01-A').first.staffIdReadings, ['001-A', '01-A']);
+      for (final row in [
+        scan(second: '01-A').first,
+        scan(score: .3).first,
+        scan(second: null).first,
+      ]) {
+        expect(row.staffId, isNull);
+        expect(row.labelNeedsReview, isTrue);
+        expect(row.label, 'Taylor Sample');
+      }
+    });
+  });
+
   test('roster date coverage across clock changes counts calendar days', () {
     tzdata.initializeTimeZones();
     final zone = tz.getLocation('America/Halifax');
