@@ -18,6 +18,7 @@ import 'work_occurrence_coworker_repository.dart';
 import 'work_overtime_repository.dart';
 import 'work_session_repository.dart';
 import '../domain/pay_profile.dart' show PayAssignment;
+import '../domain/work_occurrence_coworkers.dart';
 import '../domain/work_overtime.dart';
 import '../domain/work_code_legend.dart';
 
@@ -138,13 +139,23 @@ class ScheduleBackupRestoreService {
       ])
         for (final line in doc.lines) line.link,
     };
-    final currentLinks = {
-      for (final row in await WorkOccurrenceCoworkerRepository(db).getAll())
-        row.shiftItemId: row,
-    };
-    final priorLinks = {
-      for (final row in backup.occurrenceCoworkers) row.shiftItemId: row,
-    };
+    // Dated links are keyed by both shift and date. A current row must
+    // never hide a moved shift's history, regardless of retrieval order.
+    Map<String, WorkOccurrenceCoworkers> indexLinks(
+      List<WorkOccurrenceCoworkers> rows,
+    ) {
+      final links = <String, WorkOccurrenceCoworkers>{};
+      for (final row in rows) {
+        if (links.containsKey(row.shiftItemId)) blockedIds.add(row.shiftItemId);
+        links[row.shiftItemId] = row;
+      }
+      return links;
+    }
+
+    final currentLinks = indexLinks(
+      await WorkOccurrenceCoworkerRepository(db).getAll(),
+    );
+    final priorLinks = indexLinks(backup.occurrenceCoworkers);
     return List.unmodifiable(
       candidates.where((item) {
         if (blockedIds.contains(item.id) ||
