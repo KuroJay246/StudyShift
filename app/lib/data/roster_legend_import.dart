@@ -54,8 +54,7 @@ class RosterLegendImportParser {
       final present = byCode[entry.code]?.any((candidate) {
         // Row indexes shift when a scan finds an extra line. A second
         // interval can supplement a printed one only at the same position.
-        if (entry.timeWindows.length != candidate.timeWindows.length &&
-            !_sameField(anchors[entry]!, anchors[candidate]!)) {
+        if (!_sameField(anchors[entry]!, anchors[candidate]!)) {
           return false;
         }
         if (!entry.timeWindows.every(candidate.timeWindows.contains)) {
@@ -242,8 +241,13 @@ class RosterLegendImportParser {
   // Preserve a coherent alternative per recognition pass, sharing fields
   // outside the disputed area. Never construct a product of possible rows.
   Iterable<List<OcrTextToken>> _fieldReadings(List<OcrTextToken> row) sync* {
+    // Roles and locations can differ without containing any digits.
+    // Keep the existing printed-phrase cleanup for fused and clipped words.
+    // When the description is OCR-only, competing passes are peers.
+    final printed = row.any((token) => token.source == RecognitionSource.pdfText);
     final digit = RegExp(r'\d');
-    final fields = row.where((token) => digit.hasMatch(token.text)).toList();
+    final fields = row.where((token) =>
+        printed ? digit.hasMatch(token.text) : token.text.trim().isNotEmpty).toList();
     final passes = {
       for (final token in fields) (token.source, token.recognitionPassId),
     };

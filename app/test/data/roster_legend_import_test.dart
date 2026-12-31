@@ -11,6 +11,7 @@ void main() {
       double x,
       double y, [
       RecognitionSource pass = RecognitionSource.pdfText,
+      int page = 0,
     ]) => OcrTextToken(
       text: text,
       left: x,
@@ -18,6 +19,7 @@ void main() {
       top: y,
       bottom: y + .02,
       source: pass,
+      page: page,
     );
 
     final heading = cell('SHIFT LEGEND', .05, .10);
@@ -58,6 +60,41 @@ void main() {
         result.definitions.singleWhere((d) => d.code == 'M6').assignmentDetails,
         'Dock',
       );
+    });
+
+    test('equal hours on another page cannot suppress a printed assignment', () {
+      final result = parser.detectWithSelectableFallback(
+        selectableTokens: [...common, cell('Dock', .40, .2)],
+        mergedTokens: [
+          cell('SHIFT LEGEND', .05, .10, scan, 1),
+          cell('M6', .05, .2, scan, 1),
+          cell('0800-1200', .20, .2, scan, 1),
+          cell('Dock', .40, .2, scan, 1),
+          cell('East', .55, .2, scan, 1),
+        ],
+      );
+      expect(
+        result.definitions.map((d) => d.assignmentDetails),
+        unorderedEquals(['Dock', 'Dock East']),
+      );
+      expect(result.definitions.map((d) => d.id).toSet(), hasLength(2));
+    });
+
+    test('competing alphabetic OCR roles remain separate alternatives', () {
+      const page = RecognitionSource.fullPageOcr;
+      final result = parser.detect([
+        cell('SHIFT LEGEND', .05, .10, page),
+        cell('M6', .05, .2, page),
+        cell('0800-1200', .20, .2, page),
+        cell('Lead', .40, .2, page),
+        cell('Support', .40, .2, scan),
+        cell('Dock', .55, .2, page),
+      ]);
+      expect(
+        result.definitions.map((d) => d.assignmentDetails),
+        unorderedEquals(['Lead Dock', 'Support Dock']),
+      );
+      expect(result.definitions.map((d) => d.id).toSet(), hasLength(2));
     });
 
     test('competing hours are alternatives, not a fabricated split', () {
