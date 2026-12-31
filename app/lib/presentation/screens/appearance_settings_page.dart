@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../data/preferences_repository.dart';
 import '../../platform/startup_appearance_bridge.dart';
+import '../schedule_format.dart';
 import '../widgets/settings_list.dart';
 
 class AppearanceSettingsPage extends ConsumerWidget {
@@ -20,6 +21,9 @@ class AppearanceSettingsPage extends ConsumerWidget {
         onRetry: () => ref.invalidate(appPreferencesProvider),
       );
     }
+    final use24Hour = preferenceUses24Hour(preferences, context);
+    final start = formatMinute(9 * 60, use24Hour: use24Hour);
+    final end = formatMinute(13 * 60, use24Hour: use24Hour);
     return Scaffold(
       appBar: AppBar(title: const Text('Appearance')),
       body: SettingsList(
@@ -55,31 +59,32 @@ class AppearanceSettingsPage extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      OverflowBar(
+                        spacing: 8,
+                        overflowSpacing: 4,
+                        alignment: MainAxisAlignment.spaceBetween,
+                        overflowAlignment: OverflowBarAlignment.start,
                         children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Good ${_greeting(DateTime.now())}',
-                                  style: Theme.of(context).textTheme.titleLarge
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  MaterialLocalizations.of(context)
-                                      .formatMediumDate(DateTime.now()),
-                                  style: Theme.of(context).textTheme.bodyMedium
-                                      ?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant,
-                                      ),
-                                ),
-                              ],
-                            ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Good ${_greeting(DateTime.now())}',
+                                style: Theme.of(context).textTheme.titleLarge
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                MaterialLocalizations.of(context)
+                                    .formatMediumDate(DateTime.now()),
+                                style: Theme.of(context).textTheme.bodyMedium
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
                           ),
                           Text(
                             '1 event',
@@ -123,7 +128,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
                                       .titleMedium,
                                 ),
                                 Text(
-                                  '9:00 AM – 1:00 PM · Work',
+                                  '$start – $end · Work',
                                   style: Theme.of(context).textTheme.bodyMedium,
                                 ),
                               ],
@@ -157,7 +162,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
       ('Follow system', null),
       ('Light', ThemePreference.light),
       ('Dark', ThemePreference.dark),
-    ], current);
+    ], current == ThemePreference.system ? null : current);
     if (choice == null) return;
     final selected = choice.value;
     final repo = ref.read(preferencesRepositoryProvider);
@@ -183,7 +188,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
       ('Stylish Violet', AccentTheme.violet),
       ('Stylish Amber', AccentTheme.amber),
       ('Stylish Red', AccentTheme.red),
-    ], current);
+    ], current == AccentTheme.studyShiftBlue ? null : current);
     if (choice == null) return;
     final selected = choice.value;
     final repo = ref.read(preferencesRepositoryProvider);
@@ -232,6 +237,7 @@ Future<_SettingChoice<T>?> _select<T>(
           ),
           for (final option in options)
             ListTile(
+              selected: option.$2 == selected,
               title: Text(option.$1),
               trailing: option.$2 == selected
                   ? const Icon(Icons.check_rounded)

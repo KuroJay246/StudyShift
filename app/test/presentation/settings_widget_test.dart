@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
@@ -942,6 +944,72 @@ void main() {
     );
     expect(find.text('Stylish Teal'), findsOneWidget);
   });
+
+  Future<void> openBoldAppearance(WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appPreferencesProvider.overrideWith(
+            (ref) async => const AppPreferences(
+              theme: ThemePreference.system,
+              accentTheme: AccentTheme.studyShiftBlue,
+              use24HourTime: true,
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(2), boldText: true),
+            child: child!,
+          ),
+          home: const AppearanceSettingsPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('bold appearance preview respects time and greeting width', (
+    tester,
+  ) async {
+    await openBoldAppearance(tester);
+    final sample = find.text('Morning shift');
+    await tester.ensureVisible(sample);
+    await tester.pumpAndSettle();
+    expect(find.text('09:00 – 13:00 · Work'), findsOneWidget);
+    final greeting = tester.getRect(find.textContaining('Good '));
+    final count = tester.getRect(find.text('1 event'));
+    expect(count.top, greaterThanOrEqualTo(greeting.bottom));
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (title, active) in [
+    ('App theme', 'Follow system'),
+    ('Color theme', 'Stylish Blue'),
+  ]) {
+    testWidgets('bold appearance announces explicit $title default', (
+      tester,
+    ) async {
+      await openBoldAppearance(tester);
+      await tester.tap(find.text(title));
+      await tester.pumpAndSettle();
+      final option = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text(active),
+      );
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      expect(
+        tester.getSemantics(option).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('appearance selection sheet scrolls on compact landscape', (
     tester,
