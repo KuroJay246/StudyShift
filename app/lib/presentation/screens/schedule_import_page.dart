@@ -1081,14 +1081,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .read(workCodeLegendRepositoryProvider)
         .getItems();
     if (!mounted) return;
+    // An occurrence can share its code, dates and times with a different
+    // assignment. Keep the correction selectable unless the saved choice
+    // includes the same details, references, role and employer.
     final correctedMatchesSaved = savedDefinitions.any(
       (saved) =>
-          saved.code.trim().toUpperCase() ==
-              corrected.code.trim().toUpperCase() &&
-          (saved.employer.trim().isEmpty ||
-              corrected.employer.trim().isEmpty ||
-              saved.employer.trim().toLowerCase() ==
-                  corrected.employer.trim().toLowerCase()) &&
+          _sameLegendScope(saved, corrected) &&
+          saved.assignmentDetails.trim() ==
+              corrected.assignmentDetails.trim() &&
+          saved.assignmentRole == corrected.assignmentRole &&
+          setEquals(_legendReferences(saved), _legendReferences(corrected)) &&
           _sameLegendWindows(saved.timeWindows, corrected.timeWindows) &&
           saved.effectiveStartDate == corrected.effectiveStartDate &&
           saved.effectiveEndDate == corrected.effectiveEndDate,
@@ -1135,30 +1137,41 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   List<WorkCodeLegend> _conflictingLegendPeers(WorkCodeLegend definition) {
     for (final entry in _rosterLegendConflictsBySource.entries) {
       if (entry.value.any((conflict) => conflict.id == definition.id)) {
-        return _rosterLegendConflictPeersBySource[entry.key]?[definition.id] ??
-            const [];
+        // A resumed draft can predate employer filtering, and a correction
+        // can change the scope after the conflict was detected.
+        final peers = _rosterLegendConflictPeersBySource[entry.key]?[definition.id];
+        return [
+          for (final peer in peers ?? const <WorkCodeLegend>[])
+            if (_sameLegendScope(peer, definition) &&
+                peer.overlapsEffectivePeriod(definition))
+              peer,
+        ];
       }
     }
     return const [];
   }
 
   Widget _rosterLegendConflictTile(WorkCodeLegend definition) {
-    final windows = definition.timeWindows
-        .map((window) => _formatLegendWindow(context, window))
-        .join(' / ');
+    String describe(WorkCodeLegend entry) => [
+      entry.timeWindows
+          .map((window) => _formatLegendWindow(context, window))
+          .join(' / '),
+      if (entry.assignmentDetails.trim().isNotEmpty)
+        entry.assignmentDetails.trim(),
+    ].join(' · ');
     final peers = _conflictingLegendPeers(definition);
     return ListTile(
       key: ValueKey('roster-legend-conflict-${definition.id}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: const Icon(Icons.sync_problem_outlined),
-      title: Text('${definition.code} · $windows'),
+      title: Text('${definition.code} · ${describe(definition)}'),
       subtitle: Text(
         [
           'Detected in this roster',
           'Applies ${definition.effectiveStartDate ?? 'any date'} – ${definition.effectiveEndDate ?? 'any date'}',
           for (final peer in peers)
-            '${_rosterLegendConflicts.any((candidate) => candidate.id == peer.id) ? 'Other detected time' : 'Saved time'}: ${peer.timeWindows.map((window) => _formatLegendWindow(context, window)).join(' / ')}',
-          'This roster shows more than one time pattern for this code. Review the detected times and choose the right pattern for each affected date.',
+            '${_rosterLegendConflicts.any((candidate) => candidate.id == peer.id) ? 'Other detected' : 'Saved'}: ${describe(peer)}',
+          'Check the times and assignment for each date before choosing a definition.',
         ].join('\n'),
       ),
       isThreeLine: true,
@@ -3354,8 +3367,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 for (final peer in datedEntries)
                   if (peer.id != entry.id) peer,
                 for (final saved in legends)
-                  if (saved.code.trim().toUpperCase() ==
-                          entry.code.trim().toUpperCase() &&
+                  if (_sameLegendScope(saved, entry) &&
                       saved.overlapsEffectivePeriod(entry))
                     saved,
               ];
@@ -3383,10 +3395,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     imported.employer.trim().toLowerCase() &&
                 _sameLegendAssignment(saved, imported) &&
                 setEquals(
-                  saved.flightIds.map((id) => id.trim().toUpperCase()).toSet(),
-                  imported.flightIds
-                      .map((id) => id.trim().toUpperCase())
-                      .toSet(),
+                  _legendReferences(saved),
+                  _legendReferences(imported),
                 ) &&
                 saved.coversPeriod(
                   CivilDate(first.year, first.month, first.day),
@@ -4430,6 +4440,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return '$start–$end${window.endDayOffset > 0 ? ' (+1 day)' : ''}';
   }
 
+  bool _sameLegendScope(WorkCodeLegend left, WorkCodeLegend right) =>
+      left.code.trim().toUpperCase() == right.code.trim().toUpperCase() &&
+      left.employer.trim().toLowerCase() == right.employer.trim().toLowerCase();
+
+  Set<String> _legendReferences(WorkCodeLegend entry) => {
+    for (final id in entry.flightIds)
+      if (id.trim().isNotEmpty) id.trim().toUpperCase(),
+  };
+
   bool _sameLegendWindows(
     List<WorkCodeTimeWindow> left,
     List<WorkCodeTimeWindow> right,
@@ -4466,10 +4485,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
     String details(String value) =>
         value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
-    Set<String> references(WorkCodeLegend entry) => {
-      for (final id in entry.flightIds)
-        if (id.trim().isNotEmpty) id.trim().toUpperCase(),
-    };
     final employer = incoming.employer.trim().toLowerCase();
     final key = code(incoming.code);
     for (final entry in saved) {
@@ -4479,10 +4494,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         continue;
       }
       final previous = details(entry.assignmentDetails);
-      final refs = references(entry);
+      final refs = _legendReferences(entry);
       if (previous.isEmpty && refs.isEmpty) continue;
       if (previous != details(incoming.assignmentDetails) ||
-          !setEquals(refs, references(incoming))) {
+          !setEquals(refs, _legendReferences(incoming))) {
         yield entry;
       }
     }
@@ -4540,7 +4555,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             ' ',
           )
           .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+          .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
           .trim();
     }
 

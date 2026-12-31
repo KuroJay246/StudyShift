@@ -4861,6 +4861,8 @@ Taylor Reed
   Future<ScheduleDatabase> reviewQ7Roster(
     WidgetTester tester, {
     required bool conflict,
+    bool sameTimeDepartments = false,
+    bool savedEvening = false,
     String savedDetails = '',
     bool undated = false,
     bool previousWeek = false,
@@ -4937,7 +4939,7 @@ Taylor Reed
         'page': 0,
       },
       {
-        'text': '0630-0930/1200-1600',
+        'text': sameTimeDepartments ? '0630-0930 病棟' : '0630-0930/1200-1600',
         'left': .67,
         'top': .34,
         'right': .78,
@@ -4945,7 +4947,10 @@ Taylor Reed
         'page': 0,
       },
       if (conflict)
-        for (final entry in [('Q7', .642, .662), ('1700-2100', .67, .78)])
+        for (final entry in [
+          ('Q7', .642, .662),
+          (sameTimeDepartments ? '0630-0930 外来' : '1700-2100', .67, .78),
+        ])
           {
             'text': entry.$1,
             'left': entry.$2,
@@ -4957,15 +4962,18 @@ Taylor Reed
     ];
     final firstDate = CivilDate.fromDateTime(dates.first);
     final lastDate = CivilDate.fromDateTime(dates.last);
-    final previous = conflict || previousWeek;
+    final previous = (conflict && !savedEvening) || previousWeek;
     await WorkCodeLegendRepository(database).save(
       WorkCodeLegend(
         id: 'saved-q7-definition',
         code: 'Q7',
         employer: 'Synthetic employer',
         assignmentDetails: savedDetails,
-        timeWindows: const [
-          WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
+        timeWindows: [
+          if (savedEvening)
+            const WorkCodeTimeWindow(startMinute: 1020, endMinute: 1260)
+          else
+            const WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
         ],
         effectiveStartDate: undated
             ? null
@@ -5037,27 +5045,105 @@ Taylor Reed
     return database;
   }
 
+  Future<void> openQ7Choices(WidgetTester tester) async {
+    expect(find.textContaining('1 shift needs review'), findsOneWidget);
+    await tester.tap(find.text('Review shifts'));
+    await tester.pumpAndSettle();
+    expect(find.text('Scanned code: Q7'), findsOneWidget);
+    final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+    await ensureImportListVisible(tester, correction);
+    await tester.tap(correction);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('roster-cell-correction-code')),
+      'Q7',
+    );
+    await tester.pump();
+    await tester.tap(
+      find.byKey(const ValueKey('confirm-roster-cell-correction')),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'corrected same-time assignment remains available for this shift',
+    (tester) async {
+      final database = await reviewQ7Roster(
+        tester,
+        conflict: true,
+        savedEvening: true,
+        savedDetails: 'Warehouse',
+      );
+      final conflict = find.byTooltip('Review conflict for Q7').last;
+      await ensureImportListVisible(tester, conflict);
+      await tester.tap(conflict);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).at(2), 'Reception');
+      await tester.tap(find.text('Use in import'));
+      await tester.pumpAndSettle();
+      await openQ7Choices(tester);
+      final corrected = find.text('Detected in this roster · Q7 · Reception');
+      expect(corrected, findsOneWidget);
+      expect(find.text('Saved · Q7 · Warehouse'), findsOneWidget);
+      await tester.tap(corrected);
+      await tester.pumpAndSettle();
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await ensureImportListVisible(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final shifts = await ScheduleRepository(database).getItems();
+      final shift = shifts.singleWhere((item) => item.code == 'Q7');
+      expect(shift.codeMeaning, 'Reception');
+      expect(shift.intervals.first.startMinute, 1020);
+      final legends = await WorkCodeLegendRepository(database).getItems();
+      final saved = legends.singleWhere((e) => e.id == 'saved-q7-definition');
+      expect(saved.assignmentDetails, 'Warehouse');
+    },
+  );
+
+  testWidgets(
+    'same-time Unicode departments require separate assignment choices',
+    (tester) async {
+      final database = await reviewQ7Roster(
+        tester,
+        conflict: true,
+        sameTimeDepartments: true,
+      );
+      for (final department in ['病棟', '外来']) {
+        expect(
+          find.textContaining(RegExp('^Q7 .* · $department' r'$')),
+          findsOneWidget,
+        );
+      }
+      await openQ7Choices(tester);
+      for (final department in ['病棟', '外来']) {
+        expect(
+          find.text('Detected in this roster · Q7 · $department'),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(find.text('Detected in this roster · Q7 · 外来'));
+      await tester.pumpAndSettle();
+      expect(find.text('Corrected to Q7'), findsOneWidget);
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await ensureImportListVisible(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final shifts = await ScheduleRepository(database).getItems();
+      final shift = shifts.singleWhere((item) => item.code == 'Q7');
+      expect(shift.intervals.first.startMinute, 390);
+      expect(shift.codeMeaning, '外来');
+      final legends = await WorkCodeLegendRepository(database).getItems();
+      expect(legends, hasLength(2));
+      expect(legends.map((entry) => entry.id), contains('saved-q7-definition'));
+    },
+  );
+
   testWidgets(
     'conflicting current legend prevents fallback to older saved code',
     (tester) async {
       final database = await reviewQ7Roster(tester, conflict: true);
-      expect(find.textContaining('1 shift needs review'), findsOneWidget);
-      await tester.tap(find.text('Review shifts'));
-      await tester.pumpAndSettle();
-      expect(find.text('Scanned code: Q7'), findsOneWidget);
-      final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
-      await ensureImportListVisible(tester, correction);
-      await tester.tap(correction);
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('roster-cell-correction-code')),
-        'Q7',
-      );
-      await tester.pump();
-      await tester.tap(
-        find.byKey(const ValueKey('confirm-roster-cell-correction')),
-      );
-      await tester.pumpAndSettle();
+      await openQ7Choices(tester);
       final choices = find.descendant(
         of: find.byType(SimpleDialog),
         matching: find.text('Detected in this roster · Q7'),
