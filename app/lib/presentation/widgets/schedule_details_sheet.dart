@@ -160,8 +160,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     int otherDailyOvertimeMinutes,
     int doubleDayMinutes,
     int? trackedMinutes,
-    bool pendingHours,
-  ) async {
+    bool pendingHours, {
+    required bool fromSavedIntervals,
+  }) async {
     final draft = await showDialog<_OvertimeSubmissionDraft>(
       context: context,
       builder: (context) => _OvertimeHoursDialog(
@@ -174,6 +175,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
         otherDailyOvertimeMinutes: otherDailyOvertimeMinutes,
         doubleDayMinutes: doubleDayMinutes,
         trackedMinutes: trackedMinutes,
+        fromSavedIntervals: fromSavedIntervals,
         pendingHours: pendingHours,
       ),
     );
@@ -984,7 +986,10 @@ class _ScheduleDetailsPage extends ConsumerWidget {
           sessions: workSessions,
           now: now.toUtc(),
         );
+    // The projection also reads saved actual intervals on older one-off
+    // records. They establish duration even when no timer session exists.
     final callOutHasTrackedTime = callOutActualMinutes != null;
+    final fromSavedIntervals = callOutHasTrackedTime && workSession == null;
     final pendingHours = !occurrenceCompleted && !callOutHasTrackedTime;
     final callOutScheduledMinutes = WorkHoursSummary.sumIntervalMinutes(
       detailItem.intervals,
@@ -1002,7 +1007,9 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     );
     final callOutWorkedMinutes = callOutHours.totalMinutes;
     final callOutHoursLabel = !pendingHours
-        ? _hoursText(callOutWorkedMinutes)
+        ? callOutWorkedMinutes == 0
+              ? '0m'
+              : _hoursText(callOutWorkedMinutes)
         : overtimeMinutes > 0
         ? '${_hoursText(callOutScheduledMinutes)} · ${_hoursText(overtimeMinutes)} extra logged'
         : _hoursText(callOutScheduledMinutes);
@@ -1021,6 +1028,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     final displayMinutes = callOutActualMinutes ?? estimatedMinutes;
     final callOutSourceLabel = callOutHours.doubleDayMinutes > 0
         ? (callOutHasTrackedTime ? 'Extension' : 'Estimated extension')
+        : fromSavedIntervals
+        ? 'Recorded'
         : (callOutHasTrackedTime ? 'Tracked' : 'Estimated');
     final trainingMinutes = sameDateWork
         .where((entry) {
@@ -1286,6 +1295,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                         doubleDayMinutes,
                         callOutActualMinutes,
                         pendingHours,
+                        fromSavedIntervals: fromSavedIntervals,
                       )
                     : null,
                 icon: const Icon(Icons.more_time_rounded),
@@ -1406,6 +1416,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                         doubleDayMinutes,
                                         callOutActualMinutes,
                                         pendingHours,
+                                        fromSavedIntervals: fromSavedIntervals,
                                       );
                                     }
                                   : null,
@@ -1883,18 +1894,18 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                                 detailItem.kind == ScheduleKind.work &&
                                 detailItem.workCategory ==
                                     WorkCategory.callOut &&
-                                callOutWorkedMinutes > 0)
+                                (callOutHasTrackedTime || callOutWorkedMinutes > 0))
                               _DetailRow(
                                 icon: Icons.timelapse_rounded,
                                 text: !pendingHours
                                     ? 'Time worked'
                                     : 'Scheduled time',
                                 secondaryText: callOutHoursLabel,
-                                source: estimatedMinutes == null
-                                    ? null
-                                    : overtimeMinutes > 0
-                                    ? 'Estimated from roster and logged extra'
-                                    : 'Estimated from roster',
+                                source: fromSavedIntervals
+                                    ? 'Saved actual intervals'
+                                    : estimatedMinutes != null
+                                    ? _callOutEstimateSource(overtimeMinutes)
+                                    : null,
                               ),
                             if (detailItem.kind == ScheduleKind.work &&
                                 !detailItem.hasNoTime &&
@@ -3521,6 +3532,10 @@ class _OvertimeSummaryRow extends StatelessWidget {
   }
 }
 
+String _callOutEstimateSource(int extraMinutes) => extraMinutes > 0
+    ? 'Estimated from roster and logged extra'
+    : 'Estimated from roster';
+
 class _OvertimeHoursDialog extends StatefulWidget {
   const _OvertimeHoursDialog({
     required this.shift,
@@ -3532,6 +3547,7 @@ class _OvertimeHoursDialog extends StatefulWidget {
     required this.otherDailyOvertimeMinutes,
     required this.doubleDayMinutes,
     required this.trackedMinutes,
+    required this.fromSavedIntervals,
     required this.pendingHours,
   });
 
@@ -3544,6 +3560,7 @@ class _OvertimeHoursDialog extends StatefulWidget {
   final int otherDailyOvertimeMinutes;
   final int doubleDayMinutes;
   final int? trackedMinutes;
+  final bool fromSavedIntervals;
   final bool pendingHours;
 
   @override
@@ -3731,11 +3748,13 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
               ),
               const SizedBox(height: 4),
               Text(
-                widget.trackedMinutes != null
-                          ? '${_hoursText(widget.trackedMinutes!)} tracked. Extra time is classified separately and is not added to tracked hours.'
-                          : widget.pendingHours
-                          ? 'Extra time stays pending until you confirm the work.'
-                          : 'For double day, leave extra time blank unless you worked longer.',
+                widget.fromSavedIntervals
+                    ? 'Saved actual intervals already include the time worked. Logging extra does not extend them.'
+                    : widget.trackedMinutes != null
+                    ? '${_hoursText(widget.trackedMinutes!)} tracked. Extra time is classified separately and is not added to tracked hours.'
+                    : widget.pendingHours
+                    ? 'Extra time stays pending until you confirm the work.'
+                    : 'For double day, leave extra time blank unless you worked longer.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -3840,10 +3859,19 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
                             value: _hoursText(callOut.doubleDayMinutes),
                           ),
                         const Divider(height: 16),
+                        if (widget.trackedMinutes == null && !widget.pendingHours)
+                          Text(
+                            _callOutEstimateSource(parsedMinutes ?? 0),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         _OvertimeSummaryRow(
-                          label: widget.trackedMinutes != null
+                          label: widget.fromSavedIntervals
+                              ? 'Recorded total'
+                              : widget.trackedMinutes != null
                               ? 'Tracked total'
-                              : widget.pendingHours ? 'Estimated total' : 'Total hours',
+                              : widget.pendingHours
+                              ? 'Estimated total'
+                              : 'Total hours',
                           value: _hoursText(callOut.totalMinutes),
                           emphasized: true,
                         ),

@@ -144,7 +144,12 @@ void main() {
           home: Consumer(
             builder: (context, ref, _) => Scaffold(
               body: TextButton(
-                onPressed: () => showScheduleDetails(context, ref, shift),
+                onPressed: () => showScheduleDetails(
+                  context,
+                  ref,
+                  shift,
+                  clock: () => now,
+                ),
                 child: const Text('Open loading session'),
               ),
             ),
@@ -171,6 +176,10 @@ void main() {
 
     expect(find.text('Start shift'), findsNothing);
     expect(find.text('Pause shift'), findsOneWidget);
+    expect(find.text('Time worked'), findsOneWidget);
+    expect(find.text('0m'), findsOneWidget);
+    expect(find.text('Estimated from roster'), findsNothing);
+    await _scrollToDetailActions(tester);
     expect(
       find.byKey(const ValueKey('schedule-details-more-actions')),
       findsOneWidget,
@@ -228,6 +237,7 @@ void main() {
     await tester.tap(find.text('Open undo fixture'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('schedule-details-work-info')), findsNothing);
+    await _scrollToDetailActions(tester);
     await _openDetailMoreActions(tester);
     await tester.tap(find.text('Undo start'));
     await tester.pumpAndSettle();
@@ -1162,6 +1172,7 @@ void main() {
     expect(find.textContaining('credited'), findsNothing);
     expect(find.textContaining('Call-out at 1.5\u00d7'), findsOneWidget);
     expect(find.text('Total hours'), findsOneWidget);
+    expect(find.text('Estimated from roster and logged extra'), findsOneWidget);
     expect(find.text('Estimated call-out credit'), findsNothing);
     await tester.tap(find.text('Save overtime'));
     await tester.pumpAndSettle();
@@ -1199,6 +1210,58 @@ void main() {
     expect(find.text('Delete this shift?'), findsOneWidget);
     await tester.tap(find.text('Keep shift'));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('older call-out names the saved actual intervals as its source', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    const day = CivilDate(2031, 2, 7);
+    final shift = ScheduleItem(
+      id: 'synthetic-old-callout',
+      kind: ScheduleKind.work,
+      workCategory: WorkCategory.callOut,
+      title: 'Extra cover',
+      startDate: day,
+      isCompleted: true,
+      timeZoneId: 'UTC',
+      intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 780)],
+      actualIntervals: [EventInterval.sameDay(startMinute: 540, endMinute: 800)],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWith((ref) {
+          ref.onDispose(database.close);
+          return database;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await ScheduleRepository(database).save(shift);
+    await WorkOvertimeRepository(database).setForOccurrence(shift, day, 20);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Consumer(
+            builder: (context, ref, _) => Scaffold(
+              body: TextButton(
+                onPressed: () => showScheduleDetails(context, ref, shift),
+                child: const Text('Open older call-out'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open older call-out'));
+    await tester.pumpAndSettle();
+    expect(find.text('4h 20m'), findsOneWidget);
+    expect(find.text('Saved actual intervals'), findsOneWidget);
+    expect(find.textContaining('Tracked: '), findsNothing);
+    expect(find.textContaining('Recorded: 4h 20m at'), findsOneWidget);
+    expect(find.textContaining('Estimated from roster'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
