@@ -133,8 +133,10 @@ class WeatherRepository {
               : jsonEncode(encodeWeatherPlace(remaining.first)),
         );
         if (removesActive && remaining.isEmpty) return;
-        final cached = _decodeSnapshot(current.weatherSnapshotJson);
-        if (cached != null && _samePlace(cached.place, place)) {
+        // A damaged forecast must not prevent removal of its saved area.
+        final cache = _snapshotMap(current.weatherSnapshotJson);
+        final cachedPlace = decodeWeatherPlace(cache?['place']);
+        if (cachedPlace != null && _samePlace(cachedPlace, place)) {
           await preferences.clearWeatherSnapshot();
         }
       });
@@ -239,17 +241,23 @@ class WeatherRepository {
     return _decodePlaceString(value);
   }
 
-  WeatherReading? _decodeSnapshot(String? value) {
+  Map<String, dynamic>? _snapshotMap(String? value) {
     if (value == null) return null;
     try {
       final json = jsonDecode(value);
-      if (json is! Map<String, dynamic>) return null;
-      final placeJson = json['place'];
+      return json is Map<String, dynamic> ? json : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  WeatherReading? _decodeSnapshot(String? value) {
+    final json = _snapshotMap(value);
+    if (json == null) return null;
+    try {
+      final place = decodeWeatherPlace(json['place']);
       final snapshotJson = json['snapshot'];
       final fetchedAt = DateTime.tryParse(json['fetchedAt']?.toString() ?? '');
-      final place = placeJson is Map<String, dynamic>
-          ? _decodePlace(jsonEncode(placeJson))
-          : null;
       if (place == null ||
           snapshotJson is! Map<String, dynamic> ||
           fetchedAt == null) {
@@ -261,6 +269,9 @@ class WeatherRepository {
         fetchedAt: fetchedAt,
         isCached: true,
       );
+    } on TypeError {
+      // Valid JSON may still contain a wrong-type cached weather field.
+      return null;
     } on FormatException {
       return null;
     }

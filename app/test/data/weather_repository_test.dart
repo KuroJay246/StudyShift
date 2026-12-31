@@ -234,6 +234,43 @@ void main() {
   });
 
   test(
+    'a wrong-type forecast cannot block removing a saved place',
+    () async {
+      const next = WeatherPlace(
+        name: 'North',
+        label: 'North',
+        latitude: 10,
+        longitude: 20,
+      );
+      await configure(enabled: true);
+      await preferences.setWeatherLocations(
+        jsonEncode([encodeWeatherPlace(place), encodeWeatherPlace(next)]),
+      );
+      await preferences.setWeatherSnapshot(
+        jsonEncode({
+          'place': encodeWeatherPlace(place),
+          'snapshot': {...snapshot.toJson(), 'weatherCode': 'unknown'},
+          'fetchedAt': snapshot.observedAt.toIso8601String(),
+        }),
+      );
+      service.shouldFail = true;
+      await expectLater(
+        repository.load(await preferences.load()),
+        throwsA(isA<WeatherUnavailableException>()),
+      );
+
+      await repository.removeSavedPlace(place);
+
+      final saved = await preferences.load();
+      expect(weatherPlacesFor(saved).single.name, next.name);
+      expect(saved.weatherLocationJson, jsonEncode(encodeWeatherPlace(next)));
+      expect(saved.weatherEnabled, isTrue);
+      expect(saved.weatherSnapshotJson, isNull);
+      expect(service.requestCount, 1);
+    },
+  );
+
+  test(
     'provider failure never shows a different saved place as current',
     () async {
       await configure(enabled: true);
