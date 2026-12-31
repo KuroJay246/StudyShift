@@ -141,6 +141,36 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun aPartialHostUpdateCatchesUpSiblingsBeforeReplacingAnOverdueAlarm() {
+        val start = epoch("2035-05-21T10:00:00Z")
+        val end = start + 3_600_000L
+        fun callback(due: Long?, now: Long, deleting: Boolean = false): List<Int> {
+            val updates = mutableListOf<Int>()
+            var alarm: Long? = null
+            val complete = refreshWidgetBatch(
+                targets = listOf({ intArrayOf(7, 8) }, { intArrayOf(9) }),
+                requestedIds = if (deleting) intArrayOf() else intArrayOf(7),
+                deletedIds = if (deleting) intArrayOf(7) else intArrayOf(),
+                lastBoundaryMillis = due,
+                nowMillis = { now },
+                update = { updates.add(it) },
+                reschedule = { reference ->
+                    alarm = nextWidgetRefreshAt(listOf(start to end), reference)
+                },
+            )
+            assertEquals(true, complete)
+            assertEquals(if (now < start) start else end, alarm)
+            return updates
+        }
+        assertEquals(listOf(7), callback(start, start - 1L))
+        assertEquals(listOf(7, 8, 9), callback(start, start))
+        assertEquals(listOf(7, 8, 9), callback(start, start + 120_000L))
+        assertEquals(listOf(7, 8, 9), callback(null, start + 120_000L))
+        assertEquals(listOf(8, 9), callback(start, start + 120_000L, deleting = true))
+        assertEquals(emptyList<Int>(), callback(start, start - 1L, deleting = true))
+    }
+
+    @Test
     fun backwardClockCorrectionDuringRedrawDoesNotReplaceACorrectedStartWithItsEnd() {
         val start = epoch("2034-03-07T09:00:00Z")
         val shift = listOf(start to (start + 3_600_000L))

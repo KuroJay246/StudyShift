@@ -220,7 +220,7 @@ open class ScheduleWidgetProvider : AppWidgetProvider() {
         }.apply()
         // Re-evaluate the shared alarm without redrawing deleted IDs or
         // allowing a rejected alarm request to escape the receiver.
-        ScheduleWidgetRefreshScheduler.refreshAndReschedule(context, intArrayOf())
+        ScheduleWidgetRefreshScheduler.refreshAndReschedule(context, intArrayOf(), deletedIds = appWidgetIds)
         super.onDeleted(context, appWidgetIds)
     }
 

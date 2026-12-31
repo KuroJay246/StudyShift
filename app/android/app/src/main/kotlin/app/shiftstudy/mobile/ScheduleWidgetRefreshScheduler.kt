@@ -60,12 +60,25 @@ internal fun refreshWidgetBatch(
     update: (Int) -> Unit,
     reschedule: (Long) -> Unit,
     nowMillis: () -> Long = System::currentTimeMillis,
+    requestedIds: IntArray? = null,
+    deletedIds: IntArray = intArrayOf(),
+    lastBoundaryMillis: Long? = null,
 ): Boolean {
     // A slow launcher can cross a shift boundary or midnight while redrawing.
     // Select the next edge from the first render so it cannot be skipped.
     val batchStart = nowMillis()
     var complete = true
-    for (lookup in targets) {
+    // All providers share one alarm. Catch up siblings before a targeted
+    // callback replaces a late alarm, including after process loss when
+    // the previous deadline is unknown. The host may still list deleted IDs.
+    val lookups = buildList<() -> IntArray> {
+        if (requestedIds != null) add { requestedIds }
+        if (requestedIds == null || lastBoundaryMillis == null || batchStart >= lastBoundaryMillis) {
+            addAll(targets)
+        }
+    }
+    val handled = deletedIds.toMutableSet()
+    for (lookup in lookups) {
         val ids = try {
             lookup()
         } catch (_: Exception) {
@@ -73,6 +86,7 @@ internal fun refreshWidgetBatch(
             continue
         }
         for (id in ids) {
+            if (!handled.add(id)) continue
             try {
                 update(id)
             } catch (_: Exception) {
@@ -125,6 +139,7 @@ internal object ScheduleWidgetRefreshScheduler {
     private const val REQUEST_CODE = 7842
 
     private val alarmGate = WidgetPublicationGate()
+    @Volatile private var lastBoundaryMillis: Long? = null
 
     fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()): Boolean {
         var complete = true
@@ -166,10 +181,12 @@ internal object ScheduleWidgetRefreshScheduler {
             }
 
         return {
+            lastBoundaryMillis = null
             if (boundary != null) {
                 // Android can defer inexact alarms while idle. The provider's
                 // 30-minute update remains the fallback on restricted devices.
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation)
+                if (scanComplete) lastBoundaryMillis = boundary
             } else if (scanComplete) {
                 // An incomplete scan cannot prove the last widget was removed.
                 manager.cancel(operation)
@@ -214,29 +231,38 @@ internal object ScheduleWidgetRefreshScheduler {
             intervals
         }.getOrNull()
 
-    fun refreshAndReschedule(context: Context, ids: IntArray? = null): Boolean {
+    fun refreshAndReschedule(
+        context: Context,
+        ids: IntArray? = null,
+        deletedIds: IntArray = intArrayOf(),
+    ): Boolean {
         val manager = AppWidgetManager.getInstance(context)
-        val targets = if (ids == null) {
-            ScheduleWidgetProvider.widgetProviders.map { provider ->
-                { manager.getAppWidgetIds(ComponentName(context, provider)) }
-            }
-        } else {
-            listOf({ ids })
+        val targets = ScheduleWidgetProvider.widgetProviders.map { provider ->
+            { manager.getAppWidgetIds(ComponentName(context, provider)) }
         }
         var alarmComplete = true
         val redrawComplete = refreshWidgetBatch(
             targets = targets,
+            requestedIds = ids,
+            deletedIds = deletedIds,
+            lastBoundaryMillis = lastBoundaryMillis,
             update = { ScheduleWidgetViews.update(context, manager, it) },
             reschedule = { alarmComplete = reschedule(context, it) },
         )
         val complete = redrawComplete && alarmComplete
-        if (!complete) Log.w("StudyShiftWidget", "Widget refresh incomplete")
+        if (!complete) {
+            lastBoundaryMillis = null
+            Log.w("StudyShiftWidget", "Widget refresh incomplete")
+        }
         return complete
     }
 
     fun cancel(context: Context) {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        alarmGate.publish(REQUEST_CODE, { pendingIntent(context) }, { manager.cancel(it) })
+        alarmGate.publish(REQUEST_CODE, { pendingIntent(context) }) {
+            lastBoundaryMillis = null
+            manager.cancel(it)
+        }
     }
 }
 
