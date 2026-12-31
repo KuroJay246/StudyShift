@@ -650,6 +650,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _discardingDraft) {
       return;
     }
+    // A changed or unreachable source must not replace the last verified
+    // checkpoint with an empty digest, or erase its recovery notice.
+    if (_pendingTableSourceUri != null && _pendingTableBytes == null) return;
     if (_pendingTableBytes != null && _pendingTableSourceUri == null) {
       // Non-Android pickers may not grant a durable document URI. Do not copy
       // private roster contents into preferences as a workaround.
@@ -766,7 +769,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 } on Object catch (_) {
                   if (mounted) {
                     setState(() {
-                      _draftNotice = 'The original file is unavailable, but your saved review is still here. Choose another file only if you need to add one.';
+                      _draftNotice =
+                          'The original file is unavailable or has changed. '
+                          'Restore the original file and reopen Smart Import '
+                          'to resume your saved review.';
                     });
                   }
                 }
@@ -6471,7 +6477,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 width: double.infinity,
                 child: FilledButton.icon(
                   key: const ValueKey('smart-import-continue-employee'),
-                  onPressed: selected == null || _loading
+                  onPressed:
+                      selected == null || _loading || _pendingTableBytes == null
                       ? null
                       : () => _applyMappedImport(_pendingHeaderMapping),
                   icon: const Icon(Icons.arrow_forward_rounded),
@@ -7559,6 +7566,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 onPressed:
                     _loading ||
                         _saving ||
+                        _pendingTableBytes == null ||
                         requiredFields.any(
                           (field) => (_columnSelections[field] ?? '').isEmpty,
                         )
@@ -7896,9 +7904,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             },
       });
     _replaceMatches = state['replaceMatches'] == true;
-    final hasPendingEmployeeChoices = _pendingEmployees.isNotEmpty;
+    final savedEmployees = _draftList(state['pendingEmployees']);
     if (step == _SmartImportStep.mapColumns ||
-        (step == _SmartImportStep.chooseStaff && hasPendingEmployeeChoices)) {
+        (step == _SmartImportStep.chooseStaff && savedEmployees.isNotEmpty)) {
       _pendingTableName = _draftString(state['pendingTableName']);
       _pendingTableType = _draftEnum(
         ScheduleImportSourceType.values,
@@ -7917,7 +7925,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         for (final entry in _draftMap(state['pendingHeaderMapping']).entries)
           if (entry.value is String) entry.key: entry.value as String,
       };
-      _pendingEmployees = _draftList(state['pendingEmployees'])
+      _pendingEmployees = savedEmployees
           .map((value) => _decodeEmployeeChoice(_draftMap(value)))
           .toList();
       _selectedEmployeeKey = _draftString(state['selectedEmployeeKey']);
@@ -7926,9 +7934,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           _pendingTableSourceUri?.isNotEmpty != true ||
           _pendingTableSourceDigest?.isNotEmpty != true ||
           _tableHeaders.isEmpty ||
-          (step == _SmartImportStep.chooseStaff && _pendingEmployees.isEmpty)) {
+          (step == _SmartImportStep.chooseStaff &&
+              (!_pendingHeaderMapping.containsValue('employee') ||
+                  _pendingEmployees.any((choice) => choice.sourceRows.isEmpty) ||
+                  _pendingEmployees
+                          .map((choice) => choice.selectionKey)
+                          .toSet()
+                          .length !=
+                      _pendingEmployees.length))) {
         throw const FormatException('Saved spreadsheet review is incomplete.');
       }
+      // A pending sheet in a batch was added to the rows already under
+      // review. Restore this intent for existing drafts as well as new ones.
+      _appendIncoming =
+          _sourceType == ScheduleImportSourceType.batch && _rows.isNotEmpty;
     } else if (step == _SmartImportStep.chooseStaff &&
         _rosterDetection == null) {
       throw const FormatException('Saved employee review is incomplete.');

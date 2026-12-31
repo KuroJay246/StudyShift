@@ -971,6 +971,127 @@ void main() {
     },
   );
 
+  testWidgets('resumed column mapping keeps earlier batch rows', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chemistry lecture'), findsOneWidget);
+    selectedFile
+      ..['name'] = 'second.csv'
+      ..['sourceUri'] = 'content://example.test/document/52'
+      ..['bytes'] = Uint8List.fromList(
+        utf8.encode(
+          'date,Duty name,category,start,end,time_zone\n'
+          '2030-01-07,Synthetic shift,shift,09:00,17:00,UTC\n',
+        ),
+      );
+    final add = find.text('Add another file');
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    final title = find.byKey(const ValueKey('column-map-title'));
+    await tester.ensureVisible(title);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duty name').last);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    final preview = find.byKey(const Key('smart-import-map-columns-continue'));
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic shift'), findsOneWidget);
+    expect(find.text('Chemistry lecture'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  Future<void> openStaffSheet(WidgetTester tester, ScheduleDatabase db) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    selectedFile
+      ..['name'] = 'staff.csv'
+      ..['sourceUri'] = 'content://example.test/document/53'
+      ..['bytes'] = Uint8List.fromList(
+        utf8.encode(
+          'date,title,category,start,end,time_zone,employee,employee_id\n'
+          '2030-01-07,First,shift,09:00,17:00,UTC,Test Person,T1\n'
+          '2030-01-07,Second,shift,09:00,17:00,UTC,Test Person,T2\n',
+        ),
+      );
+    await tester.pumpWidget(draftApp(db));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Match your roster columns'), findsOneWidget);
+  }
+
+  Future<void> reopenStaffSheet(WidgetTester tester, ScheduleDatabase db) async {
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(draftApp(db));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('resumed staff sheet retains the selected ID', (tester) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await openStaffSheet(tester, database);
+    await tester.tap(find.text('Match columns and preview'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test Person · T2'));
+    await tester.pumpAndSettle();
+    await reopenStaffSheet(tester, database);
+    expect(find.text('Test Person · T2'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('smart-import-continue-employee')));
+    await tester.pumpAndSettle();
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.text('First'), findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('resumed staff sheet keeps its digest after a file mismatch', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await openStaffSheet(tester, database);
+    final original = selectedFile['bytes'];
+    selectedFile['bytes'] = Uint8List.fromList(utf8.encode('changed'));
+    await reopenStaffSheet(tester, database);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    final draft = jsonDecode(platformDraft.single!) as Map<String, dynamic>;
+    expect(draft['state']['tableSourceDigest'], isNotNull);
+    final action = find.byKey(const Key('smart-import-map-columns-continue'));
+    expect(tester.widget<FilledButton>(action).onPressed, isNull);
+    expect(find.textContaining('original file is unavailable'), findsOneWidget);
+
+    selectedFile['bytes'] = original;
+    await reopenStaffSheet(tester, database);
+    expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(find.text('Test Person · T2'), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
   testWidgets('saves spreadsheet column mapping as a resumable local draft', (
     tester,
   ) async {
