@@ -616,6 +616,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   RosterLegendDetection? _rosterLegendDetection;
   List<WorkCodeLegend> _rosterLegendProposals = const [];
   List<WorkCodeLegend> _savedRosterLegends = const [];
+  final _staleDirectoryChoices = <String>{};
   List<WorkCodeLegend> _rosterLegendConflicts = const [];
   Set<String> _selectedRosterLegendIds = const {};
   final Map<String, List<WorkCodeLegend>> _rosterLegendProposalsBySource = {};
@@ -933,6 +934,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterLegendDetection = null;
     _rosterLegendProposals = const [];
     _savedRosterLegends = const [];
+    _staleDirectoryChoices.clear();
     _rosterLegendConflicts = const [];
     _selectedRosterLegendIds = const {};
     _rosterLegendProposalsBySource.clear();
@@ -4575,18 +4577,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     WorkCodeLegend incoming,
     Iterable<WorkCodeLegend> saved,
   ) sync* {
-    String code(String value) =>
-        value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
     String details(String value) =>
         value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
-    final employer = incoming.employer.trim().toLowerCase();
-    final key = code(incoming.code);
-    for (final entry in saved) {
-      if (entry.employer.trim().toLowerCase() != employer ||
-          code(entry.code) != key ||
-          !entry.overlapsEffectivePeriod(incoming)) {
-        continue;
-      }
+    for (final entry in _reviewScope(incoming, saved)) {
       final previous = details(entry.assignmentDetails);
       final refs = _legendReferences(entry);
       if (previous.isEmpty && refs.isEmpty) continue;
@@ -4595,6 +4588,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         yield entry;
       }
     }
+  }
+
+  Iterable<WorkCodeLegend> _reviewScope(
+    WorkCodeLegend proposal,
+    Iterable<WorkCodeLegend> saved,
+  ) {
+    String code(String value) =>
+        value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    final employer = proposal.employer.trim().toLowerCase();
+    final key = code(proposal.code);
+    return saved.where((entry) =>
+        entry.employer.trim().toLowerCase() == employer &&
+        code(entry.code) == key &&
+        entry.overlapsEffectivePeriod(proposal));
   }
 
   Map<String, String> _reviewedReplacements() => {
@@ -4607,8 +4614,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     for (final proposal in _rosterLegendProposals) {
       if (!selected.contains(proposal.id)) continue;
       final key = _replacementReviewKey(proposal);
-      if (key != null && (reviewed is! Map || reviewed[proposal.id] != key)) {
+      final approved = reviewed is Map ? reviewed[proposal.id] : null;
+      if (approved != key) {
         selected.remove(proposal.id);
+        _staleDirectoryChoices.add(proposal.id);
       }
     }
   }
@@ -4616,7 +4625,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   // A checkmark only approves the directory details reviewed with this
   // proposal. Keep a fingerprint in the draft, not a second directory copy.
   String? _replacementReviewKey(WorkCodeLegend proposal) {
-    final previous = _changedSavedAssignments(
+    final previous = _reviewScope(
       proposal,
       _savedRosterLegends,
     ).toList();
@@ -7079,6 +7088,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       onChanged: _saving || _loading
                           ? null
                           : (selected) => setState(() {
+                              _staleDirectoryChoices.remove(definition.id);
                               final ids = {..._selectedRosterLegendIds};
                               if (selected == true) {
                                 ids.add(definition.id);
@@ -7094,6 +7104,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       ],
                       details: [
                         ..._legendProvenanceDetails(definition),
+                        if (_staleDirectoryChoices.contains(definition.id)) ...[
+                          'Work Directory changed or could not be verified. Review this code again.',
+                          for (final saved in _reviewScope(definition, _savedRosterLegends))
+                            if (saved.timeWindows.isNotEmpty)
+                              'Saved hours · ${saved.timeWindows.map((window) => _formatLegendWindow(context, window)).join(', ')}',
+                        ],
                         if (definition.assignmentDetails.isNotEmpty)
                           generalizeWorkDetails(definition.assignmentDetails),
                         if (definition.flightIds.isNotEmpty)
@@ -7895,6 +7911,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         .toList(),
     'selectedRosterLegendIds': _selectedRosterLegendIds.toList(),
     'reviewedReplacements': _reviewedReplacements(),
+    'staleDirectoryChoices': _staleDirectoryChoices.toList(),
     'rosterLegendProposals': _rosterLegendProposals
         .map(encodeReviewedLegend)
         .toList(),
@@ -8117,6 +8134,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }).toList();
       }
     }
+    _staleDirectoryChoices
+      ..clear()
+      ..addAll(_draftList(state['staleDirectoryChoices']).whereType<String>());
     _recheckReplacements(
       _selectedRosterLegendIds,
       state['reviewedReplacements'],

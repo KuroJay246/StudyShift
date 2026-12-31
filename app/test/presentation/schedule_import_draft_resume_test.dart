@@ -305,17 +305,23 @@ void main() {
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
-  testWidgets(
-    'resumed code replacement requires review after a directory edit',
-    (tester) async {
+  for (final change in ['details', 'hours', 'removed', 'unrelated']) {
+    testWidgets('resumed code replacement rechecks directory change: $change', (
+      tester,
+    ) async {
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
       addTearDown(database.close);
       final directory = WorkCodeLegendRepository(database);
-      const original = WorkCodeLegend(
+      final original = WorkCodeLegend(
         id: 'local',
         code: 'D4',
         employer: 'Synthetic clinic',
-        assignmentDetails: 'Ward reception',
+        assignmentDetails: change == 'hours'
+            ? 'Outpatient desk'
+            : 'Ward reception',
+        timeWindows: const [
+          WorkCodeTimeWindow(startMinute: 480, endMinute: 960),
+        ],
       );
       await directory.save(original);
       final proposals = [
@@ -379,15 +385,45 @@ void main() {
       await pause();
       await resume(selected: true);
       await pause();
-      await directory.save(original.copyWith(assignmentDetails: 'Lab intake'));
-      await resume(selected: false);
-      expect(find.textContaining('Lab intake'), findsOneWidget);
-      expect(
-        (await directory.getItems()).single.assignmentDetails,
-        'Lab intake',
-      );
-    },
-  );
+      switch (change) {
+        case 'details':
+          await directory.save(
+            original.copyWith(assignmentDetails: 'Lab intake'),
+          );
+        case 'hours':
+          await directory.save(
+            original.copyWith(
+              assignmentDetails: 'Outpatient desk',
+              timeWindows: const [
+                WorkCodeTimeWindow(startMinute: 540, endMinute: 960),
+              ],
+            ),
+          );
+        case 'removed':
+          await directory.delete(original.id);
+        case 'unrelated':
+          await directory.save(
+            const WorkCodeLegend(
+              id: 'other',
+              code: 'D4',
+              employer: 'Other workplace',
+              assignmentDetails: 'Unrelated',
+            ),
+          );
+      }
+      await resume(selected: change == 'unrelated');
+      if (change == 'hours') {
+        expect(find.textContaining('Saved hours'), findsOneWidget);
+      }
+      if (change == 'details') {
+        expect(find.textContaining('Lab intake'), findsOneWidget);
+        expect(
+          (await directory.getItems()).single.assignmentDetails,
+          'Lab intake',
+        );
+      }
+    });
+  }
 
   testWidgets(
     'a draft that cannot be decoded stays saved until explicit discard',
