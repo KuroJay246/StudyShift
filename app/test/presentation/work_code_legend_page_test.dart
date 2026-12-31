@@ -2961,6 +2961,16 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    // A previously observed code was renamed by its owner. Its ID survives.
+    final repository = container.read(workCodeLegendRepositoryProvider);
+    const previousId = 'legend-observed-general-qx';
+    await repository.save(
+      const WorkCodeLegend(
+        id: previousId,
+        code: 'ZX',
+        assignmentDetails: 'Earlier definition',
+      ),
+    );
     await container
         .read(scheduleRepositoryProvider)
         .save(
@@ -2995,6 +3005,11 @@ void main() {
     await tester.tap(find.text('Define shift code'));
     await tester.pumpAndSettle();
     expect(find.text('Add shift code'), findsOneWidget);
+    await tester.tap(find.text('Save shift code'));
+    await tester.pumpAndSettle();
+    final saved = await repository.getItems();
+    expect(saved.map((entry) => entry.code), unorderedEquals(['ZX', 'QX']));
+    expect(saved.singleWhere((entry) => entry.id == previousId).code, 'ZX');
   });
 
   testWidgets(

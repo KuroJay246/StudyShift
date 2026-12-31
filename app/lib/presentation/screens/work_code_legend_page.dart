@@ -185,7 +185,8 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
     if (data.definitions.isEmpty) {
       await _define(
         WorkCodeLegend(
-          id: 'legend-observed-${(data.employerName ?? 'general').toLowerCase().replaceAll(RegExp(r'[^a-z0-9-]'), '-')}-${data.code.toLowerCase().replaceAll(RegExp(r'[^a-z0-9-]'), '-')}',
+          // Reusing a code after a rename must not overwrite its old definition.
+          id: 'legend-${DateTime.now().microsecondsSinceEpoch}',
           code: data.code,
           employer: data.employerName ?? '',
           assignmentDetails: summary,
