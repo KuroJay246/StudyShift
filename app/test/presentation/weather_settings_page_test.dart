@@ -774,13 +774,17 @@ void main() {
   testWidgets(
     'permission denial offers an explicit route to Android settings',
     (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       const channel = MethodChannel('app.shiftstudy/location');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final calls = <String>[];
+      var canOpen = false;
+      var granted = false;
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call.method);
-        if (call.method == 'openAppSettings') return false;
+        if (call.method == 'openAppSettings') return canOpen;
+        if (call.method == 'hasApproximateLocationPermission') return granted;
         throw PlatformException(code: 'location_permission_denied');
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -814,6 +818,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, ['requestFollowPermission', 'openAppSettings']);
       expect(find.textContaining('Permissions'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      canOpen = true;
+      for (final allow in [false, true]) {
+        await tester.ensureVisible(settings);
+        await tester.tap(settings);
+        await tester.pumpAndSettle();
+        final transition = tester.binding.handleAppLifecycleStateChanged;
+        transition(AppLifecycleState.inactive);
+        transition(AppLifecycleState.hidden);
+        transition(AppLifecycleState.paused);
+        granted = allow;
+        transition(AppLifecycleState.hidden);
+        transition(AppLifecycleState.inactive);
+        transition(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+        expect(settings, allow ? findsNothing : findsOneWidget);
+      }
+      expect(calls, [
+        'requestFollowPermission',
+        'openAppSettings',
+        'openAppSettings',
+        'hasApproximateLocationPermission',
+        'openAppSettings',
+        'hasApproximateLocationPermission',
+      ]);
       expect(
         (await PreferencesRepository(database).load()).weatherFollowLocation,
         isFalse,

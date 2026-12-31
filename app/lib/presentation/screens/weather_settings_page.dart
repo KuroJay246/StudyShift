@@ -32,13 +32,42 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   String? _message;
   String? _oneTimeError;
   bool _permissionDenied = false;
+  AppLifecycleListener? _permissionReturn;
+
+  Future<void> _checkPermissionOnReturn() async {
+    _permissionReturn?.dispose();
+    _permissionReturn = null;
+    final denial = _oneTimeError;
+    if (!_permissionDenied || denial == null) return;
+    try {
+      final allowed = await ref
+          .read(approximateWeatherLocationProvider)
+          .hasPermission();
+      if (!mounted || allowed != true || _oneTimeError != denial) return;
+      // A grant removes the warning. A new lookup still needs a user action.
+      setState(() {
+        _permissionDenied = false;
+        _oneTimeError = null;
+      });
+    } on PlatformException {
+      // Keep the recovery action available if Android cannot report access.
+    }
+  }
 
   Future<void> _openAppSettings() async {
+    if (_permissionDenied && _oneTimeError != null) {
+      _permissionReturn?.dispose();
+      _permissionReturn = AppLifecycleListener(
+        onResume: _checkPermissionOnReturn,
+      );
+    }
     final opened = await ref
         .read(approximateWeatherLocationProvider)
         .openAppSettings();
     if (!mounted) return;
     if (!opened) {
+      _permissionReturn?.dispose();
+      _permissionReturn = null;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -46,12 +75,6 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           ),
         ),
       );
-    } else if (_permissionDenied) {
-      // Returning from app info never opts the user into following.
-      setState(() {
-        _permissionDenied = false;
-        _oneTimeError = null;
-      });
     }
   }
 
@@ -66,6 +89,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
 
   @override
   void dispose() {
+    _permissionReturn?.dispose();
     _searchController.dispose();
     _pageController.dispose();
     super.dispose();
