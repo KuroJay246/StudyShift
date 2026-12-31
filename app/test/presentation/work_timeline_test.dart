@@ -73,6 +73,57 @@ void main() {
     expect(closed.worked, 125);
   });
 
+  for (final use24Hour in [true, false]) {
+    testWidgets('saved timeline keeps exact edges with use24Hour=$use24Hour', (
+      tester,
+    ) async {
+      final start = at(0).subtract(const Duration(seconds: 5));
+      final finish = at(240).add(const Duration(seconds: 20));
+      final session = WorkSession(
+        id: 'overnight',
+        scheduleItemId: occurrence.item.id,
+        occurrenceDate: date,
+        title: occurrence.item.title,
+        category: WorkCategory.shift,
+        timeZoneId: 'UTC',
+        intervals: [WorkSessionInterval(startedAt: start, endedAt: finish)],
+        completedAt: finish,
+      );
+      final tracking = TrackedRoster.resolve(occurrence, session, at(700))!;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: WorkTimeline(
+                tracking: tracking,
+                date: date,
+                zone: 'UTC',
+                use24Hour: use24Hour,
+              ),
+            ),
+          ),
+        ),
+      );
+      final arrival = use24Hour ? '21:59:55' : '9:59:55 PM';
+      final departure = use24Hour ? '02:00:20 +1d' : '2:00:20 AM +1d';
+      expect(find.text('Actual · Finished $departure'), findsOneWidget);
+      expect(find.text(arrival), findsOneWidget);
+      expect(find.text(departure), findsOneWidget);
+      expect(
+        find.bySemanticsLabel('Timeline from $arrival to $departure'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Time intervals'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Worked outside roster · $arrival'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('– $departure'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('tiny outside work, pause and overnight plan have exact labels', (
     tester,
   ) async {

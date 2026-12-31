@@ -52,7 +52,9 @@ class WorkTimeline extends StatelessWidget {
         local.hour * 60 + local.minute,
         use24Hour: use24Hour,
       );
-      if (detailed && local.second != 0) {
+      // Saved edges must match the exact interval text and spoken range.
+      // Keep the running summary on the existing minute clock.
+      if ((detailed || !tracking.live) && local.second != 0) {
         final seconds = local.second.toString().padLeft(2, '0');
         final parts = clock.split(' ');
         parts.first = '${parts.first}:$seconds';
