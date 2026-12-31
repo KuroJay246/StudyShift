@@ -2,6 +2,12 @@ package app.shiftstudy.mobile
 
 import io.flutter.plugin.common.MethodChannel
 
+internal class PendingDocumentPicker(
+    val requestCode: Int,
+    val reply: MethodChannel.Result?,
+    val bytes: ByteArray? = null,
+)
+
 /** Retains the in-flight Dart reply while Android recreates its activity in the same process. */
 internal object PendingBackupSaveResultHolder {
     @Volatile
@@ -21,6 +27,23 @@ internal object PendingBackupSaveResultHolder {
             result = reply
         }
         return true
+    }
+
+    fun completePicker(
+        active: PendingDocumentPicker?,
+        requestCode: Int,
+        saveBackupCode: Int,
+    ): PendingDocumentPicker? {
+        // A late callback must leave a different picker and its payload alone.
+        // Only encrypted backup saves have recovery after activity loss.
+        if (active != null && active.requestCode != requestCode) return null
+        val completed = active ?: if (requestCode == saveBackupCode) {
+            PendingDocumentPicker(requestCode, take())
+        } else {
+            return null
+        }
+        if (requestCode == saveBackupCode) clear()
+        return completed
     }
 
     fun take(): MethodChannel.Result? {

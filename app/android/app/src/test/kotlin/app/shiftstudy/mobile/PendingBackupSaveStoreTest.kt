@@ -14,6 +14,41 @@ import org.junit.Test
 
 class PendingBackupSaveStoreTest {
     @Test
+    fun mismatchedPickerCallbackCannotConsumeAnotherRequest() {
+        val backup = 1
+        val restore = 2
+        val calendar = 3
+        val openImport = 4
+        val holder = PendingBackupSaveResultHolder
+        val original = reply()
+        val bytes = byteArrayOf(1, 2)
+        try {
+            val exporting = PendingDocumentPicker(calendar, original, bytes)
+            assertNull(holder.completePicker(exporting, restore, backup))
+            assertNull(holder.completePicker(exporting, backup, backup))
+            val matched = holder.completePicker(exporting, calendar, backup)
+            assertEquals(original, matched?.reply)
+            assertArrayEquals(bytes, matched?.bytes)
+            val restoring = PendingDocumentPicker(restore, original)
+            assertNull(holder.completePicker(restoring, openImport, backup))
+            assertEquals(original, holder.completePicker(restoring, restore, backup)?.reply)
+
+            // A recreated activity can recover an encrypted save, never an
+            // import or restore. A stale import cannot steal the saved reply.
+            assertTrue(holder.tryBeginPicker(null, original) {})
+            assertNull(holder.completePicker(PendingDocumentPicker(backup, original), openImport, backup))
+            assertNull(holder.completePicker(null, openImport, backup))
+            assertNull(holder.completePicker(null, restore, backup))
+            assertEquals(original, holder.completePicker(null, backup, backup)?.reply)
+            val orphan = holder.completePicker(null, backup, backup)
+            assertEquals(backup, orphan?.requestCode)
+            assertNull(orphan?.reply)
+        } finally {
+            holder.clear()
+        }
+    }
+
+    @Test
     fun olderPendingSaveSurvivesUpgradeButEmptyPayloadIsRejected() {
         val directory = Files.createTempDirectory("studyshift-pending-backup").toFile()
         try {

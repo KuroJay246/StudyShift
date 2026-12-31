@@ -59,8 +59,7 @@ internal fun Activity.applyStoredScreenPrivacy() {
 }
 
 class MainActivity : FlutterActivity() {
-    private var backupResult: MethodChannel.Result? = null
-    private var backupBytes: ByteArray? = null
+    private var pendingPicker: PendingDocumentPicker? = null
     private val pendingBackupSaveStore by lazy { PendingBackupSaveStore(noBackupFilesDir) }
     private var offeredTableSource: Uri? = null
     private var pendingImportOcrUri: Uri? = null
@@ -1506,7 +1505,7 @@ class MainActivity : FlutterActivity() {
             { pendingBackupSaveStore.begin(requireNotNull(bytes), requireNotNull(fileName)) }
         } else null
         val accepted = try {
-            PendingBackupSaveResultHolder.tryBeginPicker(backupResult, result, prepareBackup)
+            PendingBackupSaveResultHolder.tryBeginPicker(pendingPicker?.reply, result, prepareBackup)
         } catch (_: Exception) {
             runCatching { pendingBackupSaveStore.clear() }
             result.error(
@@ -1520,8 +1519,7 @@ class MainActivity : FlutterActivity() {
             result.error("document_busy", "A document picker is already open.", null)
             return
         }
-        backupResult = result
-        backupBytes = bytes
+        pendingPicker = PendingDocumentPicker(requestCode, result, bytes)
         val intent = Intent(
             if (requestCode == SAVE_BACKUP_REQUEST || requestCode == SAVE_CALENDAR_REQUEST) Intent.ACTION_CREATE_DOCUMENT
             else Intent.ACTION_OPEN_DOCUMENT,
@@ -1545,12 +1543,11 @@ class MainActivity : FlutterActivity() {
         try {
             startActivityForResult(intent, requestCode)
         } catch (_: Exception) {
-            backupResult = null
+            pendingPicker = null
             if (requestCode == SAVE_BACKUP_REQUEST) {
                 PendingBackupSaveResultHolder.clear()
                 runCatching { pendingBackupSaveStore.clear() }
             }
-            backupBytes = null
             result.error("backup_picker_unavailable", "Android could not open a document picker.", null)
         }
     }
@@ -1567,27 +1564,20 @@ class MainActivity : FlutterActivity() {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
-        val activeBackupResult = if (requestCode == SAVE_BACKUP_REQUEST) {
-            backupResult ?: PendingBackupSaveResultHolder.take()
-        } else {
-            backupResult
+        val completed = PendingBackupSaveResultHolder.completePicker(pendingPicker, requestCode, SAVE_BACKUP_REQUEST)
+        if (completed == null) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
         }
+        pendingPicker = null
+        val activeBackupResult = completed.reply
         val hasPendingResult = activeBackupResult != null
         val pending = activeBackupResult ?: object : MethodChannel.Result {
             override fun success(result: Any?) = Unit
             override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
             override fun notImplemented() = Unit
         }
-        backupResult = null
-        if (requestCode == SAVE_BACKUP_REQUEST) {
-            PendingBackupSaveResultHolder.clear()
-        }
-        val bytes = backupBytes
-        backupBytes = null
-        if (!hasPendingResult && requestCode != SAVE_BACKUP_REQUEST) {
-            super.onActivityResult(requestCode, resultCode, data)
-            return
-        }
+        val bytes = completed.bytes
         if (resultCode != RESULT_OK) {
             if (requestCode == OPEN_UNIFIED_IMPORT_REQUEST) {
                 pendingImportOcrUri = null
