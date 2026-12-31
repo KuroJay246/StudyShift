@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import org.json.JSONObject
+import java.time.LocalDate
 import java.util.concurrent.Executors
 
 internal fun shouldRefreshAllWidgets(action: String?): Boolean = action in setOf(
@@ -204,8 +205,13 @@ internal object ScheduleWidgetRefreshScheduler {
     private fun projectedWidgetIntervals(snapshot: String): WidgetRefreshIntervals? =
         runCatching {
             val root = JSONObject(snapshot)
-            if (!isSupportedWidgetSnapshotSchema(root.optInt("schemaVersion"))) return null
-            val intervals = WidgetRefreshIntervals()
+            val schema = root.optInt("schemaVersion")
+            if (!isSupportedWidgetSnapshotSchema(schema)) return null
+            val intervals = WidgetRefreshIntervals(
+                schema,
+                LocalDate.parse(root.getString("localDate")),
+                LocalDate.parse(root.getString("throughDate")),
+            )
             fun collect(event: JSONObject, fallback: Boolean = false) {
                 val values = event.optJSONArray("intervals") ?: return
                 val completed = event.optBoolean("isCompleted")

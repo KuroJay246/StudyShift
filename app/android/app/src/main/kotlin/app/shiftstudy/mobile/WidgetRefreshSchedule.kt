@@ -1,6 +1,7 @@
 package app.shiftstudy.mobile
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 // A single RemoteViews payload may contain several independently rendered
@@ -15,7 +16,11 @@ internal class WidgetRenderTime(val instant: Instant, private val elapsedMillis:
         launcherCountdownBase(nowMillis, elapsedMillis, startMillis, zone)
 }
 
-internal class WidgetRefreshIntervals {
+internal class WidgetRefreshIntervals(
+    private val schemaVersion: Int,
+    private val coverageStart: LocalDate,
+    private val coverageEnd: LocalDate,
+) {
     private val all = mutableListOf<Pair<Long, Long>>()
     private val countdowns = mutableListOf<Pair<Long, Long>>()
 
@@ -27,8 +32,19 @@ internal class WidgetRefreshIntervals {
         if (!completed && !dayOff) countdowns.add(slot)
     }
 
-    fun next(nowMillis: Long, refreshCountdown: Boolean, zone: ZoneId = ZoneId.systemDefault()) =
-        nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, countdowns)
+    fun next(nowMillis: Long, refreshCountdown: Boolean, zone: ZoneId = ZoneId.systemDefault()): Long? {
+        val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        if (coverageEnd.isBefore(coverageStart)) return null
+        // A clock or zone change can temporarily put us before the saved day.
+        if (today.isBefore(coverageStart)) return coverageStart.atStartOfDay(zone).toInstant().toEpochMilli()
+        // Next uses the full rolling window. Keep sparse nextByFilter events
+        // while that view is usable, then stop waking for a stale projection.
+        val expired = isWidgetSnapshotStale(
+            ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT, schemaVersion, today, coverageStart, coverageEnd,
+        )
+        if (expired) return null
+        return nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, countdowns)
+    }
 }
 
 // Today changes at the next civil day even if a snapshot only contains

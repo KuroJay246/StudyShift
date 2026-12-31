@@ -2,6 +2,7 @@ package app.shiftstudy.mobile
 
 import android.content.Intent
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,7 +17,8 @@ class WidgetRefreshScheduleTest {
         val now = epoch("2034-03-23T10:00:00Z")
         val start = now + 3_600_000L
         val end = start + 3_600_000L
-        val slots = WidgetRefreshIntervals()
+        val day = LocalDate.parse("2034-03-23")
+        val slots = WidgetRefreshIntervals(8, day, day)
         slots.add(start, end, completed = true, dayOff = false)
         assertEquals(start, slots.next(now, true, zone))
         slots.add(end, end + 3_600_000L, completed = false, dayOff = true)
@@ -24,6 +26,30 @@ class WidgetRefreshScheduleTest {
         slots.add(start, end, completed = false, dayOff = false)
         assertEquals(now + 60_000L, slots.next(now, true, zone))
         assertEquals(start, slots.next(now, false, zone))
+    }
+
+    @Test
+    fun expiredProjectionStopsAlarmsWithoutLosingSparseNextOrClockRecovery() {
+        val zone = ZoneId.of("America/Toronto")
+        val first = LocalDate.parse("2034-03-11")
+        val last = first.plusDays(1)
+        val expired = last.plusDays(1)
+        fun midnight(day: LocalDate) = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val now = midnight(expired) + 60_000L
+        val nextStart = now + 3_600_000L
+        val shortened = WidgetRefreshIntervals(8, first, last)
+        // Size-limited snapshots keep nextByFilter beyond throughDate.
+        shortened.add(nextStart, nextStart + 3_600_000L, completed = false, dayOff = false)
+        assertNull(shortened.next(now, true, zone))
+        assertNull(shortened.next(now, false, zone))
+        assertEquals(midnight(expired), shortened.next(midnight(last), true, zone))
+        assertEquals(midnight(first), shortened.next(midnight(first.minusDays(2)), true, zone))
+        val replaced = WidgetRefreshIntervals(8, first, expired)
+        replaced.add(nextStart, nextStart + 3_600_000L, completed = false, dayOff = false)
+        assertEquals(now + 60_000L, replaced.next(now, true, zone))
+        assertEquals(nextStart, replaced.next(now, false, zone))
+        assertNull(WidgetRefreshIntervals(4, first, expired).next(midnight(last), true, zone))
+        assertNull(WidgetRefreshIntervals(8, last, first).next(midnight(first), true, zone))
     }
 
     @Test
