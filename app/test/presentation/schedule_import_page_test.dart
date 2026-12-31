@@ -4867,6 +4867,7 @@ Taylor Reed
     bool undated = false,
     bool previousWeek = false,
     bool firstDayOff = false,
+    bool includePeer = false,
     String hours = '0630-0930/1200-1600',
   }) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
@@ -4915,6 +4916,22 @@ Taylor Reed
           'bottom': .22,
           'page': 0,
         },
+      if (includePeer)
+        for (final entry in [
+          ('Synthetic peer', .01),
+          ('OFF', .12),
+          ('OFF', .29),
+          ('Q7', .46),
+        ])
+          {
+            'text': entry.$1,
+            'left': entry.$2,
+            'top': .24,
+            'right': entry.$2 + .04,
+            'bottom': .26,
+            'page': 0,
+            'confidence': .99,
+          },
       {
         'text': 'SHIFT',
         'left': .64,
@@ -5046,6 +5063,39 @@ Taylor Reed
     return database;
   }
 
+  testWidgets('correcting a legend updates the new shift intervals', (
+    tester,
+  ) async {
+    final database = await reviewQ7Roster(
+      tester,
+      conflict: false,
+      firstDayOff: true,
+      includePeer: true,
+    );
+    await openImportSection(tester, 'smart-import-group-codes');
+    final edit = find.byTooltip('Review or correct Q7');
+    await ensureImportListVisible(tester, edit);
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    final remove = find.byTooltip('Remove interval 2');
+    await tester.ensureVisible(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use in import'));
+    await tester.pumpAndSettle();
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await ensureImportListVisible(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final items = await ScheduleRepository(database).getItems();
+    final shift = items.singleWhere((item) => item.code == 'Q7');
+    expect(shift.coworkers, ['Synthetic peer']);
+    expect(shift.intervals, hasLength(1));
+    expect(shift.intervals.single.startMinute, 390);
+    expect(shift.intervals.single.endMinute, 570);
+  });
+
   testWidgets('damaged legend cannot silently save a partial shift', (
     tester,
   ) async {
@@ -5055,6 +5105,14 @@ Taylor Reed
       firstDayOff: true,
       hours: '0800-1200 1300-16O0 Dispatch',
     );
+    final warning = find.text('Review Q7 times');
+    await ensureImportListVisible(tester, warning);
+    await tester.tap(warning);
+    await tester.pumpAndSettle();
+    expect(find.text('Use in import'), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
     await openImportSection(tester, 'smart-import-group-codes');
     final code = find.widgetWithText(CheckboxListTile, 'Q7');
     expect(tester.widget<CheckboxListTile>(code).value, isFalse);

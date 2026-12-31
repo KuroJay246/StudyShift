@@ -455,6 +455,16 @@ class _RosterNameCorrectionDialogState
   );
 }
 
+List<EventInterval> _rosterIntervals(WorkCodeLegend legend) => [
+  for (final window in legend.timeWindows)
+    EventInterval(
+      startDayOffset: 0,
+      startMinute: window.startMinute,
+      endDayOffset: window.endDayOffset,
+      endMinute: window.endMinute,
+    ),
+];
+
 String _rosterEventTitle(WorkCodeLegend legend, {String? workplace}) {
   return suggestWorkShiftTitle(
     code: legend.code,
@@ -478,6 +488,7 @@ class _ImportRow {
     this.existing,
     this.ambiguousMatch = false,
     this.coworkerOnly = false,
+    this.sameCodeCoworkers,
     this.requiresCoworkerReplacementConfirmation = false,
     this.rosterOccurrenceDate,
     this.reviewedCoworkers,
@@ -492,6 +503,7 @@ class _ImportRow {
   final ScheduleItem? existing;
   final bool ambiguousMatch;
   final bool coworkerOnly;
+  final bool? sameCodeCoworkers;
   final bool requiresCoworkerReplacementConfirmation;
   final CivilDate? rosterOccurrenceDate;
   final List<String>? reviewedCoworkers;
@@ -508,6 +520,7 @@ class _ImportRow {
     ScheduleImportProposal? proposal,
     bool? included,
     bool? coworkerOnly,
+    bool? sameCodeCoworkers,
     bool? requiresCoworkerReplacementConfirmation,
     CivilDate? rosterOccurrenceDate,
     List<RosterAssociation>? associations,
@@ -518,6 +531,7 @@ class _ImportRow {
     existing: existing,
     ambiguousMatch: ambiguousMatch,
     coworkerOnly: coworkerOnly ?? this.coworkerOnly,
+    sameCodeCoworkers: sameCodeCoworkers ?? this.sameCodeCoworkers,
     requiresCoworkerReplacementConfirmation:
         requiresCoworkerReplacementConfirmation ??
         this.requiresCoworkerReplacementConfirmation,
@@ -1019,7 +1033,79 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
   }
 
+  _ImportRow _applyLegendEdit(
+    _ImportRow row,
+    String source,
+    List<WorkCodeLegend> candidates,
+    WorkCodeLegend original,
+    WorkCodeLegend corrected,
+  ) {
+    final item = row.proposal.item;
+    if (row.effectiveSourceName != source ||
+        item.kind != ScheduleKind.work ||
+        item.code != original.code ||
+        _rosterEmployerKey(item.employerName) !=
+            _rosterEmployerKey(original.employer) ||
+        selectCurrentRosterWorkCodeDefinition(candidates, item.startDate)?.id !=
+            original.id) {
+      return row;
+    }
+
+    // Directory edits cannot reassign saved work or move dated links.
+    // Keep separately edited shifts intact and never replace their titles.
+    // Only same-code names are independent of the interval. Older batch
+    // drafts cannot establish which scope was used in each file.
+    final sameCode = row.sameCodeCoworkers ??
+        (_sourceType != ScheduleImportSourceType.batch &&
+            _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode);
+    final changedTimes = !listEquals(original.timeWindows, corrected.timeWindows);
+    final changedScope = original.code != corrected.code ||
+        _rosterEmployerKey(original.employer) !=
+            _rosterEmployerKey(corrected.employer) ||
+        original.effectiveStartDate != corrected.effectiveStartDate ||
+        original.effectiveEndDate != corrected.effectiveEndDate ||
+        nonTimedRosterCategory(corrected) != null ||
+        corrected.timeWindows.isEmpty;
+    if (row.existing != null ||
+        row.ambiguousMatch ||
+        row.coworkerOnly ||
+        item.workCategory != WorkCategory.shift ||
+        changedScope ||
+        row.associations.isNotEmpty ||
+        (item.coworkers.isNotEmpty && !sameCode) ||
+        item.importProvenance?.uid.startsWith('roster-cell-') != true ||
+        item.title != _rosterEventTitle(original, workplace: _savedWorkplace) ||
+        (item.codeMeaning ?? '') != original.assignmentDetails ||
+        !listEquals(item.intervals, _rosterIntervals(original))) {
+      return changedTimes || changedScope ? row.copyWith(included: false) : row;
+    }
+    return row.copyWith(
+      proposal: ScheduleImportProposal(
+        item: item.copyWith(
+          title: _rosterEventTitle(corrected, workplace: _savedWorkplace),
+          codeMeaning: corrected.assignmentDetails,
+          intervals: _rosterIntervals(corrected),
+        ),
+        sourceText: row.proposal.sourceText,
+      ),
+    );
+  }
+
   Future<void> _reviewRosterLegend(WorkCodeLegend definition) async {
+    final sources = _rosterLegendProposalsBySource.entries
+        .where((entry) => entry.value.any((code) => code.id == definition.id))
+        .toList();
+    if (sources.length != 1) {
+      setState(() => _error = 'Check the source file before editing this code.');
+      return;
+    }
+    final source = sources.single;
+    final candidates = source.value
+        .where((code) =>
+            code.code == definition.code &&
+            _rosterEmployerKey(code.employer) ==
+                _rosterEmployerKey(definition.employer))
+        .toList();
     final corrected = await showDialog<WorkCodeLegend>(
       context: context,
       builder: (_) => WorkCodeLegendEditorDialog(
@@ -1029,15 +1115,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     if (!mounted || corrected == null) return;
     setState(() {
-      for (final entry in _rosterLegendProposalsBySource.entries) {
-        if (entry.value.any((proposal) => proposal.id == definition.id)) {
-          _rosterLegendProposalsBySource[entry.key] = [
-            for (final proposal in entry.value)
-              if (proposal.id == definition.id) corrected else proposal,
-          ];
-          break;
-        }
-      }
+      _rosterLegendProposalsBySource[source.key] = [
+        for (final proposal in source.value)
+          if (proposal.id == definition.id) corrected else proposal,
+      ];
       _rosterLegendProposals = [
         for (final proposals in _rosterLegendProposalsBySource.values)
           ...proposals,
@@ -1047,27 +1128,23 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (_changedSavedAssignment(corrected, _savedRosterLegends) == null)
           corrected.id,
       };
-      _rows = [
+      final editedRows = [
         for (final row in _rows)
-          if (row.effectiveSourceName == _sourceName &&
-              row.proposal.item.kind == ScheduleKind.work &&
-              row.proposal.item.code?.trim().toUpperCase() ==
-                  corrected.code.trim().toUpperCase())
-            row.copyWith(
-              proposal: ScheduleImportProposal(
-                item: row.proposal.item.copyWith(
-                  title: _rosterEventTitle(
-                    corrected,
-                    workplace: _savedWorkplace,
-                  ),
-                  codeMeaning: corrected.assignmentDetails,
-                ),
-                sourceText: row.proposal.sourceText,
-              ),
-            )
-          else
-            row,
+          _applyLegendEdit(row, source.key, candidates, definition, corrected),
       ];
+      final needsReview = editedRows.indexed.any(
+        (entry) => _rows[entry.$1].included && !entry.$2.included,
+      );
+      _rows = editedRows;
+      if (needsReview) {
+        _notices = [
+          ..._notices,
+          ScheduleImportNotice(
+            'Check ${definition.code} in My schedule. Saved, linked or '
+            'edited shifts kept their own times and were deselected.',
+          ),
+        ];
+      }
     });
   }
 
@@ -3614,16 +3691,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
           continue;
         }
-        final intervals = legend.timeWindows
-            .map(
-              (window) => EventInterval(
-                startDayOffset: 0,
-                startMinute: window.startMinute,
-                endDayOffset: window.endDayOffset,
-                endMinute: window.endMinute,
-              ),
-            )
-            .toList(growable: false);
+        final intervals = _rosterIntervals(legend);
         final sourceText = 'Roster cell ${cell.rawCode}';
         final associationReview =
             nonTimedCategory == null &&
@@ -3778,6 +3846,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
         proposals.add(
           reviewRow.copyWith(
+            sameCodeCoworkers:
+                _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode,
             included:
                 canPreselect &&
                 (reviewRow.existing == null || reviewRow.coworkerOnly) &&
@@ -4203,18 +4273,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ? 'Day off'
           : _rosterEventTitle(definition!, workplace: _savedWorkplace),
       startDate: CivilDate(date.year, date.month, date.day),
-      intervals: offMarker
-          ? const []
-          : definition!.timeWindows
-                .map(
-                  (window) => EventInterval(
-                    startDayOffset: 0,
-                    startMinute: window.startMinute,
-                    endDayOffset: window.endDayOffset,
-                    endMinute: window.endMinute,
-                  ),
-                )
-                .toList(growable: false),
+      intervals: offMarker ? const [] : _rosterIntervals(definition!),
       timeZoneId: nonTimedCategory == null ? rosterZone : null,
       code: code,
       codeMeaning: offMarker ? 'Day off' : definition!.assignmentDetails,
@@ -4605,7 +4664,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   }.length;
 
   List<String> _legendProvenanceDetails(WorkCodeLegend definition) {
-    if (_rosterLegendProposalsBySource.length <= 1) return const [];
+    if (_rosterLegendProposalsBySource.length <= 1 &&
+        _sourceType != ScheduleImportSourceType.batch) {
+      return const [];
+    }
     for (final entry in _rosterLegendProposalsBySource.entries) {
       if (entry.value.any((proposal) => proposal.id == definition.id)) {
         return ['Source: ${entry.key}'];
@@ -6674,9 +6736,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final availableRosterSupervisorCandidates =
         _availableRosterSupervisorCandidates();
     final manualSupervisorProfiles = _selectedManualRosterSupervisors();
-    final hasAmbiguousOcrTime = _rosterLegendProposals.any(
-      (entry) => !_rosterLegendParser.isSafeToPreselect(entry),
-    );
+    final unclearCodes = _rosterLegendProposals
+        .where((entry) => !_rosterLegendParser.isSafeToPreselect(entry))
+        .toList();
+    final hasAmbiguousOcrTime = unclearCodes.isNotEmpty;
+    final unclear = _uncertainRosterKeys();
     final hasScheduleMatches = scheduleRows.any(_selectedEventMatch);
     final hasStudyMatches = studyRows.any(_selectedEventMatch);
     final hasChanges =
@@ -6838,13 +6902,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     for (final conflict in _rosterLegendConflicts)
                       _rosterLegendConflictTile(conflict),
                   ],
-                  if (hasAmbiguousOcrTime)
-                    const ListTile(
-                      leading: Icon(Icons.schedule_outlined),
-                      title: Text(
-                        'Check unclear code times before selecting affected '
-                        'shifts or coworker updates.',
-                      ),
+                  for (final code in unclearCodes)
+                    ListTile(
+                      leading: const Icon(Icons.schedule_outlined),
+                      title: Text('Review ${code.code} times'),
+                      subtitle: Text([
+                        ..._legendProvenanceDetails(code),
+                        for (final window in code.timeWindows)
+                          _formatLegendWindow(context, window),
+                        'Check for missing hours before selecting shifts.',
+                      ].join('\n')),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _saving || _loading
+                          ? null
+                          : () => _reviewRosterLegend(code),
                     ),
                   for (final notice in _notices)
                     ListTile(
@@ -6948,7 +7019,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                           : (value) =>
                                 setState(() => _addShiftReminders = value),
                     ),
-                  ..._proposalRows(scheduleRows, use24Hour),
+                  ..._proposalRows(scheduleRows, use24Hour, unclear: unclear),
                   if (hasScheduleMatches)
                     SwitchListTile(
                       key: const ValueKey('replace-matching-import-events'),
@@ -7105,7 +7176,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 children: [
                   for (final row in coworkerRows)
                     if (row.coworkerOnly)
-                      ..._proposalRows([row], use24Hour)
+                      ..._proposalRows([row], use24Hour, unclear: unclear)
                     else
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -7344,11 +7415,33 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
-  List<Widget> _proposalRows(List<_ImportRow> rows, bool use24Hour) => [
+  Set<(String, String, String)> _uncertainRosterKeys() => {
+    for (final source in _rosterLegendProposalsBySource.entries)
+      for (final legend in source.value)
+        if (!_rosterLegendParser.isSafeToPreselect(legend))
+          (
+            source.key,
+            _rosterEmployerKey(legend.employer),
+            legend.code.trim().toUpperCase(),
+          ),
+  };
+
+  (String?, String, String?) _rowRosterKey(_ImportRow row) => (
+    row.effectiveSourceName ?? _sourceName,
+    _rosterEmployerKey(row.proposal.item.employerName),
+    row.proposal.item.code?.trim().toUpperCase(),
+  );
+
+  List<Widget> _proposalRows(
+    List<_ImportRow> rows,
+    bool use24Hour, {
+    Set<(String, String, String)> unclear = const {},
+  }) => [
     for (var index = 0; index < rows.length; index++) ...[
       if (index > 0) const Divider(height: 1),
       _ProposalCard(
         row: rows[index],
+        checkTime: unclear.contains(_rowRosterKey(rows[index])),
         use24Hour: use24Hour,
         enabled: !_saving && !_loading,
         onSelected: (selected) {
@@ -7994,27 +8087,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     // Older previews selected shifts even when their scanned time was
     // uncertain. Keep edits, but require a fresh selection in that file.
     if (state['checkedLegendDependencies'] != true) {
-      final uncertain = {
-        for (final source in _rosterLegendProposalsBySource.entries)
-          for (final legend in source.value)
-            if (!_rosterLegendParser.isSafeToPreselect(legend))
-              (
-                source.key,
-                _rosterEmployerKey(legend.employer),
-                legend.code.trim().toUpperCase(),
-              ),
-      };
+      final uncertain = _uncertainRosterKeys();
       if (uncertain.isNotEmpty) {
         _rows = _rows.map((row) {
           final item = row.proposal.item;
-          final key = (
-            row.effectiveSourceName ?? _sourceName,
-            _rosterEmployerKey(item.employerName),
-            item.code?.trim().toUpperCase(),
-          );
           if (row.included &&
               item.kind == ScheduleKind.work &&
-              uncertain.contains(key)) {
+              uncertain.contains(_rowRosterKey(row))) {
             return row.copyWith(included: false);
           }
           return row;
@@ -8161,6 +8240,8 @@ Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   'existing': row.existing == null ? null : encodeReviewedItem(row.existing!),
   'ambiguous': row.ambiguousMatch,
   'coworkerOnly': row.coworkerOnly,
+  if (row.sameCodeCoworkers != null)
+    'sameCodeCoworkers': row.sameCodeCoworkers,
   'confirmCoworkerReplacement': row.requiresCoworkerReplacementConfirmation,
   'occurrenceDate': row.rosterOccurrenceDate?.toString(),
   'reviewedCoworkers': row.reviewedCoworkers,
@@ -8191,6 +8272,7 @@ _ImportRow _decodeImportRow(Object? value) {
         : _decodeScheduleItem(row['existing']),
     ambiguousMatch: row['ambiguous'] == true,
     coworkerOnly: row['coworkerOnly'] == true,
+    sameCodeCoworkers: row['sameCodeCoworkers'] as bool?,
     requiresCoworkerReplacementConfirmation:
         row['confirmCoworkerReplacement'] == true,
     rosterOccurrenceDate: _draftCivilDate(row['occurrenceDate']),
@@ -8715,6 +8797,7 @@ DateTime? _draftDateTime(Object? value) =>
 
 class _ProposalCard extends StatelessWidget {
   const _ProposalCard({
+    required this.checkTime,
     required this.row,
     required this.use24Hour,
     required this.onSelected,
@@ -8722,6 +8805,7 @@ class _ProposalCard extends StatelessWidget {
     required this.enabled,
   });
 
+  final bool checkTime;
   final _ImportRow row;
   final bool use24Hour;
   final ValueChanged<bool> onSelected;
@@ -8783,6 +8867,7 @@ class _ProposalCard extends StatelessWidget {
                   title: Text(item.title),
                   subtitle: Text([
                     localizations.formatFullDate(date),
+                    if (checkTime) 'Check ${item.code} times',
                     time,
                     if (item.title.trim().toLowerCase() != category.toLowerCase())
                       category,

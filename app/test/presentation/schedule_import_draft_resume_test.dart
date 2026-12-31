@@ -190,11 +190,7 @@ void main() {
     expect(await ScheduleRepository(database).getItems(), isEmpty);
   });
 
-  testWidgets('legacy partial shift needs review only for its source', (
-    tester,
-  ) async {
-    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-    addTearDown(database.close);
+  void stagePartialBatch() {
     final proposals = [
       {
         'id': 'partial',
@@ -240,6 +236,44 @@ void main() {
         ],
       },
     });
+  }
+
+  testWidgets('editing an earlier file leaves later and custom titles alone', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    stagePartialBatch();
+    await tester.pumpWidget(draftApp(database));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume import'));
+    await tester.pumpAndSettle();
+    final edit = find.byTooltip('Review or correct T8');
+    await tester.scrollUntilVisible(
+      edit,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use in import'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    final state = jsonDecode(platformDraft[0]!)['state'];
+    expect(
+      [for (final row in state['rows']) row['proposal']['item']['title']],
+      ['Shift from first.pdf', 'Shift from second.pdf'],
+    );
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+  });
+
+  testWidgets('legacy partial shift needs review only for its source', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    stagePartialBatch();
     final first = find.widgetWithText(CheckboxListTile, 'Shift from first.pdf');
     final other = find.widgetWithText(CheckboxListTile, 'Shift from second.pdf');
     Future<void> resume() async {
@@ -258,6 +292,7 @@ void main() {
     await resume();
     expect(tester.widget<CheckboxListTile>(first).value, isFalse);
     expect(tester.widget<CheckboxListTile>(other).value, isTrue);
+    expect(find.textContaining('Check T8 times'), findsOneWidget);
     await tester.ensureVisible(first);
     await tester.pumpAndSettle();
     await tester.tap(first);

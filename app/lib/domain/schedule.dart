@@ -459,6 +459,7 @@ class ScheduleItem {
               deadlineType == DeadlineType.assignment));
 
   ScheduleItem copyWith({
+    List<EventInterval>? intervals,
     String? title,
     Object? code = _unchanged,
     Object? codeMeaning = _unchanged,
@@ -482,7 +483,7 @@ class ScheduleItem {
     kind: kind,
     title: title ?? this.title,
     startDate: startDate,
-    intervals: intervals,
+    intervals: intervals ?? this.intervals,
     timeZoneId: timeZoneId,
     code: _optionalValue(code, this.code),
     codeMeaning: _optionalValue(codeMeaning, this.codeMeaning),
