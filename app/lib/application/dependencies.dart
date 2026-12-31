@@ -233,14 +233,19 @@ final widgetSnapshotPublisherProvider = Provider<WidgetSnapshotPublisher>(
 /// synchronization path while the app is open.
 Future<void> refreshWidgetSnapshot(WidgetRef ref) async {
   if (kIsWeb) return;
+  // A completion or manual refresh can outlive the initiating route.
+  // Resolve every dependency while its WidgetRef is still valid.
   final repository = ref.read(scheduleRepositoryProvider);
   final overtimeRepository = ref.read(workOvertimeRepositoryProvider);
+  final sessionRepository = ref.read(workSessionRepositoryProvider);
+  final preferencesRepository = ref.read(preferencesRepositoryProvider);
+  final publisher = ref.read(widgetSnapshotPublisherProvider);
   final items = await repository.getItems();
   final overtimeAdjustments = await overtimeRepository.getAll();
-  final workSessions = await ref.read(workSessionRepositoryProvider).getAll();
-  final preferences = await ref.read(preferencesRepositoryProvider).load();
+  final workSessions = await sessionRepository.getAll();
+  final preferences = await preferencesRepository.load();
   await _publishWidgetSnapshot(
-    publisher: ref.read(widgetSnapshotPublisherProvider),
+    publisher: publisher,
     items: items,
     now: DateTime.now(),
     overtimeAdjustments: overtimeAdjustments,

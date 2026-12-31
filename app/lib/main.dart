@@ -119,7 +119,6 @@ class _MainAppState extends ConsumerState<MainApp> {
         widgetLaunchDestination.hasValue;
     final destination = startupError != null
         ? StartupFailureScreen(
-            message: startupError.toString(),
             onRetry: () {
               ref.invalidate(appPreferencesProvider);
               ref.invalidate(scheduleItemsProvider);

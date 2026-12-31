@@ -26,7 +26,7 @@ class GeneralSettingsPage extends ConsumerWidget {
                 title: 'Time format',
                 value: timeFormatLabel(preferences?.use24HourTime),
                 onTap: () =>
-                    _chooseTimeFormat(context, ref, preferences?.use24HourTime),
+                    _chooseTimeFormat(context, preferences?.use24HourTime),
               ),
               ScheduleFocusRow(mode: effectiveMode),
             ],
@@ -36,11 +36,7 @@ class GeneralSettingsPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _chooseTimeFormat(
-    BuildContext context,
-    WidgetRef ref,
-    bool? current,
-  ) async {
+  Future<void> _chooseTimeFormat(BuildContext context, bool? current) async {
     final selected = await _choose<String>(
       context,
       'Time format',
@@ -51,44 +47,60 @@ class GeneralSettingsPage extends ConsumerWidget {
           ? '24'
           : '12',
     );
-    if (selected == null) return;
-    final repo = ref.read(preferencesRepositoryProvider);
-    if (selected == 'system') {
-      await repo.clear('use_24_hour_time');
-    } else {
-      await repo.set24HourTime(selected == '24');
-    }
-    ref.invalidate(appPreferencesProvider);
+    if (selected == null || !context.mounted) return;
+    await _savePreference(
+      context,
+      (repo) => selected == 'system'
+          ? repo.clear('use_24_hour_time')
+          : repo.set24HourTime(selected == '24'),
+    );
   }
 }
 
-class ScheduleFocusRow extends ConsumerWidget {
+class ScheduleFocusRow extends StatelessWidget {
   const ScheduleFocusRow({super.key, required this.mode});
   final ScheduleMode mode;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => SettingsValueRow(
+  Widget build(BuildContext context) => SettingsValueRow(
     icon: Icons.tune_rounded,
     title: 'Schedule focus',
     value: _modeName(mode),
-    onTap: () => _chooseMode(context, ref, mode),
+    onTap: () => _chooseMode(context, mode),
   );
 
-  Future<void> _chooseMode(
-    BuildContext context,
-    WidgetRef ref,
-    ScheduleMode current,
-  ) async {
+  Future<void> _chooseMode(BuildContext context, ScheduleMode current) async {
     final selected = await _choose<ScheduleMode>(
       context,
       'Schedule focus',
       ScheduleMode.values.map((value) => (_modeName(value), value)).toList(),
       current,
     );
-    if (selected == null) return;
-    await ref.read(preferencesRepositoryProvider).setScheduleMode(selected);
-    ref.invalidate(appPreferencesProvider);
+    if (selected == null || !context.mounted) return;
+    await _savePreference(context, (repo) => repo.setScheduleMode(selected));
   }
+}
+
+Future<void> _savePreference(
+  BuildContext context,
+  Future<void> Function(PreferencesRepository) save,
+) async {
+  // The initiating page may close while storage is writing. Refresh the
+  // owning scope on success without retaining a disposed widget reference.
+  final container = ProviderScope.containerOf(context, listen: false);
+  try {
+    await save(container.read(preferencesRepositoryProvider));
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not save this preference. Try again.'),
+        ),
+      );
+    }
+    return;
+  }
+  container.invalidate(appPreferencesProvider);
 }
 
 String timeFormatLabel(bool? use24Hour) => switch (use24Hour) {
@@ -120,12 +132,13 @@ Future<T?> _choose<T>(
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             child: Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: Text(title, style: Theme.of(context).textTheme.titleLarge),
             ),
           ),
           for (final option in options)
             ListTile(
+              selected: option.$2 == selected,
               title: Text(option.$1),
               trailing: option.$2 == selected
                   ? const Icon(Icons.check_rounded)

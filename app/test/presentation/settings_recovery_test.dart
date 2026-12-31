@@ -1,0 +1,195 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/application/dependencies.dart';
+import 'package:shift_study/data/preferences_repository.dart';
+import 'package:shift_study/data/schedule_database.dart';
+import 'package:shift_study/data/schedule_repository.dart';
+import 'package:shift_study/domain/schedule.dart';
+import 'package:shift_study/platform/local_reminders.dart';
+import 'package:shift_study/presentation/app_theme.dart';
+import 'package:shift_study/presentation/screens/advanced_settings_page.dart';
+import 'package:shift_study/presentation/screens/general_settings_page.dart';
+import 'package:shift_study/presentation/screens/planner_setup_page.dart';
+import 'package:shift_study/presentation/startup_launch_gate.dart';
+
+class _UnavailableWrites extends PreferencesRepository {
+  _UnavailableWrites(super.database);
+
+  @override
+  Future<void> setScheduleMode(ScheduleMode value) async =>
+      throw StateError('Storage unavailable');
+
+  @override
+  Future<void> set24HourTime(bool value) async =>
+      throw StateError('Storage unavailable');
+}
+
+class _DelayedSchedule extends ScheduleRepository {
+  _DelayedSchedule(super.database);
+
+  final release = Completer<void>();
+  int reads = 0;
+
+  @override
+  Future<List<ScheduleItem>> getItems() async {
+    reads++;
+    await release.future;
+    return super.getItems();
+  }
+}
+
+class _ReminderRecorder extends LocalReminderService {
+  final planned = <List<String>>[];
+
+  @override
+  Future<void> reconcile(List<ScheduleItem> items, {DateTime? now}) async {
+    planned.add([for (final session in sessions) session.id]);
+  }
+}
+
+void main() {
+  testWidgets('Startup failure keeps retry reachable in compact landscape', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(568, 240));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var retries = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: StartupFailureScreen(onRetry: () => retries++),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    final retry = find.text('Try again');
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    await tester.tap(retry);
+    expect(retries, 1);
+  });
+
+  for (final setup in [false, true]) {
+    final title = setup ? 'Schedule focus' : 'Time format';
+    testWidgets('$title keeps the previous preference on save failure', (
+      tester,
+    ) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final preferences = _UnavailableWrites(database);
+      final container = ProviderContainer(
+        overrides: [
+          preferencesRepositoryProvider.overrideWithValue(preferences),
+        ],
+      );
+      addTearDown(database.close);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: setup
+                ? const PlannerSetupPage(mode: ScheduleMode.workAndSchool)
+                : const GeneralSettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(title));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(setup ? 'School' : '24-hour'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text('Could not save this preference. Try again.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(setup ? 'Work + School' : 'Follow system'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(title));
+      await tester.pumpAndSettle();
+      final current = setup ? 'Work + School' : 'System';
+      final tile = tester.widget<ListTile>(
+        find.widgetWithText(ListTile, current).last,
+      );
+      expect(tile.selected, isTrue);
+    });
+  }
+
+  for (final widgets in [true, false]) {
+    final title = widgets ? 'Refresh home-screen widgets' : 'Refresh reminders';
+    testWidgets('$title keeps persisted sessions after leaving Advanced', (
+      tester,
+    ) async {
+      const channel = MethodChannel('app.shiftstudy/widget_snapshot');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final snapshots = <Map<String, dynamic>>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        snapshots.add(
+          jsonDecode(call.arguments as String) as Map<String, dynamic>,
+        );
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      final service = _ReminderRecorder();
+      final schedule = _DelayedSchedule(database);
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          localReminderServiceProvider.overrideWithValue(service),
+          scheduleRepositoryProvider.overrideWithValue(schedule),
+        ],
+      );
+      addTearDown(database.close);
+      addTearDown(container.dispose);
+      final now = DateTime.now();
+      final session = await container
+          .read(workSessionRepositoryProvider)
+          .startUnscheduled(
+            title: 'Studio shift',
+            category: WorkCategory.shift,
+            startedAt: now.toUtc().subtract(const Duration(minutes: 10)),
+            occurrenceDate: CivilDate.fromDateTime(now),
+          );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: AdvancedSettingsPage()),
+        ),
+      );
+      final row = find.text(title);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await tester.pump();
+      final tile = tester.widget<ListTile>(
+        find.widgetWithText(ListTile, title),
+      );
+      expect(tile.enabled, isFalse);
+      expect(tile.onTap, isNull);
+      expect(schedule.reads, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      schedule.release.complete();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      if (widgets) {
+        final actual = snapshots.single['actualWorkSessions'] as List;
+        expect(actual, hasLength(1));
+        expect(actual.single['state'], 'active');
+      } else {
+        expect(service.planned.single, [session.id]);
+      }
+    });
+  }
+}

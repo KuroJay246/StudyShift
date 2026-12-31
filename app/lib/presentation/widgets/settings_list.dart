@@ -188,11 +188,12 @@ class SettingsActionRow extends StatelessWidget {
   final IconData icon;
   final String title;
   final String? subtitle;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
+      enabled: onTap != null,
       minTileHeight: 56,
       contentPadding: const EdgeInsets.symmetric(
         horizontal: StudyShiftSpacing.x1,

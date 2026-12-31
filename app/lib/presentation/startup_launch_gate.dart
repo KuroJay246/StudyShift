@@ -98,63 +98,87 @@ class StartupLoadingScreen extends StatelessWidget {
   const StartupLoadingScreen({super.key});
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            label: 'Loading your private schedule',
-            child: const CircularProgressIndicator(),
-          ),
-          const SizedBox(height: 20),
-          Text(
-            'Still loading your schedule…',
-            style: Theme.of(context).textTheme.bodyLarge,
-            textAlign: TextAlign.center,
-          ),
-        ],
+  Widget build(BuildContext context) => _StartupStatus(
+    children: [
+      const ExcludeSemantics(child: CircularProgressIndicator()),
+      const SizedBox(height: 20),
+      Text(
+        'Still loading your schedule…',
+        style: Theme.of(context).textTheme.bodyLarge,
+        textAlign: TextAlign.center,
       ),
-    ),
+    ],
   );
 }
 
 class StartupFailureScreen extends StatelessWidget {
-  const StartupFailureScreen({required this.message, required this.onRetry, super.key});
+  const StartupFailureScreen({required this.onRetry, super.key});
 
-  final String message;
   final VoidCallback onRetry;
 
   @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final compact = MediaQuery.sizeOf(context).height < 340;
+    return _StartupStatus(
+      children: [
+        if (!compact) ...[
+          Icon(
+            Icons.event_busy_rounded,
+            size: 44,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(height: 16),
+        ],
+        Semantics(
+          header: true,
+          child: Text(
+            compact
+                ? 'Schedule unavailable'
+                : 'Your schedule could not be opened',
+            style: theme.textTheme.titleLarge,
+            textAlign: TextAlign.center,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'If this happens again, reopen StudyShift.',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        SizedBox(height: compact ? 12 : 20),
+        FilledButton.icon(
+          onPressed: onRetry,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Try again'),
+        ),
+      ],
+    );
+  }
+}
+
+class _StartupStatus extends StatelessWidget {
+  const _StartupStatus({required this.children});
+
+  final List<Widget> children;
+
+  @override
   Widget build(BuildContext context) => Scaffold(
-    body: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.event_busy_rounded, size: 44),
-              const SizedBox(height: 16),
-              Text(
-                'Your schedule could not be opened',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Your saved events are still on this device. Try opening them again.',
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try again'),
-              ),
-              if (!const bool.fromEnvironment('dart.vm.product'))
-                Text(message, style: Theme.of(context).textTheme.bodySmall),
-            ],
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
+            padding: EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: MediaQuery.sizeOf(context).height < 340 ? 12 : 24,
+            ),
+            child: Semantics(
+              liveRegion: true,
+              child: Column(mainAxisSize: MainAxisSize.min, children: children),
+            ),
           ),
         ),
       ),
