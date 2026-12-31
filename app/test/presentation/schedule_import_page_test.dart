@@ -6918,7 +6918,12 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
         oldCsv,
         sourceName: 'roster.csv',
       )).proposals.single.item;
-      final original = parsedOriginal.copyWith(reminderMinutesBefore: 15);
+      final original = parsedOriginal.copyWith(
+        reminderMinutesBefore: 15,
+        notes: 'Bring access card',
+        contactName: 'Service desk',
+        contactPhone: '5550100',
+      );
       await ScheduleRepository(database).save(original);
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -6996,6 +7001,9 @@ WORK-001,2026-11-11,Sample work shift revised,shift,10:00,18:00,America/Barbados
       expect(replaced.single.startDate, CivilDate(2026, 11, 11));
       expect(replaced.single.intervals.single.startMinute, 10 * 60);
       expect(replaced.single.reminderMinutesBefore, 15);
+      expect(replaced.single.notes, 'Bring access card');
+      expect(replaced.single.contactName, 'Service desk');
+      expect(replaced.single.contactPhone, '5550100');
     },
   );
 

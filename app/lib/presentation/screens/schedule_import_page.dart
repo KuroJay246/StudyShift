@@ -5318,38 +5318,44 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 savedEmployer == _rosterEmployerKey(_savedWorkplace)));
   }
 
-  ScheduleItem _withItemId(ScheduleItem item, ScheduleItem existing) =>
-      ScheduleItem(
-        id: existing.id,
-        kind: item.kind,
-        title: item.title,
-        startDate: item.startDate,
-        intervals: item.intervals,
-        timeZoneId: item.timeZoneId,
-        code: item.code,
-        codeMeaning: item.codeMeaning,
-        employerName: item.employerName,
-        departmentName: item.departmentName,
-        jobRole: item.jobRole,
-        location: item.location,
-        notes: item.notes,
-        reportingInstruction: item.reportingInstruction,
-        supervisorName: item.supervisorName,
-        supervisorPhone: item.supervisorPhone,
-        contactName: item.contactName,
-        contactPhone: item.contactPhone,
-        coworkers: item.coworkers,
-        academicTermId: item.academicTermId,
-        recurrence: item.recurrence,
-        workCategory: item.workCategory,
-        deadlineType: item.deadlineType,
-        isDayOff: item.isDayOff,
-        allDay: item.allDay,
-        isCompleted: item.isCompleted,
-        importProvenance: item.importProvenance,
-        reminderMinutesBefore:
-            item.reminderMinutesBefore ?? existing.reminderMinutesBefore,
-      );
+  ScheduleItem _withItemId(ScheduleItem item, ScheduleItem existing) {
+    // Keep the saved pair only when the source supplies neither field.
+    // A new name must never inherit the previous person's phone number.
+    final keepContact = item.contactName == null && item.contactPhone == null;
+    final keepSupervisor =
+        item.supervisorName == null && item.supervisorPhone == null;
+    return ScheduleItem(
+      id: existing.id,
+      kind: item.kind,
+      title: item.title,
+      startDate: item.startDate,
+      intervals: item.intervals,
+      timeZoneId: item.timeZoneId,
+      code: item.code,
+      codeMeaning: item.codeMeaning,
+      employerName: item.employerName,
+      departmentName: item.departmentName,
+      jobRole: item.jobRole,
+      location: item.location,
+      notes: item.notes ?? existing.notes,
+      reportingInstruction: item.reportingInstruction,
+      supervisorName: keepSupervisor ? existing.supervisorName : item.supervisorName,
+      supervisorPhone: keepSupervisor ? existing.supervisorPhone : item.supervisorPhone,
+      contactName: keepContact ? existing.contactName : item.contactName,
+      contactPhone: keepContact ? existing.contactPhone : item.contactPhone,
+      coworkers: item.coworkers,
+      academicTermId: item.academicTermId,
+      recurrence: item.recurrence,
+      workCategory: item.workCategory,
+      deadlineType: item.deadlineType,
+      isDayOff: item.isDayOff,
+      allDay: item.allDay,
+      isCompleted: item.isCompleted,
+      importProvenance: item.importProvenance,
+      reminderMinutesBefore:
+          item.reminderMinutesBefore ?? existing.reminderMinutesBefore,
+    );
+  }
 
   Future<void> _editRow(int index) async {
     final row = _rows[index];
