@@ -580,6 +580,28 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun todayCompletionIncludesDatedStandaloneHistoryWithoutIdCollisions() {
+        val today = LocalDate.parse("2034-03-13")
+        val session = ScheduleWidgetEvent(
+            "shared", "work", widgetUnscheduledWorkTitle(), today, false, emptyList(),
+            isCompleted = true, actualWork = WidgetActualWork(60, "completed", unscheduled = true),
+        )
+        val shift = session.copy(title = "Shift", actualWork = null)
+        val history = listOf(
+            session, session,
+            session.copy(id = "past", localDate = today.minusDays(1)),
+            session.copy(id = "unknown", hasKnownDate = false),
+            session.copy(id = "paused", isCompleted = false, actualWork = WidgetActualWork(0, "paused", true)),
+            shift.copy(id = "history-only"),
+        )
+        val all = ScheduleWidgetConfigureActivity.CONTENT_ALL
+        assertEquals(1, completedTodayCount(emptyList(), today, all, history))
+        assertEquals(2, completedTodayCount(listOf(shift, shift), today, all, history))
+        assertEquals(0, completedTodayCount(emptyList(), today, ScheduleWidgetConfigureActivity.CONTENT_STUDY, history))
+        assertEquals(0, completedTodayCount(emptyList(), today.plusDays(1), all, history))
+    }
+
+    @Test
     fun completedTrackedShiftIsNotIncludedInTodayWidgetCount() {
         val today = LocalDate.parse("2026-12-14")
         val events = listOf(

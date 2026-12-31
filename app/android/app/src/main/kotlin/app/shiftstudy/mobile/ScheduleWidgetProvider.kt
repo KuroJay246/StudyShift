@@ -535,9 +535,11 @@ internal object ScheduleWidgetViews {
                 }
             }.orEmpty()
         val projectedSchedule = projectedEvents.mapNotNull(::parseWidgetEvent)
-        val completedToday = if (isTodayScheduleWidgetType(widgetType)) {
-            completedTodayCount(projectedSchedule, today, contentFilter)
-        } else 0
+        fun weekEvents() = weekProjection?.let { history ->
+            (0 until history.length()).mapNotNull { index ->
+                history.optJSONObject(index)?.let(::parseWidgetEvent)
+            }
+        }.orEmpty()
         val todayEvents = todayWidgetEvents(
             events = projectedSchedule + unscheduledActualEvents,
             today = today,
@@ -554,6 +556,11 @@ internal object ScheduleWidgetViews {
                 1
             },
         )
+        // Completed standalone sessions have a stable ID and civil date in
+        // weekly history. The active-session projection may omit both.
+        val completedToday = if (isTodayScheduleWidgetType(widgetType) && todayEvents.isEmpty()) {
+            completedTodayCount(projectedSchedule, today, contentFilter, weekEvents())
+        } else 0
         views.setInt(
             R.id.widget_card,
             "setGravity",
@@ -726,9 +733,7 @@ internal object ScheduleWidgetViews {
                 renderWeek(
                     context = context,
                     views = views,
-                    events = (0 until weekProjection!!.length()).mapNotNull { index ->
-                        weekProjection.optJSONObject(index)?.let(::parseWidgetEvent)
-                    },
+                    events = weekEvents(),
                     projectedEvents = projectedSchedule,
                     today = today,
                     nowMillis = nowMillis,

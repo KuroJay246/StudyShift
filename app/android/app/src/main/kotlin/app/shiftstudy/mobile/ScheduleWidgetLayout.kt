@@ -339,10 +339,11 @@ internal fun weekWidgetTodayCount(days: List<WeekWidgetDay>, today: LocalDate): 
 
 internal fun completedTodayCount(
     events: List<ScheduleWidgetEvent>, today: LocalDate, contentFilter: Int,
-): Int = events.asSequence()
-    .filter { it.localDate == today && it.weekCompleted }
+    weekHistory: List<ScheduleWidgetEvent> = emptyList(),
+): Int = (events.asSequence() + weekHistory.asSequence().filter { it.actualWork?.unscheduled == true })
+    .filter { it.hasKnownDate && it.localDate == today && it.weekCompleted }
     .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
-    .distinctBy { it.id }
+    .distinctBy { (it.actualWork?.unscheduled == true) to it.id }
     .count()
 
 /** Counts only today's entries that are still pending or in progress. */
