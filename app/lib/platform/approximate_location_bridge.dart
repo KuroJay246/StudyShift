@@ -45,12 +45,7 @@ class ApproximateWeatherLocationBridge {
     final longitude = (value?['longitude'] as num?)?.toDouble();
     if (latitude == null ||
         longitude == null ||
-        !latitude.isFinite ||
-        !longitude.isFinite ||
-        latitude < -90 ||
-        latitude > 90 ||
-        longitude < -180 ||
-        longitude > 180) {
+        !WeatherPlace.validCoordinates(latitude, longitude)) {
       throw const FormatException('The device returned an invalid location.');
     }
     final areaName = value?['areaName']?.toString().trim();

@@ -19,14 +19,20 @@ void main() {
         request.response.write(
           jsonEncode({
             'results': [
-              {
-                'name': 'Bridgetown',
-                'admin1': 'Saint Michael',
-                'country': 'Barbados',
-                'latitude': 13.0975,
-                'longitude': -59.6167,
-                'timezone': 'America/Barbados',
-              },
+              if (request.uri.queryParameters['name'] == 'Boundary') ...[
+                {'name': 'North', 'latitude': 90, 'longitude': -180},
+                {'name': 'Invalid east', 'latitude': 0, 'longitude': 181},
+                {'name': 'Invalid south', 'latitude': -91, 'longitude': 0},
+                {'name': 'South', 'latitude': -90, 'longitude': 180},
+              ] else
+                {
+                  'name': 'Bridgetown',
+                  'admin1': 'Saint Michael',
+                  'country': 'Barbados',
+                  'latitude': 13.0975,
+                  'longitude': -59.6167,
+                  'timezone': 'America/Barbados',
+                },
             ],
           }),
         );
@@ -82,6 +88,11 @@ void main() {
     expect(places.single.longitude, -59.6167);
     expect(requests.single.uri.queryParameters['name'], 'Bridgetown');
     expect(requests.single.uri.queryParameters['count'], '8');
+  });
+
+  test('search excludes invalid coordinates and keeps valid limits', () async {
+    final places = await service.searchPlaces('Boundary');
+    expect(places.map((place) => place.name), ['North', 'South']);
   });
 
   test('weather uses local time to select the current rain chance', () async {

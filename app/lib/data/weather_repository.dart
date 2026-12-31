@@ -31,12 +31,7 @@ WeatherPlace? decodeWeatherPlace(Object? value) {
       label is! String ||
       latitude is! num ||
       longitude is! num ||
-      !latitude.toDouble().isFinite ||
-      !longitude.toDouble().isFinite ||
-      latitude < -90 ||
-      latitude > 90 ||
-      longitude < -180 ||
-      longitude > 180) {
+      !WeatherPlace.validCoordinates(latitude, longitude)) {
     return null;
   }
   return WeatherPlace(

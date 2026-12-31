@@ -16,6 +16,9 @@ class WeatherPlace {
   final String label;
   final double latitude;
   final double longitude;
+
+  static bool validCoordinates(num latitude, num longitude) =>
+      latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
 }
 
 class HourlyWeatherForecast {
@@ -288,7 +291,8 @@ class OpenMeteoWeatherService {
     if (name is! String ||
         name.trim().isEmpty ||
         latitude == null ||
-        longitude == null) {
+        longitude == null ||
+        !WeatherPlace.validCoordinates(latitude, longitude)) {
       return null;
     }
     final label = [name, json['admin1'], json['country']]
