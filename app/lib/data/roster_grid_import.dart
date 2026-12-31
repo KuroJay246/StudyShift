@@ -733,24 +733,32 @@ enum RosterCoworkerScope {
 
 class RosterAssociationReview {
   const RosterAssociationReview(this.links, this.unresolved, [
-    this._alternateKeys = const {},
+    this._observedKeys = const {},
   ]);
 
-  // Rebuild a prior assignment key only for an explicitly identified peer.
-  // Keep this review context transient. Persist neither aliases nor new IDs.
-  final Map<String, String Function(String)> _alternateKeys;
+  // Transient lookup for explicitly identified peers with resolved shifts.
+  // A changed assignment can drop out of links entirely. Absence alone,
+  // an ambiguous code or a similar name must never imply removal.
+  final Map<int, List<String Function(String)>> _observedKeys;
 
-  bool changedPeerCode(RosterAssociation link, Iterable<RosterAssociation> saved) {
-    final keyFor = _alternateKeys[link.workerKey];
-    if (keyFor == null) return false;
+  int changedPeerAssignments(List<RosterAssociation> saved) {
+    if (_observedKeys.isEmpty || saved.isEmpty) return 0;
+    final current = {for (final link in links) link.workerKey};
+    final expected = <(int, String), Set<String>>{};
     for (final prior in saved) {
-      if (prior.dayOffset == link.dayOffset &&
-          prior.code != link.code &&
-          prior.workerKey == keyFor(prior.code)) {
-        return true;
+      if (current.contains(prior.workerKey)) continue;
+      final keys = expected.putIfAbsent((prior.dayOffset, prior.code), () => {});
+      keys.add(prior.workerKey);
+    }
+    var conflicts = 0;
+    for (final group in expected.entries) {
+      final (offset, code) = group.key;
+      for (final keyFor in _observedKeys[offset] ?? const <String Function(String)>[]) {
+        if (group.value.remove(keyFor(code))) conflicts++;
+        if (group.value.isEmpty) break;
       }
     }
-    return false;
+    return conflicts;
   }
 
   final List<RosterAssociation> links;
@@ -1604,7 +1612,7 @@ class RosterGridImportParser {
         d.effectiveStartDate != null &&
         d.effectiveEndDate != null;
     final results = <String, RosterAssociation>{};
-    final alternateKeys = <String, String Function(String)>{};
+    final observedKeys = <int, List<String Function(String)>>{};
     var unresolved = 0;
     for (final (i, row) in table.rows.indexed) {
       if (i == selectedRow ||
@@ -1638,6 +1646,30 @@ class RosterGridImportParser {
             unresolved++;
           }
           continue;
+        }
+        // Row IDs describe source geometry, not global employee IDs. Names
+        // are never used to connect two different rosters or operations.
+        String keyFor(String assignmentCode) => sha256
+            .convert(
+              utf8.encode(
+                jsonEncode([
+                  employerKey,
+                  if (row.staffId != null) ...[
+                    'staff-id',
+                    row.staffId,
+                  ] else ...[
+                    table.page,
+                    row.rowId.isEmpty ? 'index-$i' : row.rowId,
+                  ],
+                  key(assignmentCode),
+                  date.toString(),
+                  offset,
+                ]),
+              ),
+            )
+            .toString();
+        if (row.staffId != null) {
+          observedKeys.putIfAbsent(offset, () => []).add(keyFor);
         }
         final role =
             other.assignmentRole ??
@@ -1682,29 +1714,7 @@ class RosterGridImportParser {
             : shared.isEmpty
             ? 'Same code only · operation unknown'
             : 'Shared legend reference and overlapping times';
-        // Row IDs describe source geometry, not global employee IDs. Names
-        // are never used to connect two different rosters or operations.
-        String keyFor(String assignmentCode) => sha256
-            .convert(
-              utf8.encode(
-                jsonEncode([
-                  employerKey,
-                  if (row.staffId != null) ...[
-                    'staff-id',
-                    row.staffId,
-                  ] else ...[
-                    table.page,
-                    row.rowId.isEmpty ? 'index-$i' : row.rowId,
-                  ],
-                  key(assignmentCode),
-                  date.toString(),
-                  offset,
-                ]),
-              ),
-            )
-            .toString();
         final worker = keyFor(otherCode);
-        if (row.staffId != null) alternateKeys[worker] = keyFor;
         results.putIfAbsent(
           worker,
           () => RosterAssociation(
@@ -1736,7 +1746,7 @@ class RosterGridImportParser {
     return RosterAssociationReview(
       List.unmodifiable(results.values),
       unresolved,
-      alternateKeys,
+      observedKeys,
     );
   }
 

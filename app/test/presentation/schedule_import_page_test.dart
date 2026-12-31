@@ -1695,21 +1695,33 @@ date,title,category,start,end,time_zone,location
     final repository = ScheduleRepository(database);
     var revised = false;
     var tracked = false;
+    String? draft;
+    if (linked) {
+      const storage = MethodChannel('app.shiftstudy/import_draft');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method == 'load') return draft;
+        if (call.method == 'save') draft = call.arguments as String;
+        if (call.method == 'clear') draft = null;
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    }
     final sessions = WorkSessionRepository(database);
     String? savedId;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(fileChannel, (call) async {
       final rows = [
         if (recode && revised)
-          '001-A,Synthetic Owner,BC,X,X'
+          linked ? '001-A,Synthetic Owner,BC,X,X,BC' : '001-A,Synthetic Owner,BC,X,X'
         else if (dayOff && revised)
           blank ? '001-A,Synthetic Owner,,X,X' : '001-A,Synthetic Owner,X,X,X'
         else
           '001-A,Synthetic Owner,AV,X,X',
-        '01-A,Synthetic Owner,X,AV,X',
+        linked && revised ? '01-A,Synthetic Owner,X,AV,X,X' : '01-A,Synthetic Owner,X,AV,X',
       ];
       final csv = [
-        'Employee ID,Employee,May 12 2034,May 13 2034,May 14 2034',
+        'Employee ID,Employee,May 12 2034,May 13 2034,May 14 2034${linked && revised ? ',May 15 2034' : ''}',
         ...(revised ? rows.reversed : rows),
         'SHIFT LEGEND,,,,',
         if (recode && revised)
@@ -1724,13 +1736,14 @@ date,title,category,start,end,time_zone,location
     });
     addTearDown(() => TestDefaultBinaryMessengerBinding.instance
         .defaultBinaryMessenger.setMockMethodCallHandler(fileChannel, null));
-    await tester.pumpWidget(ProviderScope(
+    Future<void> mount() => tester.pumpWidget(ProviderScope(
       overrides: [
         scheduleDatabaseProvider.overrideWithValue(database),
         deviceTimeZoneIdProvider.overrideWith((ref) async => 'America/Barbados'),
       ],
       child: const MaterialApp(home: SettingsPage(mode: ScheduleMode.workAndSchool)),
     ));
+    await mount();
     for (final round in [0, 1, 2]) {
       final update = round > 0;
       tracked = !recode && !dayOff && round == 2;
@@ -1755,6 +1768,36 @@ date,title,category,start,end,time_zone,location
             final saved = (await repository.getItems()).singleWhere((e) => e.id == savedId);
             expect(saved.code, 'AV');
             expect(saved.coworkers, ['Synthetic peer']);
+            final partial = find.byKey(const ValueKey('smart-import-save-confirmed'));
+            expect(partial, findsOneWidget);
+            await tester.tap(partial);
+            await tester.pumpAndSettle();
+            await tester.pump(const Duration(seconds: 1));
+            expect(await repository.getItems(), hasLength(4));
+            expect(draft, isNotNull);
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pumpAndSettle();
+            await mount();
+            await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+            await tester.tap(find.text('Resume import'));
+            await tester.pumpAndSettle();
+            expect(find.textContaining('Review linked work'), findsWidgets);
+            final skip = find.text('Exclude this change');
+            await tester.scrollUntilVisible(skip, 220,
+                scrollable: find.descendant(
+                  of: find.byKey(const ValueKey('smart-import-list')),
+                  matching: find.byType(Scrollable),
+                ).first);
+            await tester.pumpAndSettle();
+            await tester.tap(skip);
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Finish review'));
+            await tester.pumpAndSettle();
+            expect(draft, isNull);
+            final finalItems = await repository.getItems();
+            expect(finalItems, hasLength(4));
+            expect(finalItems.singleWhere((e) => e.id == savedId).coworkers, ['Synthetic peer']);
+            break;
           }
           expect(await repository.getItems(), hasLength(3));
           break;

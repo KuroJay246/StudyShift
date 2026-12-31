@@ -492,6 +492,7 @@ class _ImportRow {
     this.planRevision = false,
     this.requiresLinkReview = false,
     this.ambiguousMatch = false,
+    this.excludedConflict = false,
     this.coworkerOnly = false,
     this.sameCodeCoworkers,
     this.requiresCoworkerReplacementConfirmation = false,
@@ -522,6 +523,9 @@ class _ImportRow {
   String get decisionId => correctionCellId ?? proposal.item.id;
   final bool requiresLinkReview;
   final bool ambiguousMatch;
+  final bool excludedConflict;
+  bool get blockedChange => ambiguousMatch || requiresLinkReview;
+  bool get pendingConflict => blockedChange && !excludedConflict;
   final bool coworkerOnly;
   final bool? sameCodeCoworkers;
   final bool requiresCoworkerReplacementConfirmation;
@@ -543,6 +547,7 @@ class _ImportRow {
     String? correctionCellId,
     bool? planRevision,
     bool? requiresLinkReview,
+    bool? excludedConflict,
     bool? coworkerOnly,
     bool? sameCodeCoworkers,
     bool? requiresCoworkerReplacementConfirmation,
@@ -558,6 +563,9 @@ class _ImportRow {
     planRevision: planRevision ?? this.planRevision,
     requiresLinkReview: requiresLinkReview ?? this.requiresLinkReview,
     ambiguousMatch: ambiguousMatch,
+    excludedConflict: excludedConflict ??
+        (proposal == null && requiresLinkReview == null && associations == null &&
+            this.excludedConflict),
     coworkerOnly: coworkerOnly ?? this.coworkerOnly,
     sameCodeCoworkers: sameCodeCoworkers ?? this.sameCodeCoworkers,
     requiresCoworkerReplacementConfirmation:
@@ -672,7 +680,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       !_selectedSupervisorIds.contains(profile.id) &&
       !_excludedSupervisorIds.contains(profile.id)).length;
 
-  bool get _hasOutstandingReview => _pendingCells || _pendingSupervisorCount > 0;
+  bool get _pendingConflicts => _rows.any((row) => row.pendingConflict);
+  bool get _hasOutstandingReview =>
+      _pendingCells || _pendingSupervisorCount > 0 || _pendingConflicts;
   final Map<String, SupervisorProfile> _manualRosterSupervisorProfiles = {};
   // Name-only legacy drafts have no row ID. Keep ambiguous choices as
   // review evidence, never as selected profiles for the import transaction.
@@ -5247,13 +5257,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     List<RosterAssociation> reviewed,
     List<RosterAssociation> evidence,
   ) {
-    if (reviewed.isEmpty || evidence.isEmpty) return 0;
+    if (reviewed.isEmpty) return 0;
+    final changed = review?.changedPeerAssignments(reviewed) ?? 0;
     final savedLinks = {for (final link in reviewed) link.workerKey: link};
-    return evidence.where((link) {
+    return changed + evidence.where((link) {
       final prior = savedLinks[link.workerKey];
-      if (prior == null) {
-        return review?.changedPeerCode(link, reviewed) ?? false;
-      }
+      if (prior == null) return false;
       // Definition IDs can change on reimport. Compare the dated facts.
       return _normalizeStaffName(prior.name) != _normalizeStaffName(link.name) ||
           prior.code != link.code ||
@@ -5348,8 +5357,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final occurrenceDate = coworkerDate ?? proposal.item.startDate;
       final savedOccurrence =
           occurrenceCoworkersByKey['${existing.id}|$occurrenceDate'];
-      if (evidence.isNotEmpty) {
-        reviewed = savedOccurrence?.associations ?? const [];
+      final priorLinks = savedOccurrence?.associations ?? const <RosterAssociation>[];
+      final conflicts = _linkConflicts(associationReview, priorLinks, evidence);
+      if (evidence.isNotEmpty || conflicts > 0) {
+        reviewed = priorLinks;
         if (existing.timeZoneId != proposal.item.timeZoneId ||
             _rosterEmployerKey(existing.employerName) !=
                 _rosterEmployerKey(proposal.item.employerName) ||
@@ -5366,7 +5377,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             unresolvedAssociations: evidence.length,
           );
         }
-        final conflicts = _linkConflicts(associationReview, reviewed, evidence);
         if (conflicts > 0) {
           return _ImportRow(
             proposal: matchedProposal,
@@ -5717,7 +5727,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     };
     return {
       for (final (i, row) in _rows.indexed)
-        if (row.included && !row.ambiguousMatch &&
+        if (row.included && !row.blockedChange &&
             !pendingIds.contains(row.decisionId)) i,
     };
   }
@@ -7658,7 +7668,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final finishExcluded = _continuingReview &&
         !hasChanges &&
         !_hasOutstandingReview &&
-        _rows.isEmpty &&
+        _rows.every((row) => row.excludedConflict ||
+            (row.existing != null && !row.coworkerOnly &&
+                _importedScheduleChanges(row.existing!, row.proposal.item).isEmpty)) &&
         _rosterLegendProposals.isEmpty &&
         _rosterLegendConflicts.isEmpty &&
         _unresolvedRosterCells.every((cell) => cell.excluded) &&
@@ -7746,10 +7758,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _NoticeCard(error: true, message: _error!),
             ],
             _stepProgress(4, 'Review changes'),
-            if (_rows.any((row) => row.changesCode && row.ambiguousMatch))
+            if (_pendingConflicts)
               const _NoticeCard(
                 icon: Icons.people_outline,
-                message: 'Review linked work or uncertain codes before replacing a shift. Conflicting entries are excluded.',
+                message: 'Review linked work or uncertain matches. Save the other entries or exclude each change to keep the saved schedule.',
               ),
             if (_pendingSupervisorCount > 0)
               const _NoticeCard(
@@ -8241,7 +8253,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                       key: !hasChanges
                           ? const ValueKey('smart-import-review-shifts')
                           : const ValueKey('smart-import-save-changes'),
-                      onPressed: _saving || _loading || _pendingSupervisorCount > 0
+                      onPressed: _saving || _loading || _pendingSupervisorCount > 0 || _pendingConflicts
                           ? null
                           : pendingRosterReviewCount > 0
                           ? _showPendingShifts
@@ -8436,6 +8448,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   _rows[itemIndex].copyWith(included: selected)
                 else
                   _rows[itemIndex],
+            ];
+          });
+        },
+        onToggleExclusion: () {
+          final row = rows[index];
+          if (!row.blockedChange || !_rows.contains(row)) return;
+          setState(() {
+            _rows = [
+              for (final current in _rows)
+                if (identical(current, row))
+                  current.copyWith(included: false, excludedConflict: !row.excludedConflict)
+                else
+                  current,
             ];
           });
         },
@@ -9299,6 +9324,7 @@ Map<String, Object?> _encodeImportRow(_ImportRow row) => {
   if (row.correctionCellId != null) 'correctionCellId': row.correctionCellId,
   if (row.requiresLinkReview) 'requiresLinkReview': true,
   'ambiguous': row.ambiguousMatch,
+  if (row.excludedConflict) 'excludedConflict': true,
   'coworkerOnly': row.coworkerOnly,
   if (row.sameCodeCoworkers != null)
     'sameCodeCoworkers': row.sameCodeCoworkers,
@@ -9335,6 +9361,7 @@ _ImportRow _decodeImportRow(Object? value) {
     planRevision: row['planRevision'] == true,
     requiresLinkReview: row['requiresLinkReview'] == true,
     ambiguousMatch: row['ambiguous'] == true,
+    excludedConflict: row['excludedConflict'] == true,
     coworkerOnly: row['coworkerOnly'] == true,
     sameCodeCoworkers: row['sameCodeCoworkers'] as bool?,
     requiresCoworkerReplacementConfirmation:
@@ -9870,6 +9897,7 @@ class _ProposalCard extends StatelessWidget {
     required this.use24Hour,
     required this.onSelected,
     required this.onEdit,
+    required this.onToggleExclusion,
     required this.enabled,
   });
 
@@ -9878,6 +9906,7 @@ class _ProposalCard extends StatelessWidget {
   final bool use24Hour;
   final ValueChanged<bool> onSelected;
   final VoidCallback onEdit;
+  final VoidCallback onToggleExclusion;
   final bool enabled;
 
   @override
@@ -9954,7 +9983,13 @@ class _ProposalCard extends StatelessWidget {
               ),
             ],
           ),
-          if (row.ambiguousMatch)
+          if (row.blockedChange)
+            TextButton.icon(
+              onPressed: enabled ? onToggleExclusion : null,
+              icon: Icon(row.excludedConflict ? Icons.undo : Icons.remove_circle_outline),
+              label: Text(row.excludedConflict ? 'Undo exclusion' : 'Exclude this change'),
+            ),
+          if (row.ambiguousMatch && !row.excludedConflict)
             Padding(
               padding: const EdgeInsets.only(left: 44, bottom: 4),
               child: Row(

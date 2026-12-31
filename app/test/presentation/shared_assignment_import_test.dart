@@ -146,6 +146,19 @@ Synthetic unrelated,T3,OFF,OFF
         );
 
         if (identified) {
+          // A recognized, unrelated replacement is positive evidence that
+          // the peer assignment changed, even when no current links remain.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          csv = csv.replaceFirst(',T2,', ',T3,');
+          await reviewFile();
+          expect(find.textContaining('Assignment changed.'), findsOneWidget);
+          expect(
+            (await links.getForOccurrence(shift.id, date))!.associations.single,
+            evidence,
+          );
+          csv = csv.replaceFirst(',T3,', ',T2,');
+
           // The same identified peer has a different assignment key.
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettle();
