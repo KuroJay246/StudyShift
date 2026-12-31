@@ -529,6 +529,7 @@ void main() {
     ScheduleItem planned({
       String? employer = 'Workshop',
       int start = 480,
+      String code = 'SD',
       String staff = 'staff01',
       String id = 'roster-ocr-plan',
     }) {
@@ -537,8 +538,8 @@ void main() {
         kind: ScheduleKind.work,
         title: 'Service desk',
         startDate: date,
-        code: 'SD',
-        codeMeaning: 'Reception',
+        code: code,
+        codeMeaning: code == 'SD' ? 'Reception' : 'Dispatch',
         timeZoneId: 'UTC',
         intervals: [
           EventInterval.sameDay(startMinute: start, endMinute: start + 240),
@@ -552,11 +553,112 @@ void main() {
               ? 'roster-cell-legacy'
               : rosterPlanUid(plan, staff),
           sourceName: 'schedule.csv',
-          sourceText: 'Roster cell SD',
+          sourceText: 'Roster cell $code',
           importedAt: DateTime.utc(2032, 2, 1),
         ),
       );
     }
+
+    test('changed code cannot bypass review by replacement or insertion', () async {
+      final saved = planned();
+      await repository.save(saved);
+      for (final id in [saved.id, 'roster-ocr-other']) {
+        await expectLater(
+          repository.applyRosterImport(
+            draftId: receipt,
+            reviewedItems: {id: id == saved.id ? saved : null},
+            eventItems: [planned(code: 'ZZ', id: id, start: 600)],
+            coworkerUpdates: const [],
+            replaceExisting: true,
+          ),
+          throwsFormatException,
+        );
+        expect((await repository.getItems()).single.code, 'SD');
+        expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+      }
+    });
+
+    Future<ScheduleImportResult> recode(
+      ScheduleItem saved, {
+      List<ScheduleItem> extra = const [],
+    }) => repository.applyRosterImport(
+      draftId: receipt,
+      reviewedItems: {saved.id: saved, for (final item in extra) item.id: null},
+      eventItems: [...extra, planned(code: 'ZZ', start: 600)],
+      confirmedCodeChangeIds: {saved.id},
+      coworkerUpdates: const [],
+      replaceExisting: false,
+    );
+
+    test('confirmed code change retains the original ID, note and reminder', () async {
+      final saved = planned().copyWith(
+        notes: 'Personal note',
+        reminderMinutesBefore: 15,
+      );
+      await repository.save(saved);
+      final result = await recode(saved, extra: [
+        planned(id: 'other-job', employer: 'Clinic'),
+        planned(id: 'other-person', staff: 'staff001'),
+      ]);
+      expect(result.replaced, 1);
+      expect(result.inserted, 2);
+      final items = await repository.getItems();
+      final revised = items.singleWhere((item) => item.id == saved.id);
+      expect(revised.code, 'ZZ');
+      expect(revised.codeMeaning, 'Dispatch');
+      expect(revised.intervals.single.startMinute, 600);
+      expect(revised.notes, saved.notes);
+      expect(revised.reminderMinutesBefore, 15);
+      expect(items.where((item) => item.code == 'SD'), hasLength(2));
+      expect(await repository.wasImportDraftCommitted(receipt), isTrue);
+      await expectLater(recode(saved), throwsFormatException);
+    });
+
+    test('confirmed code change rejects competing shifts in draft and after review', () async {
+      final saved = planned();
+      final other = planned(id: 'other-task', start: 900);
+      await repository.save(saved);
+      await expectLater(recode(saved, extra: [other]), throwsFormatException);
+      expect((await repository.getItems()).single.code, 'SD');
+      await repository.save(other);
+      await expectLater(recode(saved), throwsFormatException);
+      expect((await repository.getItems()).every((item) => item.code == 'SD'), isTrue);
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
+
+    test('confirmed code change cannot repurpose an active session', () async {
+      final saved = planned();
+      await repository.save(saved);
+      final sessions = WorkSessionRepository(db);
+      final session = await sessions.startScheduled(
+        saved,
+        date,
+        startedAt: DateTime.utc(2032, 2, 24, 8),
+      );
+      await expectLater(recode(saved), throwsFormatException);
+      expect((await sessions.getAll()).single.id, session.id);
+      expect((await repository.getItems()).single.code, 'SD');
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
+
+    test('confirmed code change rejects stale edits and linked coworkers', () async {
+      final saved = planned();
+      final edited = saved.copyWith(notes: 'Keep changes');
+      await repository.save(edited);
+      await expectLater(recode(saved), throwsFormatException);
+      await db.into(db.workOccurrenceCoworkerRows).insert(
+        WorkOccurrenceCoworkerRowsCompanion.insert(
+          shiftItemId: saved.id,
+          occurrenceDate: date.toString(),
+          rosterCode: 'SD',
+          coworkersJson: '["Synthetic helper"]',
+        ),
+      );
+      await expectLater(recode(edited), throwsFormatException);
+      expect((await repository.getItems()).single.notes, edited.notes);
+      expect((await repository.getItems()).single.code, 'SD');
+      expect(await repository.wasImportDraftCommitted(receipt), isFalse);
+    });
 
     ScheduleItem off({
       String id = 'roster-ocr-plan',

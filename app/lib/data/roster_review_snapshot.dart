@@ -192,15 +192,58 @@ bool canConvertRosterPlanToDayOff(
       !incoming.importProvenance!.uid.endsWith('-${_planStamp(incoming)}')) {
     return false;
   }
-  final start = saved.intervals.map((part) => part.startEpochMinute)
+  return _upcomingPlan(saved, now ?? DateTime.now().toUtc());
+}
+
+bool _upcomingPlan(ScheduleItem item, DateTime now) {
+  if (item.timeZoneId == null || item.intervals.isEmpty) return false;
+  final start = item.intervals.map((part) => part.startEpochMinute)
       .reduce((a, b) => a < b ? a : b);
   final instant = CivilTimeResolver().resolve(
-    saved.startDate.addDays(start ~/ 1440),
+    item.startDate.addDays(start ~/ 1440),
     start % 1440,
-    saved.timeZoneId!,
+    item.timeZoneId!,
   ).select(null);
-  return instant != null && instant.isAfter(now ?? DateTime.now().toUtc());
+  return instant != null && instant.isAfter(now);
 }
+
+/// The staff-day identifies a candidate only. Its new duties need a separate
+/// decision, even when the hours happen to be identical.
+bool canChangeRosterCode(
+  ScheduleItem saved,
+  ScheduleItem incoming, {
+  DateTime? now,
+}) {
+  if (!sameRosterPersonDay(saved, incoming) ||
+      saved.id != incoming.id ||
+      saved.timeZoneId != incoming.timeZoneId ||
+      saved.code == incoming.code) {
+    return false;
+  }
+  final instant = now ?? DateTime.now().toUtc();
+  for (final item in [saved, incoming]) {
+    if (item.workCategory != WorkCategory.shift ||
+        item.isCompleted ||
+        item.actualIntervals != null ||
+        item.coworkers.isNotEmpty ||
+        item.recurrence != null ||
+        (item.code ?? '').trim().isEmpty ||
+        !item.importProvenance!.uid.endsWith('-${_planStamp(item)}') ||
+        !_upcomingPlan(item, instant)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+ScheduleItem rosterCodeReplacement(ScheduleItem saved, ScheduleItem incoming) =>
+    saved.copyWith(
+      title: incoming.title,
+      code: incoming.code,
+      codeMeaning: incoming.codeMeaning,
+      intervals: incoming.intervals,
+      importProvenance: incoming.importProvenance,
+    );
 
 /// No scheduled time or shift reminder survives conversion. The original ID
 /// and personal annotations stay attached to the reviewed day.
