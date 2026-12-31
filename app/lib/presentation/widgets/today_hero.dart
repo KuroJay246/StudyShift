@@ -425,7 +425,12 @@ class _TodayHeroState extends State<TodayHero>
   }
 
   Widget _weatherSwipeTarget(Widget child) {
-    if (widget.onWeatherSwipe == null) return child;
+    // A swipe can switch off Follow by selecting a fixed place. Never
+    // interpret date navigation as a location change on a hidden forecast.
+    if (!widget.isToday || widget.weatherSummary == null ||
+        widget.onWeatherSwipe == null) {
+      return child;
+    }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onHorizontalDragStart: (_) {

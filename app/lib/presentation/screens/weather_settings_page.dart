@@ -225,7 +225,10 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                       tooltip: 'Refresh forecast',
                       onPressed: _saving || reading.isLoading
                           ? null
-                          : () => ref.invalidate(weatherReadingProvider),
+                          : () => ref.invalidate(
+                              weatherReadingProvider,
+                              asReload: following,
+                            ),
                       icon: const Icon(Icons.refresh_rounded),
                     ),
               subtitle: following

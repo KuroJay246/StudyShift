@@ -195,7 +195,18 @@ class _TodayPageState extends ConsumerState<TodayPage>
 
   void _invalidateWeatherReading() {
     _lastWeatherRefreshAttempt = _now();
-    ref.invalidate(weatherReadingProvider);
+    _reloadWeather(ref);
+  }
+
+  // A moving forecast belongs to the last fix. Keep fixed-place weather
+  // visible during refresh, but never label an earlier area as current.
+  void _reloadWeather(WidgetRef target) {
+    target.invalidate(
+      weatherReadingProvider,
+      asReload:
+          target.read(appPreferencesProvider).value?.weatherFollowLocation ==
+          true,
+    );
   }
 
   Future<void> _refreshToday() async {
@@ -205,9 +216,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
       if (!mounted) return;
       final preferences = await ref.read(appPreferencesProvider.future);
       if (!mounted || preferences.weatherEnabled != true) return;
-      _lastWeatherRefreshAttempt = _now();
-      final refreshedWeather = ref.refresh(weatherReadingProvider.future);
-      await refreshedWeather;
+      _invalidateWeatherReading();
+      await ref.read(weatherReadingProvider.future);
     } on Object {
       // The individual providers surface their own retry states.
     }
@@ -863,7 +873,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
               final forecast = sheetRef.watch(weatherReadingProvider);
               void retry() {
                 if (mounted) _lastWeatherRefreshAttempt = _now();
-                sheetRef.invalidate(weatherReadingProvider);
+                _reloadWeather(sheetRef);
               }
 
               void chooseLocation() {

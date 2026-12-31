@@ -1990,6 +1990,79 @@ void main() {
     expect(weatherLoads, 3, reason: 'Only rebase once after a correction.');
   });
 
+  testWidgets('Follow hides the old forecast during pull and detail refresh', (
+    tester,
+  ) async {
+    final now = DateTime(2034, 5, 6, 10);
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    final pull = Completer<WeatherReading?>();
+    final detail = Completer<WeatherReading?>();
+    var requests = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWith((ref) {
+            ref.onDispose(database.close);
+            return database;
+          }),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+          appPreferencesProvider.overrideWith(
+            (_) async => const AppPreferences(
+              weatherEnabled: true,
+              weatherFollowLocation: true,
+            ),
+          ),
+          weatherReadingProvider.overrideWith((_) async {
+            if (++requests == 1) return _weatherReading(now);
+            return requests == 2 ? pull.future : detail.future;
+          }),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: TodayPage(
+            selectedDay: CivilDate.fromDateTime(now),
+            clock: () => now,
+            onSelectedDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('29°'), findsOneWidget);
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 450),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(requests, 2);
+    expect(find.text('29°'), findsNothing);
+    expect(find.text('Loading weather'), findsOneWidget);
+    pull.complete(_weatherReading(now, temperatureC: 23));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('today-weather-place-pager')));
+    await tester.pumpAndSettle();
+    expect(find.text('23°'), findsWidgets);
+    await tester.tap(find.byTooltip('Refresh weather'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(requests, 3);
+    expect(find.text('23°'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Loading weather'),
+      ),
+      findsOneWidget,
+    );
+    detail.complete(_weatherReading(now, temperatureC: 19));
+    await tester.pumpAndSettle();
+    expect(find.text('19°'), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
   testWidgets('Today pull to refresh reloads weather and schedule', (
     tester,
   ) async {

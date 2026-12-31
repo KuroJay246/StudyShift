@@ -18,6 +18,8 @@ void main() {
     Widget screen({
       Widget? summary,
       double scale = 1,
+      bool isToday = true,
+      ValueChanged<int>? onWeatherSwipe,
       TextDirection direction = TextDirection.ltr,
       int hour = 14,
     }) => MaterialApp(
@@ -35,7 +37,8 @@ void main() {
                   greeting: greeting,
                   hour: hour,
                   dateLabel: date,
-                  isToday: true,
+                  isToday: isToday,
+                  onWeatherSwipe: onWeatherSwipe,
                   onChooseDay: () {},
                   onToday: () {},
                   weatherSummary: summary,
@@ -46,6 +49,25 @@ void main() {
         ),
       ),
     );
+
+    testWidgets('a date without weather cannot change the forecast area', (
+      tester,
+    ) async {
+      final swipes = <int>[];
+      await tester.pumpWidget(
+        screen(isToday: false, onWeatherSwipe: swipes.add),
+      );
+      await tester.drag(find.text(greeting), const Offset(-110, 0));
+      await tester.pumpAndSettle();
+      expect(swipes, isEmpty);
+
+      await tester.pumpWidget(
+        screen(summary: weather, onWeatherSwipe: swipes.add),
+      );
+      await tester.drag(find.text(greeting), const Offset(-110, 0));
+      await tester.pumpAndSettle();
+      expect(swipes, [1]);
+    });
 
     testWidgets('sun and moon stay beside the greeting in both directions', (
       tester,
