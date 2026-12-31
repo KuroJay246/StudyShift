@@ -5,6 +5,58 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_import_processing.dart';
 
 void main() {
+  test(
+    'dense document inspection keeps printed rows and conflicting cells',
+    () async {
+      OcrTextToken token(
+        String text,
+        double x,
+        double y, {
+        bool scan = false,
+      }) => OcrTextToken(
+        text: text,
+        left: x,
+        right: x + .03,
+        top: y,
+        bottom: y + .006,
+        source: scan
+            ? RecognitionSource.fullPageOcr
+            : RecognitionSource.pdfText,
+        geometryOrigin: scan
+            ? RecognitionGeometryOrigin.ocrElementBounds
+            : RecognitionGeometryOrigin.pdfCharacterBounds,
+      );
+      final printed = [
+        for (var i = 0; i < 8; i++) token('${i + 1}', .28 + i * .08, .09),
+        for (var j = 0; j < 60; j++) ...[
+          token('Example', .02, .14 + .012 * j),
+          token('Worker$j', .09, .14 + .012 * j),
+          for (var i = 0; i < 8; i++)
+            token('R$i', .28 + i * .08, .14 + .012 * j),
+        ],
+      ];
+      expect(
+        await inspectPositionedRoster(printed, textOnlyPageCount: 2),
+        isNull,
+      );
+      final mixed = [...printed, token('Z9', .28, .14, scan: true)];
+      final inspection = await inspectPositionedRoster(
+        mixed,
+        selectable: printed,
+      );
+      final table = inspection!.matrix.candidates.single;
+      expect(table.rows.map((row) => row.label), [
+        for (var i = 0; i < 60; i++) 'Example Worker$i',
+      ]);
+      expect(
+        table.rows.first.cells.first.observations.map((t) => t.text),
+        unorderedEquals(['R0', 'Z9']),
+      );
+      expect(table.rows.first.cells.first.resolvedReading, isNull);
+      expect(inspection.legend.definitions, isEmpty);
+    },
+  );
+
   test('multiple dates in event and coworker files do not create staff rows', () async {
     for (final pad in ['', ' ' * 17000]) {
       final events = await inspectCsvRoster(

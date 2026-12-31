@@ -29,7 +29,16 @@ bool canUseTextOnlyRosterFastPath({
   if (pageCount < 1 || !textOnlyPageObjects) {
     return false;
   }
-  final tables = const RosterGridImportParser().detect(tokens).candidates;
+  return isCompleteRosterGrid(
+    const RosterGridImportParser().detect(tokens),
+    pageCount,
+  );
+}
+
+/// The caller must separately verify that all page objects are text.
+bool isCompleteRosterGrid(RosterGridDetection detection, int pageCount) {
+  if (pageCount < 1) return false;
+  final tables = detection.candidates;
   if (tables.length != pageCount) {
     return false;
   }
@@ -2002,7 +2011,47 @@ class RosterGridImportParser {
     final associated = [for (final row in source) List<OcrTextToken>.of(row)];
     final removeIndexes = <int>{};
     for (var index = 0; index < source.length; index++) {
-      if (hasNameLabel(source[index]) || !hasCellReading(source[index])) {
+      final row = source[index];
+      if (hasNameLabel(row)) continue;
+      if (!hasCellReading(row)) {
+        // A highlighted cell can produce a tall, punctuated OCR box on
+        // a separate baseline. Keep both readings for review only when
+        // the box covers a single positioned code, never a second person.
+        final scan = row.where((o) => o.centerX < cells.last.$2).singleOrNull;
+        if (scan == null ||
+            scan.centerX < firstDateBoundary ||
+            scan.geometryOrigin != RecognitionGeometryOrigin.ocrElementBounds ||
+            (scan.source != RecognitionSource.fullPageOcr &&
+                scan.source != RecognitionSource.regionOcr)) {
+          continue;
+        }
+        final column = cells
+            .where(
+              (bounds) => scan.centerX >= bounds.$1 && scan.centerX < bounds.$2,
+            )
+            .singleOrNull;
+        if (column == null) continue;
+        final target = labelledIndexes.where((candidate) {
+          return source[candidate].any(
+            (code) =>
+                code.source == RecognitionSource.pdfText &&
+                code.geometryOrigin ==
+                    RecognitionGeometryOrigin.pdfCharacterBounds &&
+                code.page == scan.page &&
+                code.centerX >= column.$1 &&
+                code.centerX < column.$2 &&
+                code.centerX >= scan.left &&
+                code.centerX < scan.right &&
+                code.centerY >= scan.top &&
+                code.centerY < scan.bottom &&
+                _isCompactCellReading(code.text),
+          );
+        }).singleOrNull;
+        if (target != null) {
+          associated[target].add(scan);
+          associated[target].sort((a, b) => a.centerX.compareTo(b.centerX));
+          removeIndexes.add(index);
+        }
         continue;
       }
       final center = centerY(source[index]);

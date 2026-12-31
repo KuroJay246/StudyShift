@@ -330,6 +330,141 @@ void main() {
   });
 
   testWidgets(
+    'coloured roster drafts retain page-specific review and legend evidence',
+    (tester) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final tokens = [
+        for (final page in [0, 1])
+          for (final entry in [
+            ('December 2031', .18, .04, .32, .06),
+            ('Dec ${1 + 3 * page}, 2031', .18, .10, .29, .12),
+            ('Dec ${2 + 3 * page}, 2031', .42, .10, .53, .12),
+            ('Dec ${3 + 3 * page}, 2031', .66, .10, .77, .12),
+            (
+              page == 0 ? 'Synthetic Alpha' : 'Synthetic Beta',
+              .02,
+              .20,
+              .13,
+              .22,
+            ),
+            ('A1', .20, .20, .23, .22),
+            ('B2', .44, .20, .48, .22),
+            ('OFF', .68, .20, .72, .22),
+            if (page == 1) ('COLOR KEY', .05, .45, .20, .48),
+            if (page == 1)
+              ('Black = contract break (no schedule item)', .10, .50, .70, .54),
+          ])
+            {
+              'text': entry.$1,
+              'left': entry.$2,
+              'top': entry.$3,
+              'right': entry.$4,
+              'bottom': entry.$5,
+              'page': page,
+              'confidence': .99,
+              if (entry.$1 == 'A1')
+                'visualRegions': [
+                  {
+                    'id': 'fill-$page',
+                    'page': page,
+                    'left': .19,
+                    'top': .195,
+                    'right': .27,
+                    'bottom': .225,
+                    'argb': page == 0 ? 0xFF00AA44 : 0xFF000000,
+                    'confidence': .98,
+                    'source': 'synthetic-fill',
+                  },
+                  if (page == 1)
+                    {
+                      'id': 'legend-swatch',
+                      'page': page,
+                      'left': .05,
+                      'top': .50,
+                      'right': .09,
+                      'bottom': .54,
+                      'argb': 0xFF000000,
+                      'confidence': .99,
+                      'source': 'synthetic-fill',
+                    },
+                ],
+            },
+      ];
+      selectedFile
+        ..clear()
+        ..addAll({
+          'name': 'synthetic-colour-pages.pdf',
+          'text': 'Synthetic roster table',
+          'tokens': jsonEncode(tokens),
+        });
+      await tester.pumpWidget(draftApp(database));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      Map<String, dynamic> readDraft() => jsonDecode(platformDraft.single!);
+      Map<String, dynamic> cell(
+        Map<String, dynamic> draft,
+        int page,
+        int column,
+      ) {
+        final tables = draft['state']['rosterDetection']['candidates'] as List;
+        final table = tables.singleWhere((entry) => entry['page'] == page);
+        return table['rows'].first['cells'][column] as Map<String, dynamic>;
+      }
+
+      Future<void> resume() async {
+        await tester.pumpWidget(draftApp(database));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Resume import'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 600));
+      }
+
+      final before = readDraft();
+      expect(cell(before, 0, 0)['requiresVisualReview'], isTrue);
+      expect(
+        cell(before, 1, 0)['visualMeaning'],
+        'contract break (no schedule item)',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await resume();
+      for (final page in [0, 1]) {
+        final restored = cell(readDraft(), page, 0);
+        expect(restored['visualFills'], cell(before, page, 0)['visualFills']);
+        expect(restored['visualFills'].single['id'], 'fill-$page');
+        expect(restored['requiresVisualReview'], page == 0);
+        expect(
+          restored['visualMeaning'],
+          cell(before, page, 0)['visualMeaning'],
+        );
+      }
+
+      // Pre-fix drafts retained token regions but omitted the cell mapping.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      final older = readDraft();
+      for (final page in [0, 1]) {
+        cell(older, page, 0)
+          ..remove('visualFills')
+          ..remove('requiresVisualReview')
+          ..remove('visualMeaning');
+      }
+      platformDraft[0] = jsonEncode(older);
+      await resume();
+      for (final page in [0, 1]) {
+        expect(cell(readDraft(), page, 0)['requiresVisualReview'], isTrue);
+        expect(cell(readDraft(), page, 0)['visualMeaning'], isNull);
+        expect(cell(readDraft(), page, 1)['requiresVisualReview'], isNot(true));
+      }
+      expect(await ScheduleRepository(database).getItems(), isEmpty);
+    },
+  );
+
+  testWidgets(
     'retains recognition evidence and alternatives when roster draft resumes',
     (tester) async {
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());

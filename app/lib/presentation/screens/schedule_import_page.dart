@@ -1170,6 +1170,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
       _beginProcessing('Reading the selected file');
       String? pdfDigest;
+      PositionedRosterInspection? inspection;
       List<OcrTextToken> selectablePdfTokens = const [];
       var forceVisualVerification = false;
       if (selected.name.toLowerCase().endsWith('.pdf') &&
@@ -1201,13 +1202,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           return;
         }
         selectablePdfTokens = textLayer?.tokens ?? const [];
-        final completeTextOnlyRoster =
-            textLayer != null &&
-            canUseTextOnlyRosterFastPath(
-              pageCount: textLayer.pageCount,
-              textOnlyPageObjects: textLayer.textOnlyPageObjects,
-              tokens: textLayer.tokens,
-            );
+        if (textLayer != null && textLayer.textOnlyPageObjects) {
+          inspection = await inspectPositionedRoster(
+            textLayer.tokens,
+            textOnlyPageCount: textLayer.pageCount,
+          );
+          if (!mounted || _processingCancelRequested) {
+            await _fileBridge.discardSelectedOcr();
+            return;
+          }
+        }
+        final completeTextOnlyRoster = inspection != null;
         // A PDF that fails the complete text-only gate may contain raster
         // cells or visual fill evidence. A convincing text grid alone must
         // not suppress its native visual cross-check.
@@ -1291,19 +1296,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             : fileName.endsWith('.pdf')
             ? ScheduleImportSourceType.pdfOcr
             : ScheduleImportSourceType.imageOcr;
-        var detection = const RosterGridImportParser().detect(
+        inspection ??= await inspectPositionedRoster(
           selected.ocrTokens,
+          selectable: selectablePdfTokens,
         );
-        if (detection.candidates.isEmpty && selected.ocrTokens.isNotEmpty) {
-          detection = const RosterGridImportParser().detectManualRecovery(
-            selected.ocrTokens,
-          );
-        }
-        final legendDetection = _rosterLegendParser
-            .detectWithSelectableFallback(
-              mergedTokens: selected.ocrTokens,
-              selectableTokens: selectablePdfTokens,
-            );
+        if (!mounted || _processingCancelRequested) return;
+        final detection = inspection!.matrix;
+        final legendDetection = inspection.legend;
         _setProcessingStage('Checking names, dates and schedule cells');
         _setProcessingStage('Checking saved supervisors');
         final supervisorProposals = _mergeSupervisorProposals(
@@ -7943,6 +7942,13 @@ Map<String, Object?> _encodeRosterDetection(RosterGridDetection detection) => {
                     'embeddedStaffLabel': cell.hasEmbeddedStaffLabel,
                     'multipleCodeText': cell.hasMultipleCodeText,
                     'uncertainColumn': cell.hasUncertainColumn,
+                    'requiresVisualReview': cell.requiresVisualReview,
+                    if (cell.visualMeaning != null)
+                      'visualMeaning': cell.visualMeaning,
+                    if (cell.visualFills.isNotEmpty)
+                      'visualFills': [
+                        for (final fill in cell.visualFills) fill.toJson(),
+                      ],
                     'observations': cell.observations
                         .map((token) => token.toJson())
                         .toList(),
@@ -7965,8 +7971,13 @@ RosterGridDetection _decodeRosterDetection(Map<String, Object?> map) =>
     ]);
 
 RosterGridCandidate _decodeRosterCandidate(Map<String, Object?> map) {
+  final page = _draftInt(map['page']) ?? 0;
+  // Older drafts retained page colours on arbitrary OCR tokens, but not
+  // which cells they covered. Never infer a legend or transfer fills from
+  // one token to a shift. Ask for review only on affected legacy pages.
+  late final hadPageFills = _hasDraftPageFills(map, page);
   final candidate = RosterGridCandidate(
-    page: _draftInt(map['page']) ?? 0,
+    page: page,
     headerTop: (_draftNumber(map['headerTop']) ?? 0).toDouble(),
     headerText: _draftString(map['headerText']) ?? '',
     isManualRecovery: map['manualRecovery'] == true,
@@ -7979,7 +7990,7 @@ RosterGridCandidate _decodeRosterCandidate(Map<String, Object?> map) {
     ],
     rows: [
       for (final value in _draftList(map['rows']))
-        _decodeRosterRow(_draftMap(value)),
+        _decodeRosterRow(_draftMap(value), page, () => hadPageFills),
     ],
   );
   return const RosterGridImportParser().normalizeRecoveredDateReviews(
@@ -8000,7 +8011,34 @@ RosterGridColumn _decodeRosterColumn(Map<String, Object?> map) =>
       ],
     );
 
-RosterGridRow _decodeRosterRow(Map<String, Object?> map) {
+bool _hasDraftPageFills(Map<String, Object?> map, int page) {
+  bool hasRegion(Object? value) =>
+      value is Map &&
+      _draftList(value['visualRegions'])
+          .any((region) => region is Map && region['page'] == page);
+
+  bool hasFills(Object? value) =>
+      hasRegion(value) ||
+      (value is Map &&
+          _draftList(value['corroboratingObservations']).any(hasRegion));
+
+  bool hasEvidence(Object? value) =>
+      value is Map && _draftList(value['observations']).any(hasFills);
+
+  return _draftList(map['columns']).any(hasEvidence) ||
+      _draftList(map['rows']).any(
+        (row) =>
+            row is Map &&
+            (_draftList(row['nameObservations']).any(hasFills) ||
+                _draftList(row['cells']).any(hasEvidence)),
+      );
+}
+
+RosterGridRow _decodeRosterRow(
+  Map<String, Object?> map,
+  int page,
+  bool Function() hadPageFills,
+) {
   final observations = [
     for (final value in _draftList(map['nameObservations']))
       OcrTextToken.fromJson(_draftMap(value)),
@@ -8049,27 +8087,50 @@ RosterGridRow _decodeRosterRow(Map<String, Object?> map) {
         : null,
     cells: [
       for (final value in _draftList(map['cells']))
-        _decodeRosterCell(_draftMap(value)),
+        _decodeRosterCell(_draftMap(value), page, hadPageFills),
     ],
   );
 }
 
-RosterGridCell _decodeRosterCell(Map<String, Object?> map) => RosterGridCell(
-  text: _draftString(map['text']) ?? '',
-  isAmbiguous: map['ambiguous'] == true,
-  hasEmbeddedStaffLabel: map['embeddedStaffLabel'] == true,
-  hasMultipleCodeText: map['multipleCodeText'] == true,
-  hasUncertainColumn: map['uncertainColumn'] == true,
-  observations: [
-    for (final value in _draftList(map['observations']))
-      OcrTextToken.fromJson(_draftMap(value)),
-  ],
-  alternatives: [
-    for (final value in _draftList(map['alternatives']))
-      ?RosterReadingAlternative.fromJson(value),
-  ],
-  confirmedReading: _draftString(map['confirmedReading']),
-);
+RosterGridCell _decodeRosterCell(
+  Map<String, Object?> map,
+  int page,
+  bool Function() hadPageFills,
+) {
+  final raw = map['visualFills'];
+  final fills = OcrVisualRegion.decodeList(raw);
+  final meaning = _draftString(map['visualMeaning']);
+  final invalidFills =
+      raw != null &&
+      (raw is! List ||
+          fills.length != raw.length ||
+          fills.any((fill) => fill.page != page));
+  final review =
+      map['requiresVisualReview'] == true ||
+      invalidFills ||
+      (map['requiresVisualReview'] is! bool && hadPageFills()) ||
+      (fills.isNotEmpty && (meaning == null || meaning.trim().isEmpty)) ||
+      (fills.isEmpty && meaning != null);
+  return RosterGridCell(
+    text: _draftString(map['text']) ?? '',
+    isAmbiguous: map['ambiguous'] == true,
+    hasEmbeddedStaffLabel: map['embeddedStaffLabel'] == true,
+    hasMultipleCodeText: map['multipleCodeText'] == true,
+    hasUncertainColumn: map['uncertainColumn'] == true,
+    visualFills: invalidFills ? const [] : fills,
+    visualMeaning: review ? null : meaning,
+    requiresVisualReview: review,
+    observations: [
+      for (final value in _draftList(map['observations']))
+        OcrTextToken.fromJson(_draftMap(value)),
+    ],
+    alternatives: [
+      for (final value in _draftList(map['alternatives']))
+        ?RosterReadingAlternative.fromJson(value),
+    ],
+    confirmedReading: _draftString(map['confirmedReading']),
+  );
+}
 
 Map<String, Object?> _encodeLegend(WorkCodeLegend legend) => {
   'id': legend.id,

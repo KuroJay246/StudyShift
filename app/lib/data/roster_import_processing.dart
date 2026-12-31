@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../domain/supervisor_roster_parser.dart';
 import 'csv_schedule_import.dart';
 import 'roster_grid_import.dart';
+import 'roster_legend_import.dart';
 import 'roster_supervisor_import.dart';
 import 'xlsx_schedule_import.dart';
 
@@ -16,6 +17,49 @@ typedef RosterInspection = ({
 const _textThreshold = 16 * 1024;
 const _workbookThreshold = 8 * 1024;
 const _tokenThreshold = 512;
+
+typedef PositionedRosterInspection = ({
+  RosterGridDetection matrix,
+  RosterLegendDetection legend,
+});
+
+/// For a verified text-only PDF, return null if even one page needs a
+/// visual cross-check. Never use a manual recovery table to skip OCR.
+Future<PositionedRosterInspection?> inspectPositionedRoster(
+  List<OcrTextToken> tokens, {
+  List<OcrTextToken> selectable = const [],
+  int? textOnlyPageCount,
+}) async {
+  final input = (
+    tokens: tokens,
+    selectable: selectable,
+    pages: textOnlyPageCount,
+  );
+  if (tokens.length + selectable.length < _tokenThreshold) {
+    return _positioned(input);
+  }
+  return compute(_positioned, input);
+}
+
+PositionedRosterInspection? _positioned(
+  ({List<OcrTextToken> tokens, List<OcrTextToken> selectable, int? pages})
+  input,
+) {
+  const parser = RosterGridImportParser();
+  var matrix = parser.detect(input.tokens);
+  if (input.pages case final pages?) {
+    if (!isCompleteRosterGrid(matrix, pages)) return null;
+  } else if (matrix.candidates.isEmpty && input.tokens.isNotEmpty) {
+    matrix = parser.detectManualRecovery(input.tokens);
+  }
+  return (
+    matrix: matrix,
+    legend: const RosterLegendImportParser().detectWithSelectableFallback(
+      mergedTokens: input.tokens,
+      selectableTokens: input.selectable,
+    ),
+  );
+}
 
 Future<RosterInspection> inspectCsvRoster(String text) async {
   if (text.length < _textThreshold) return _csv(text);

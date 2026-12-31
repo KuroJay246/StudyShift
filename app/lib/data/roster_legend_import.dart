@@ -467,40 +467,8 @@ class RosterLegendImportParser {
       // description/time columns. Allow that modest vertical offset, but begin
       // a new row when another code follows an already complete code/time row.
       final tolerance = (referenceHeight * 1.2).clamp(.002, .016);
-      final currentCodes = current
-          .where(
-            (item) => RegExp(r'^[A-Z0-9]{1,6}$').hasMatch(item.text.trim()),
-          )
-          .toList();
-      final incomingCode = RegExp(r'^[A-Z0-9]{1,6}$')
-          .hasMatch(token.text.trim());
-      final currentSorted = [...current]
-        ..sort((a, b) => a.left.compareTo(b.left));
-      final currentJoined = currentSorted
-          .map((item) => item.text.trim())
-          .join(' ');
-      final firstRange = _timeRangePattern.firstMatch(currentJoined);
-      final currentTimeStart = firstRange == null
-          ? null
-          : _textOffsetToTokenLeft(
-              currentSorted,
-              currentJoined,
-              firstRange.start,
-            );
-      final incomingIsInCodeColumn =
-          currentTimeStart != null && token.centerX < currentTimeStart;
-      final adjacentCodeFragment = currentCodes.any((code) {
-        final gap = token.left - code.right;
-        return gap >= -.002 && gap <= .01;
-      });
-      final startsNextDefinition =
-          _containsTimeRange(current) &&
-          currentCodes.isNotEmpty &&
-          incomingCode &&
-          incomingIsInCodeColumn &&
-          !adjacentCodeFragment;
       if ((token.centerY - currentY).abs() > tolerance ||
-          startsNextDefinition) {
+          _startsNextDefinition(current, token)) {
         current.sort((a, b) => a.left.compareTo(b.left));
         rowGroups.add(current);
         current = <OcrTextToken>[];
@@ -520,12 +488,44 @@ class RosterLegendImportParser {
     return rowGroups;
   }
 
+  static final _shortCode = RegExp(r'^[A-Z0-9]{1,6}$');
+
+  // Large staff tables have thousands of short codes. Only a row with a
+  // time range can start another definition at nearly the same baseline.
+  bool _startsNextDefinition(List<OcrTextToken> row, OcrTextToken token) {
+    if (!_shortCode.hasMatch(token.text.trim()) || !_containsTimeRange(row)) {
+      return false;
+    }
+    final codes = row.where((item) => _shortCode.hasMatch(item.text.trim()));
+    if (codes.isEmpty ||
+        codes.any((code) {
+          final gap = token.left - code.right;
+          return gap >= -.002 && gap <= .01;
+        })) {
+      return false;
+    }
+    final sorted = [...row]..sort((a, b) => a.left.compareTo(b.left));
+    final joined = sorted.map((item) => item.text.trim()).join(' ');
+    final range = _timeRangePattern.firstMatch(joined);
+    if (range == null) return false;
+    final start = _textOffsetToTokenLeft(sorted, joined, range.start);
+    return start != null && token.centerX < start;
+  }
+
   bool _isLegendHeading(List<OcrTextToken> row) {
     return _legendHeadingLeft(row) != null;
   }
 
+  static final _compactHeadings = {
+    for (final heading in _legendSectionHeadings) heading.replaceAll(' ', ''),
+    'SHIETLEGEND',
+  };
+
   double? _legendHeadingLeft(List<OcrTextToken> row) {
     final sorted = [...row]..sort((a, b) => a.left.compareTo(b.left));
+    // Each candidate below is a contiguous slice of this normalized row.
+    final compact = _normalizedSectionHeading(sorted).replaceAll(' ', '');
+    if (!_compactHeadings.any(compact.contains)) return null;
     for (var start = 0; start < sorted.length; start++) {
       final endLimit = math.min(sorted.length, start + 4);
       for (var end = start + 1; end <= endLimit; end++) {

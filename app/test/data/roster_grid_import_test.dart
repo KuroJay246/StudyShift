@@ -90,6 +90,55 @@ void main() {
     },
   );
 
+  test(
+    'a detached scan over one printed cell stays with the cell for review',
+    () {
+      OcrTextToken printed(String text, double x, double y) => OcrTextToken(
+        text: text,
+        left: x,
+        right: x + .02,
+        top: y,
+        bottom: y + .008,
+        source: RecognitionSource.pdfText,
+        geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds,
+      );
+      final source = [
+        for (var i = 0; i < 5; i++) printed('${i + 1}', .3 + i * .12, .09),
+        for (var j = 0; j < 2; j++) ...[
+          printed('Worker$j', .02, .14 + .04 * j),
+          for (var i = 0; i < 5; i++)
+            printed('R$i', .3 + i * .12, .14 + .04 * j),
+        ],
+      ];
+      RosterGridCandidate table(double bottom) => const RosterGridImportParser()
+          .detect([
+            ...source,
+            OcrTextToken(
+              text: '“RQ',
+              left: .29,
+              right: .33,
+              top: .12,
+              bottom: bottom,
+              source: RecognitionSource.fullPageOcr,
+              geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+            ),
+          ])
+          .candidates
+          .single;
+      final result = table(.152);
+      expect(result.rows.map((r) => r.label), ['Worker0', 'Worker1']);
+      final cell = result.rows.first.cells.first;
+      expect(cell.resolvedReading, isNull);
+      expect(
+        cell.observations.map((o) => o.text),
+        unorderedEquals(['R0', '“RQ']),
+      );
+      expect(result.rows.last.cells.first.resolvedReading, 'R0');
+      // A tall observation spanning two workers is not safe to attach.
+      expect(table(.19).rows.where((r) => r.labelNeedsReview), isNotEmpty);
+    },
+  );
+
   test('dense PDF rows stay selectable when scan noise looks like prose', () {
     OcrTextToken token(String text, double x, double y, {bool scan = false}) =>
         OcrTextToken(
