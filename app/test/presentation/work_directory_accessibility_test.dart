@@ -23,9 +23,23 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
+    final container = ProviderContainer(
+      overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+    );
+    addTearDown(container.dispose);
+    const code = 'PM2LONGSYNTHETICCODE';
+    await container
+        .read(workCodeLegendRepositoryProvider)
+        .save(
+          const WorkCodeLegend(
+            id: 'long-code',
+            code: code,
+            assignmentDetails: 'Synthetic',
+          ),
+        );
     await tester.pumpWidget(
-      ProviderScope(
-        overrides: [scheduleDatabaseProvider.overrideWithValue(database)],
+      UncontrolledProviderScope(
+        container: container,
         child: MaterialApp(
           theme: AppTheme.dark(),
           builder: (context, child) => MediaQuery(
@@ -38,6 +52,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    final title = tester.renderObject<RenderParagraph>(
+      find.text('Work directory'),
+    );
+    expect(title.didExceedMaxLines, isFalse);
+    expect(
+      tester.getTopLeft(find.text('Synthetic')).dy,
+      greaterThan(tester.getBottomLeft(find.text(code)).dy),
+    );
     for (final name in ['Supervisors', 'Coworkers', 'Codes']) {
       final label = find.text(name);
       final text = tester.renderObject<RenderParagraph>(label);

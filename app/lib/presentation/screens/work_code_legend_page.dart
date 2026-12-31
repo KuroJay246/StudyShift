@@ -344,9 +344,18 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
         : _LegendSection.values.firstWhere(
             (section) => section.name == enabledSections.first.id.name,
           );
+    final largeTitle =
+        MediaQuery.sizeOf(context).width - 136 <
+        MediaQuery.textScalerOf(context).scale(22) * 7;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Work directory'),
+        toolbarHeight: largeTitle ? 96 : null,
+        title: Text(
+          'Work directory',
+          maxLines: largeTitle ? 2 : 1,
+          softWrap: true,
+          style: largeTitle ? Theme.of(context).textTheme.titleLarge : null,
+        ),
         actions: [
           if (selectedSection != null &&
               selectedSection != _LegendSection.coworkers)
@@ -1301,44 +1310,56 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               LayoutBuilder(
-                builder: (context, constraints) => Row(
-                  children: [
-                    Container(
-                      constraints: BoxConstraints(
-                        minWidth: 44,
-                        maxWidth: constraints.maxWidth * 0.5,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        data.code,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: Theme.of(context).colorScheme.onPrimaryContainer,
-                          fontWeight: FontWeight.w700,
-                        ),
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  final stacked =
+                      width < MediaQuery.textScalerOf(context).scale(16) * 15 ||
+                      data.code.length > 10;
+                  final badge = Container(
+                    constraints: BoxConstraints(
+                      minWidth: 44,
+                      maxWidth: stacked ? width - 32 : width * 0.5,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      data.code,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: summary.isEmpty
-                          ? const SizedBox.shrink()
-                          : Text(
-                              summary,
-                              style: Theme.of(context).textTheme.titleMedium,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                    ),
-                    const Icon(Icons.chevron_right_rounded),
-                  ],
-                ),
+                  );
+                  final description = Text(
+                    summary,
+                    style: Theme.of(context).textTheme.titleMedium,
+                    maxLines: stacked ? null : 2,
+                    overflow: stacked ? null : TextOverflow.ellipsis,
+                  );
+                  final header = Row(
+                    children: [
+                      badge,
+                      const SizedBox(width: 8),
+                      if (stacked || summary.isEmpty)
+                        const Spacer()
+                      else
+                        Expanded(child: description),
+                      const Icon(Icons.chevron_right_rounded),
+                    ],
+                  );
+                  if (!stacked || summary.isEmpty) return header;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [header, const SizedBox(height: 8), description],
+                  );
+                },
               ),
               if (showEmployer && data.employerName != null)
                 Padding(
