@@ -164,6 +164,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       _working = true;
       _message = null;
     });
+    var saveRequested = false;
     try {
       final bytes = await const ScheduleBackupRestoreService().createBackup(
         ref.read(scheduleDatabaseProvider),
@@ -171,6 +172,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       );
       if (!mounted) return;
       final now = DateTime.now();
+      saveRequested = true;
       final saved = await _files.save(
         bytes,
         fileName:
@@ -191,7 +193,11 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       }
     } on Object catch (error) {
       if (!mounted) return;
-      final recoveredOutcome = await _takePendingSaveOutcome();
+      // A failure preparing this backup cannot have a picker result. Leave
+      // any earlier outcome for the normal page-load or resume recovery.
+      final recoveredOutcome = saveRequested
+          ? await _takePendingSaveOutcome()
+          : null;
       if (!mounted) return;
       if (recoveredOutcome != null) {
         await _showSaveOutcome(recoveredOutcome);

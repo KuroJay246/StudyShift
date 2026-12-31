@@ -486,8 +486,15 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
     var saveRequested = false;
+    var recoveryAttempted = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'consumeBackupSaveOutcome') {
+            // A previous picker result becomes readable only after page load.
+            if (recoveryAttempted) return 'saved';
+            recoveryAttempted = true;
+            throw PlatformException(code: 'recovery_unavailable');
+          }
           if (call.method == 'saveBackup') saveRequested = true;
           return true;
         });
@@ -523,7 +530,12 @@ void main() {
     await tester.tap(find.text('Create encrypted file'));
     await tester.pumpAndSettle();
 
+    expect(recoveryAttempted, isTrue);
     expect(saveRequested, isFalse);
+    final history = await ScheduleBackupMetadataRepository(database).load();
+    expect(history.lastSuccessAt, isNull);
+    expect(history.lastFailureAt, isNotNull);
+    expect(find.textContaining('Encrypted backup saved'), findsNothing);
     expect(find.textContaining('No backup file was created'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
