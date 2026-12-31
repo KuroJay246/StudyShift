@@ -38,16 +38,12 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
     if (state == AppLifecycleState.resumed && mounted) _reload();
   }
 
-  Future<void> _refresh() async {
-    final next = _manager.activeInstances();
-    setState(() {
-      _widgets = next;
-    });
-    await next;
-  }
-
   void _reload() {
     final next = _manager.activeInstances();
+    // A platform failure can arrive before the next frame subscribes, or
+    // after resume has superseded this read. Mark the future handled now.
+    // FutureBuilder still receives the original error and offers Try again.
+    next.ignore();
     setState(() {
       _widgets = next;
     });
@@ -64,6 +60,12 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
         ),
       );
       return;
+    } on StateError {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Widget settings could not open.')),
+      );
+      return;
     } on MissingPluginException {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -73,7 +75,7 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
       );
       return;
     }
-    if (mounted) await _refresh();
+    if (mounted) _reload();
   }
 
   @override
@@ -88,11 +90,14 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
         if (snapshot.hasError) {
           return SettingsList(
             children: [
-              SettingsActionRow(
-                icon: Icons.refresh_rounded,
-                title: 'Try again',
-                subtitle: 'Could not load your StudyShift widgets.',
-                onTap: _reload,
+              Semantics(
+                liveRegion: true,
+                child: SettingsActionRow(
+                  icon: Icons.refresh_rounded,
+                  title: 'Try again',
+                  subtitle: 'Could not load your StudyShift widgets.',
+                  onTap: _reload,
+                ),
               ),
             ],
           );

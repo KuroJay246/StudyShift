@@ -29,6 +29,70 @@ void main() {
     expect(find.text('Add a widget'), findsOneWidget);
   });
 
+  for (final opened in [false, true]) {
+    testWidgets('widget editor recovers at large text when opened=$opened', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var reads = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'configureInstance') return opened;
+        if (call.method != 'activeInstances') return null;
+        if (++reads == 2) throw PlatformException(code: 'unavailable');
+        return [
+          {
+            'id': 17,
+            'provider': 'today',
+            'type': 1,
+            'content': 1,
+            'appearance': 3,
+            'opacity': 85,
+          },
+        ];
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              boldText: true,
+              textScaler: TextScaler.linear(2),
+            ),
+            child: const WidgetAppearancePage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final entry = find.text('Today’s schedule');
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      if (opened) {
+        expect(
+          find.ancestor(
+            of: find.text('Try again'),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics && widget.properties.liveRegion == true,
+            ),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(reads, 3);
+      } else {
+        expect(find.text('Widget settings could not open.'), findsOneWidget);
+        expect(reads, 1);
+      }
+      expect(find.text('Work · Glass · 85% opacity'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('opens native editor for selected active widget', (tester) async {
     final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
