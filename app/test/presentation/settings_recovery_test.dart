@@ -14,7 +14,10 @@ import 'package:shift_study/domain/schedule.dart';
 import 'package:shift_study/platform/local_reminders.dart';
 import 'package:shift_study/presentation/app_theme.dart';
 import 'package:shift_study/presentation/screens/advanced_settings_page.dart';
+import 'package:shift_study/presentation/screens/appearance_settings_page.dart';
 import 'package:shift_study/presentation/screens/general_settings_page.dart';
+import 'package:shift_study/presentation/screens/weather_settings_page.dart';
+import 'package:shift_study/presentation/screens/work_overtime_settings_page.dart';
 import 'package:shift_study/presentation/screens/planner_setup_page.dart';
 import 'package:shift_study/presentation/startup_launch_gate.dart';
 
@@ -55,6 +58,64 @@ class _ReminderRecorder extends LocalReminderService {
 }
 
 void main() {
+  for (final (page, label) in [
+    (const WeatherSettingsPage(), 'Show weather on Today'),
+    (
+      const GeneralSettingsPage(mode: ScheduleMode.workAndSchool),
+      'Time format',
+    ),
+    (const AppearanceSettingsPage(), 'App theme'),
+    (const WorkOvertimeSettingsPage(), 'Overtime rules'),
+  ]) {
+    testWidgets('${page.runtimeType} waits for saved choices and retries', (
+      tester,
+    ) async {
+      final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      var reads = 0;
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          appPreferencesProvider.overrideWith((ref) async {
+            if (++reads == 1) throw StateError('synthetic failure');
+            return const AppPreferences(weatherEnabled: true);
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(home: page),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.byTooltip('Add employer rule'), findsNothing);
+      expect(find.byType(SwitchListTile), findsNothing);
+      expect(find.textContaining('synthetic failure'), findsNothing);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text(label), findsOneWidget);
+      if (page is WeatherSettingsPage) {
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.widgetWithText(SwitchListTile, label),
+              )
+              .value,
+          isTrue,
+        );
+      }
+      if (page is WorkOvertimeSettingsPage) {
+        expect(find.byTooltip('Add employer rule'), findsOneWidget);
+      }
+    });
+  }
+
   testWidgets('Startup failure keeps retry reachable in compact landscape', (
     tester,
   ) async {

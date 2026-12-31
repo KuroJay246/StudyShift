@@ -5,6 +5,7 @@ import '../../application/dependencies.dart';
 import '../../platform/local_reminders.dart';
 import '../../platform/notification_settings_bridge.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/settings_list.dart';
 
 class NotificationsSettingsPage extends ConsumerStatefulWidget {
   const NotificationsSettingsPage({
@@ -139,6 +140,10 @@ class _NotificationsSettingsPageState
         allowed &&
         _notificationDiagnostics?.reminderChannelExists == true &&
         _notificationDiagnostics?.reminderChannelEnabled == false;
+    final settings = _settings.isSupported && allowed && !channelBlocked
+        ? ref.watch(appPreferencesProvider)
+        : null;
+    final preferences = settings?.hasError == true ? null : settings?.value;
     return Scaffold(
       appBar: AppBar(title: const Text(NotificationsSettingsPage.pageTitle)),
       body: ListView(
@@ -258,7 +263,12 @@ class _NotificationsSettingsPageState
                 ),
               ),
             ),
-          if (_settings.isSupported && allowed && !channelBlocked) ...[
+          if (settings != null && preferences == null)
+            SettingsReadStatus(
+              loading: settings.isLoading,
+              onRetry: () => ref.invalidate(appPreferencesProvider),
+            ),
+          if (preferences != null) ...[
             const SizedBox(height: 16),
             Card(
               child: SwitchListTile.adaptive(
@@ -266,9 +276,7 @@ class _NotificationsSettingsPageState
                 subtitle: const Text(
                   'After you start work, get a reminder 5 minutes before your next split block and at the scheduled finish.',
                 ),
-                value:
-                    ref.watch(appPreferencesProvider).value?.shiftCheckIns ??
-                    false,
+                value: preferences.shiftCheckIns,
                 onChanged: (enabled) async {
                   try {
                     await ref
@@ -292,9 +300,7 @@ class _NotificationsSettingsPageState
                 subtitle: const Text(
                   'Get an extra alert 24 hours before an exam if you already set a reminder closer to the start.',
                 ),
-                value:
-                    ref.watch(appPreferencesProvider).value?.studyDayBefore ??
-                    false,
+                value: preferences.studyDayBefore,
                 onChanged: (enabled) async {
                   try {
                     await ref

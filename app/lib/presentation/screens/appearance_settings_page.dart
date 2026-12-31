@@ -11,7 +11,15 @@ class AppearanceSettingsPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final preferences = ref.watch(appPreferencesProvider).value;
+    final settings = ref.watch(appPreferencesProvider);
+    final preferences = settings.hasError ? null : settings.value;
+    if (preferences == null) {
+      return SettingsReadStatus.page(
+        title: 'Appearance',
+        loading: settings.isLoading,
+        onRetry: () => ref.invalidate(appPreferencesProvider),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Appearance')),
       body: SettingsList(
@@ -22,15 +30,15 @@ class AppearanceSettingsPage extends ConsumerWidget {
               SettingsValueRow(
                 icon: Icons.brightness_6_outlined,
                 title: 'App theme',
-                value: appThemeLabel(preferences?.theme),
-                onTap: () => _selectTheme(context, ref, preferences?.theme),
+                value: appThemeLabel(preferences.theme),
+                onTap: () => _selectTheme(context, ref, preferences.theme),
               ),
               SettingsValueRow(
                 icon: Icons.palette_outlined,
                 title: 'Color theme',
-                value: accentThemeLabel(preferences?.accentTheme),
+                value: accentThemeLabel(preferences.accentTheme),
                 onTap: () =>
-                    _selectAccent(context, ref, preferences?.accentTheme),
+                    _selectAccent(context, ref, preferences.accentTheme),
               ),
             ],
           ),

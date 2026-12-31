@@ -99,6 +99,72 @@ void main() {
     expect(find.text('Appearance'), findsOneWidget);
   }
 
+  testWidgets('Notification access remains visible if saved reminders fail', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(notificationSettingsChannel, (call) async {
+          if (call.method == 'notificationDiagnostics') {
+            return {
+              'notificationsEnabled': true,
+              'reminderChannelExists': true,
+              'reminderChannelEnabled': true,
+              'exactAlarmsAllowed': true,
+            };
+          }
+          return false;
+        });
+    var reads = 0;
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        appPreferencesProvider.overrideWith((ref) async {
+          if (++reads == 1) throw StateError('unavailable');
+          return const AppPreferences(shiftCheckIns: true, studyDayBefore: true);
+        }),
+        localReminderServiceProvider.overrideWithValue(
+          _PermissionPrompt(
+            onRequest: () => fail('No permission request expected'),
+            permissions: const ReminderPermissionResult(
+              notificationsAllowed: true,
+              exactTimingAllowed: true,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: NotificationsSettingsPage(
+            settings: NotificationSettingsBridge(
+              isWeb: false,
+              platform: TargetPlatform.android,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Notification permission'), findsOneWidget);
+    expect(find.text('Shift check-ins'), findsNothing);
+    expect(reads, 1);
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    for (final option in ['Shift check-ins', 'Day-before exam reminders']) {
+      final tile = find.widgetWithText(SwitchListTile, option);
+      await tester.scrollUntilVisible(tile, 120);
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    }
+    expect(reads, 2);
+  });
+
   testWidgets('More uses concise helper text for its planning tools', (
     tester,
   ) async {

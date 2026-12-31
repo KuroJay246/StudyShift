@@ -9,6 +9,7 @@ import '../../data/open_meteo_weather_service.dart';
 import '../../data/preferences_repository.dart';
 import '../../data/weather_repository.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/settings_list.dart';
 import '../weather_condition_icon.dart';
 
 class WeatherSettingsPage extends ConsumerStatefulWidget {
@@ -26,6 +27,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   List<WeatherPlace> _places = const [];
   bool _searching = false;
   bool _saving = false;
+  bool _locating = false;
   String? _message;
   String? _oneTimeError;
   bool _permissionDenied = false;
@@ -82,13 +84,19 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final preferences = ref.watch(appPreferencesProvider).value;
-    final enabled = preferences?.weatherEnabled == true;
-    final locationJson = preferences?.weatherLocationJson;
-    final following = enabled && preferences?.weatherFollowLocation == true;
-    final savedPlaces = preferences == null
-        ? const <WeatherPlace>[]
-        : weatherPlacesFor(preferences);
+    final settings = ref.watch(appPreferencesProvider);
+    final preferences = settings.hasError ? null : settings.value;
+    if (preferences == null) {
+      return SettingsReadStatus.page(
+        title: 'Local weather',
+        loading: settings.isLoading,
+        onRetry: () => ref.invalidate(appPreferencesProvider),
+      );
+    }
+    final enabled = preferences.weatherEnabled == true;
+    final locationJson = preferences.weatherLocationJson;
+    final following = enabled && preferences.weatherFollowLocation == true;
+    final savedPlaces = weatherPlacesFor(preferences);
     final reading = enabled && (following || locationJson != null)
         ? ref.watch(weatherReadingProvider)
         : null;
@@ -162,7 +170,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   ? const _WeatherPreviewUnavailable()
                   : _WeatherTodayPreview(
                       reading: value,
-                      preferences: preferences!,
+                      preferences: preferences,
                     ),
             ),
           ],
@@ -229,7 +237,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   subtitle: const Text(
                     'Use your approximate location once. The area stays fixed until you change it.',
                   ),
-                  trailing: _saving
+                  trailing: _locating
                       ? const SizedBox.square(
                           dimension: 20,
                           child: CircularProgressIndicator.adaptive(
@@ -365,37 +373,37 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                 _metricSwitch(
                   'Location & condition',
                   WeatherMetric.locationAndCondition,
-                  preferences?.showWeatherLocationAndCondition ?? true,
+                  preferences.showWeatherLocationAndCondition,
                 ),
                 const Divider(height: 1, indent: 56),
                 _metricSwitch(
                   'Feels-like temperature',
                   WeatherMetric.feelsLike,
-                  preferences?.showWeatherFeelsLike ?? false,
+                  preferences.showWeatherFeelsLike,
                 ),
                 const Divider(height: 1, indent: 56),
                 _metricSwitch(
                   'Rain chance',
                   WeatherMetric.rainChance,
-                  preferences?.showWeatherRainChance ?? true,
+                  preferences.showWeatherRainChance,
                 ),
                 const Divider(height: 1, indent: 56),
                 _metricSwitch(
                   'Wind speed',
                   WeatherMetric.windSpeed,
-                  preferences?.showWeatherWindSpeed ?? false,
+                  preferences.showWeatherWindSpeed,
                 ),
                 const Divider(height: 1, indent: 56),
                 _metricSwitch(
                   'Sunrise & sunset',
                   WeatherMetric.sunriseSunset,
-                  preferences?.showWeatherSunriseSunset ?? false,
+                  preferences.showWeatherSunriseSunset,
                 ),
                 const Divider(height: 1, indent: 56),
                 _metricSwitch(
                   'Last updated time',
                   WeatherMetric.lastUpdated,
-                  preferences?.showWeatherLastUpdated ?? true,
+                  preferences.showWeatherLastUpdated,
                 ),
               ],
             ),
@@ -416,9 +424,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                 icon: Icon(Icons.view_agenda_rounded),
               ),
             ],
-            selected: {
-              preferences?.effectiveWeatherLayout ?? WeatherLayout.compact,
-            },
+            selected: {preferences.effectiveWeatherLayout},
             onSelectionChanged: _saving
                 ? null
                 : (selection) => _setLayout(selection.single),
@@ -657,6 +663,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
     if (use != true || !mounted) return;
     setState(() {
       _saving = true;
+      _locating = true;
       _message = null;
       _oneTimeError = null;
     });
@@ -694,7 +701,12 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         });
       }
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _locating = false;
+        });
+      }
     }
   }
 

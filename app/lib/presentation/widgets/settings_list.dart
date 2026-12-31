@@ -205,3 +205,52 @@ class SettingsActionRow extends StatelessWidget {
     );
   }
 }
+
+/// Shared fallback while stored choices are unavailable. Never substitute
+/// editable defaults for a failed preference read.
+class SettingsReadStatus extends StatelessWidget {
+  const SettingsReadStatus({
+    super.key,
+    required this.loading,
+    required this.onRetry,
+  });
+
+  static Widget page({
+    required String title,
+    required bool loading,
+    required VoidCallback onRetry,
+  }) => Scaffold(
+    appBar: AppBar(title: Text(title)),
+    body: SafeArea(
+      child: SingleChildScrollView(
+        child: SettingsReadStatus(loading: loading, onRetry: onRetry),
+      ),
+    ),
+  );
+
+  final bool loading;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(StudyShiftSpacing.pageMargin),
+    child: loading
+        ? const LinearProgressIndicator(semanticsLabel: 'Loading settings')
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Could not load saved settings.',
+                style: Theme.of(context).textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry'),
+              ),
+            ],
+          ),
+  );
+}

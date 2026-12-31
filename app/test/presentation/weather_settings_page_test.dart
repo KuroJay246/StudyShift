@@ -178,6 +178,13 @@ void main() {
     final toggle = find.text('Show weather on Today');
     await tester.tap(toggle);
     await tester.pump();
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Use my location'),
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsNothing,
+    );
     await tester.tap(toggle);
     await tester.pumpWidget(const SizedBox.shrink());
     prefs.release.complete();

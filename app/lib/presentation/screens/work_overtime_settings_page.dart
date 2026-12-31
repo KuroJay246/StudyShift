@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../domain/work_overtime.dart';
 import '../design/studyshift_spacing.dart';
+import '../widgets/settings_list.dart';
 
 import 'pay_profiles_page.dart';
 
@@ -72,7 +73,8 @@ class WorkOvertimeSettingsPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final preferences = ref.watch(appPreferencesProvider).value;
+    final settings = ref.watch(appPreferencesProvider);
+    final preferences = settings.hasError ? null : settings.value;
     final rules = preferences?.overtimeThresholdsByEmployer.entries.toList()
       ?..sort((left, right) => left.key.compareTo(right.key));
     final theme = Theme.of(context);
@@ -80,11 +82,12 @@ class WorkOvertimeSettingsPage extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Overtime rules'),
         actions: [
-          IconButton(
-            tooltip: 'Add employer rule',
-            onPressed: () => _editRule(context, ref),
-            icon: const Icon(Icons.add_rounded),
-          ),
+          if (preferences != null)
+            IconButton(
+              tooltip: 'Add employer rule',
+              onPressed: () => _editRule(context, ref),
+              icon: const Icon(Icons.add_rounded),
+            ),
         ],
       ),
       body: ListView(
@@ -144,7 +147,12 @@ class WorkOvertimeSettingsPage extends ConsumerWidget {
               ),
             ),
           ),
-          if (preferences == null || rules == null || rules.isEmpty)
+          if (preferences == null || rules == null)
+            SettingsReadStatus(
+              loading: settings.isLoading,
+              onRetry: () => ref.invalidate(appPreferencesProvider),
+            )
+          else if (rules.isEmpty)
             _EmptyOvertimeRules(onAdd: () => _editRule(context, ref))
           else ...[
             Text(

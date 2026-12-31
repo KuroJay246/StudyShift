@@ -12,8 +12,16 @@ class GeneralSettingsPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final preferences = ref.watch(appPreferencesProvider).value;
-    final effectiveMode = preferences?.scheduleMode ?? mode;
+    final settings = ref.watch(appPreferencesProvider);
+    final preferences = settings.hasError ? null : settings.value;
+    if (preferences == null) {
+      return SettingsReadStatus.page(
+        title: 'General',
+        loading: settings.isLoading,
+        onRetry: () => ref.invalidate(appPreferencesProvider),
+      );
+    }
+    final effectiveMode = preferences.scheduleMode ?? mode;
     return Scaffold(
       appBar: AppBar(title: const Text('General')),
       body: SettingsList(
@@ -24,9 +32,9 @@ class GeneralSettingsPage extends ConsumerWidget {
               SettingsValueRow(
                 icon: Icons.schedule_rounded,
                 title: 'Time format',
-                value: timeFormatLabel(preferences?.use24HourTime),
+                value: timeFormatLabel(preferences.use24HourTime),
                 onTap: () =>
-                    _chooseTimeFormat(context, preferences?.use24HourTime),
+                    _chooseTimeFormat(context, preferences.use24HourTime),
               ),
               ScheduleFocusRow(mode: effectiveMode),
             ],
