@@ -350,7 +350,29 @@ class WidgetSnapshot {
     'workSummary': workSummary.toJsonMap(),
   };
 
-  String encode() => jsonEncode(toJsonMap());
+  String encode({int? maxCodeUnits}) {
+    final data = toJsonMap();
+    final full = jsonEncode(data);
+    if (maxCodeUnits == null || full.length <= maxCodeUnits) return full;
+
+    // ScheduleQueries returns occurrences in civil-date order. Shorten only
+    // the rolling agenda, never a day in progress or an overnight carry-in.
+    // Android checks throughDate before projecting later dates from this list.
+    final today = CivilDate.fromDateTime(generatedAt);
+    final rows = data['upcoming']! as List<Map<String, Object?>>;
+    var length = full.length;
+    while (length > maxCodeUnits && rows.isNotEmpty) {
+      final day = upcoming[rows.length - 1].occurrence.date;
+      if (day.compareTo(today) <= 0) break;
+      do {
+        length -= jsonEncode(rows.removeLast()).length;
+        if (rows.isNotEmpty) length--; // JSON separator.
+      } while (rows.isNotEmpty &&
+          upcoming[rows.length - 1].occurrence.date == day);
+      data['throughDate'] = day.addDays(-1).toString();
+    }
+    return jsonEncode(data);
+  }
 
   // Week can show actual sessions without turning them into roster entries.
   // Keep personal titles, employer details and session intervals out of it.

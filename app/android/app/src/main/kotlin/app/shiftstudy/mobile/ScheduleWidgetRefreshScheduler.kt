@@ -29,7 +29,7 @@ internal fun installedWidgetTypes(
     savedType: (id: Int, defaultType: Int) -> Int,
 ): List<Int> = ScheduleWidgetProvider.widgetProviders.flatMap { provider ->
     val defaultType = ScheduleWidgetProvider.defaultType(provider.name)
-    idsForProvider(provider).map { id -> savedType(id, defaultType) }
+    idsForProvider(provider).map { id -> widgetTypeForProvider(provider.name, savedType(id, defaultType)) }
 }
 
 internal val projectedWidgetEventLists = listOf("today", "upcoming")

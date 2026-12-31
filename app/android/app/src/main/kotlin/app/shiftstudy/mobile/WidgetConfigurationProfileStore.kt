@@ -88,10 +88,13 @@ internal object WidgetConfigurationProfileStore {
             ids.forEach { id ->
                 found += WidgetConfigurationProfile(
                     provider = family,
-                    type = settings.getInt(
-                        ScheduleWidgetConfigureActivity.typeKey(id),
-                        ScheduleWidgetProvider.defaultType(providerName),
-                    ).coerceIn(0, ScheduleWidgetConfigureActivity.TYPE_LAST),
+                    type = widgetTypeForProvider(
+                        providerName,
+                        settings.getInt(
+                            ScheduleWidgetConfigureActivity.typeKey(id),
+                            ScheduleWidgetProvider.defaultType(providerName),
+                        ),
+                    ),
                     content = settings.getInt(
                         ScheduleWidgetConfigureActivity.contentKey(id),
                         ScheduleWidgetProvider.defaultContent(providerName),

@@ -30,6 +30,8 @@ class WidgetSnapshotPublisher {
       overtimeEmployerForItem: overtimeEmployerForItem,
       overtimeThresholdForItem: overtimeThresholdForItem,
     );
-    return store.save(snapshot.encode());
+    return store.save(
+      snapshot.encode(maxCodeUnits: WidgetSnapshotStore.maxCodeUnits),
+    );
   }
 }

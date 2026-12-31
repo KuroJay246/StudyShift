@@ -264,57 +264,70 @@ void main() {
     expect(data['actualWorkSessions'], isEmpty);
   });
 
-  test('week widget projection includes the full local Monday to Sunday range', () {
-    final monday = CivilDate(2026, 12, 7);
-    final mondayShift = ScheduleItem(
-      id: 'synthetic-week-monday',
-      kind: ScheduleKind.work,
-      title: 'Monday shift',
-      startDate: monday,
-      intervals: [EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60)],
-      timeZoneId: 'America/Barbados',
-    );
-    final completedTuesday = ScheduleItem(
-      id: 'synthetic-week-completed',
-      kind: ScheduleKind.work,
-      title: 'Completed Tuesday',
-      startDate: monday.addDays(1),
-      intervals: [EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60)],
-      isCompleted: true,
-      timeZoneId: 'America/Barbados',
-    );
-    final sundayClass = ScheduleItem(
-      id: 'synthetic-week-sunday',
-      kind: ScheduleKind.classSession,
-      title: 'Sunday class',
-      startDate: monday.addDays(6),
-      intervals: [EventInterval.sameDay(startMinute: 9 * 60, endMinute: 10 * 60)],
-      timeZoneId: 'America/Barbados',
-    );
-    final snapshot = WidgetSnapshot.forSchedule(
-      items: [mondayShift, completedTuesday, sundayClass],
-      queries: ScheduleQueries(const ScheduleEngine()),
-      now: DateTime(2026, 12, 9, 12),
-    );
+  test(
+    'week widget projection includes the full local Monday to Sunday range',
+    () {
+      final monday = CivilDate(2026, 12, 7);
+      final mondayShift = ScheduleItem(
+        id: 'synthetic-week-monday',
+        kind: ScheduleKind.work,
+        title: 'Monday shift',
+        startDate: monday,
+        intervals: [
+          EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+        ],
+        timeZoneId: 'America/Barbados',
+      );
+      final completedTuesday = ScheduleItem(
+        id: 'synthetic-week-completed',
+        kind: ScheduleKind.work,
+        title: 'Completed Tuesday',
+        startDate: monday.addDays(1),
+        intervals: [
+          EventInterval.sameDay(startMinute: 8 * 60, endMinute: 16 * 60),
+        ],
+        isCompleted: true,
+        timeZoneId: 'America/Barbados',
+      );
+      final sundayClass = ScheduleItem(
+        id: 'synthetic-week-sunday',
+        kind: ScheduleKind.classSession,
+        title: 'Sunday class',
+        startDate: monday.addDays(6),
+        intervals: [
+          EventInterval.sameDay(startMinute: 9 * 60, endMinute: 10 * 60),
+        ],
+        timeZoneId: 'America/Barbados',
+      );
+      final snapshot = WidgetSnapshot.forSchedule(
+        items: [mondayShift, completedTuesday, sundayClass],
+        queries: ScheduleQueries(const ScheduleEngine()),
+        now: DateTime(2026, 12, 9, 12),
+      );
 
-    final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
-    final weekEvents = json['week'] as List;
+      final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+      final weekEvents = json['week'] as List;
 
-    expect(weekEvents.map((event) => event['localDate']), [
-      '2026-12-07',
-      '2026-12-08',
-      '2026-12-13',
-    ]);
-    expect(weekEvents.map((event) => event['id']), [
-      mondayShift.id,
-      completedTuesday.id,
-      sundayClass.id,
-    ]);
-    expect(weekEvents.map((event) => event['isCompleted']), [false, true, false]);
-    expect((json['upcoming'] as List).map((event) => event['id']), [
-      sundayClass.id,
-    ]);
-  });
+      expect(weekEvents.map((event) => event['localDate']), [
+        '2026-12-07',
+        '2026-12-08',
+        '2026-12-13',
+      ]);
+      expect(weekEvents.map((event) => event['id']), [
+        mondayShift.id,
+        completedTuesday.id,
+        sundayClass.id,
+      ]);
+      expect(weekEvents.map((event) => event['isCompleted']), [
+        false,
+        true,
+        false,
+      ]);
+      expect((json['upcoming'] as List).map((event) => event['id']), [
+        sundayClass.id,
+      ]);
+    },
+  );
 
   test(
     'call-out appears in agenda and work widgets without overtime credit',
@@ -938,6 +951,111 @@ void main() {
     final nextByFilter = jsonDecode(snapshot.encode())['nextByFilter'] as Map;
     expect(nextByFilter['class']['id'], 'class');
     expect(nextByFilter['deadline']['id'], 'deadline');
+  });
+
+  test(
+    'dense widget schedules publish complete days within Android limit',
+    () async {
+      final day = CivilDate(2096, 3, 5);
+      final items = [
+        for (var offset = 0; offset <= 30; offset++)
+          for (var slot = 0; slot < 8; slot++)
+            ScheduleItem(
+              id: 'entry-$offset-$slot',
+              kind: ScheduleKind.classSession,
+              title: 'Synthetic workshop $slot',
+              timeZoneId: 'UTC',
+              startDate: day.addDays(offset),
+              intervals: [
+                EventInterval.sameDay(
+                  startMinute: 480 + slot * 60,
+                  endMinute: 540 + slot * 60,
+                ),
+              ],
+            ),
+      ];
+      late String saved;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            saved = call.arguments as String;
+            if (saved.length > 64000) {
+              throw PlatformException(code: 'invalid_snapshot');
+            }
+            return true;
+          });
+      final publisher = WidgetSnapshotPublisher(
+        queries: ScheduleQueries(const ScheduleEngine()),
+        store: WidgetSnapshotStore(channel: channel),
+      );
+      await publisher.publish(items, DateTime.utc(2096, 3, 5, 7));
+      final snapshot = jsonDecode(saved) as Map;
+      final through = DateTime.parse('${snapshot['throughDate']}T00:00:00Z');
+      final days = through.difference(DateTime.utc(2096, 3, 5)).inDays + 1;
+      expect(days, greaterThanOrEqualTo(8 - day.weekday));
+      expect(snapshot['today'], hasLength(8));
+      expect(snapshot['week'], hasLength((8 - day.weekday) * 8));
+      expect(snapshot['nextByFilter']['class']['id'], 'entry-0-0');
+      final agenda = snapshot['upcoming'] as List;
+      expect(
+        agenda.map((row) => row['id']),
+        unorderedEquals([
+          for (var offset = 0; offset < days; offset++)
+            for (var slot = 0; slot < 8; slot++) 'entry-$offset-$slot',
+        ]),
+      );
+    },
+  );
+
+  test(
+    'widget retry recovers once and never replaces a newer snapshot',
+    () async {
+      final calls = <String>[];
+      final store = WidgetSnapshotStore(channel: channel);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.arguments as String);
+            if (calls.length == 1 || calls.length == 3) {
+              throw PlatformException(code: 'widget_refresh_failed');
+            }
+            return true;
+          });
+      await store.save('first');
+      expect(calls, ['first', 'first']);
+      await Future.wait([store.save('older'), store.save('latest')]);
+      expect(calls, ['first', 'first', 'older', 'latest']);
+    },
+  );
+
+  test('persistent widget write failures stop after one retry', () async {
+    var writes = 0;
+    final store = WidgetSnapshotStore(channel: channel);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          writes++;
+          throw PlatformException(code: 'snapshot_write_failed');
+        });
+    await expectLater(
+      store.save('{}'),
+      throwsA(
+        isA<PlatformException>().having(
+          (e) => e.code,
+          'code',
+          'snapshot_write_failed',
+        ),
+      ),
+    );
+    expect(writes, 2);
+    await expectLater(
+      store.save('x' * 64001),
+      throwsA(
+        isA<PlatformException>().having(
+          (e) => e.code,
+          'code',
+          'invalid_snapshot',
+        ),
+      ),
+    );
+    expect(writes, 2, reason: 'Never send a partial current day.');
   });
 
   test('snapshot store reports native persistence failure', () async {

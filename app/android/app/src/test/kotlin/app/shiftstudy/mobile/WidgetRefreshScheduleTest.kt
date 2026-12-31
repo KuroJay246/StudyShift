@@ -125,6 +125,22 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun reusedIdsCannotChangeTheAdvertisedFamilyOrItsRefreshSchedule() {
+        for (provider in ScheduleWidgetProvider.widgetProviders) {
+            if (provider == ScheduleWidgetProvider::class.java) continue
+            val advertised = ScheduleWidgetProvider.defaultType(provider.name)
+            val stale = if (advertised == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT)
+                ScheduleWidgetConfigureActivity.TYPE_TODAY else ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT
+            val types = installedWidgetTypes(
+                idsForProvider = { if (it == provider) intArrayOf(41) else intArrayOf() },
+                savedType = { _, _ -> stale },
+            )
+            assertEquals(provider.name, listOf(advertised), types)
+            assertEquals(advertised == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT, hasCountdownWidget(types))
+        }
+    }
+
+    @Test
     fun countdownRefreshRequirementTracksWidgetLayoutChanges() {
         assertEquals(false, hasCountdownWidget(emptyList()))
         assertEquals(false, hasCountdownWidget(listOf(

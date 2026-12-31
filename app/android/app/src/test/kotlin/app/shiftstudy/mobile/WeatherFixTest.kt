@@ -112,6 +112,49 @@ class WeatherFixTest {
     }
 
     @Test
+    fun slowProviderHandsOffOnlyOnceBeforeAbsoluteTimeout() {
+        val errors = mutableListOf<String>()
+        var alternatives = 0
+        var stops = 0
+        val request = WeatherFixRequest { errors.add(it) }
+        request.start(stop = { stops++ }, fallback = { alternatives++ }) {}
+        request.onSlowFix { true }
+        request.onSlowFix { error("already on the alternative") }
+        assertEquals(1, alternatives)
+        assertEquals(0, stops)
+        request.fail("location_timeout")
+        request.onSlowFix { error("already finished") }
+        assertFalse(request.takeFix())
+        assertEquals(1, stops)
+        assertEquals(listOf("location_timeout"), errors)
+    }
+
+    @Test
+    fun unavailableAlternativeKeepsWaitingForTheOriginalFix() {
+        val results = mutableListOf<String>()
+        val request = WeatherFixRequest { results.add(it) }
+        request.start(stop = {}, fallback = { error("no enabled alternative") }) {}
+        request.onSlowFix { false }
+        assertTrue(request.takeFix())
+        request.onSlowFix { error("geocoding must not trigger a second fix") }
+        request.finish { results.add("success") }
+        assertEquals(listOf("success"), results)
+    }
+
+    @Test
+    fun permissionLossOrCancellationPreventsSlowFixHandoff() {
+        for (cancel in listOf(true, false)) {
+            val results = mutableListOf<String>()
+            val request = WeatherFixRequest { results.add(it) }
+            request.start(stop = {}, fallback = { error("unwanted handoff") }) {}
+            if (cancel) request.fail()
+            request.onSlowFix { throw SecurityException() }
+            assertFalse(request.takeFix())
+            assertEquals(listOf(if (cancel) "location_unavailable" else "location_permission_denied"), results)
+        }
+    }
+
+    @Test
     fun rejectsStaleAndInvalidLocationAfterTravel() {
         val now = 1_000_000_000_000L
         assertTrue(isFreshWeatherFix(now - 60_000_000_000L, now))

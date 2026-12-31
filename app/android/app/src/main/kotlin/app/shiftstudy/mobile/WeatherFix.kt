@@ -17,7 +17,20 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
         attempt(register)
     }
 
-    // Only an unusable provider response can advance to another provider.
+    // Keep the primary request running if there is nowhere else to ask.
+    fun onSlowFix(alternativeEnabled: () -> Boolean) {
+        if (finished || stopUpdates == null || fallback == null) return
+        val enabled = try {
+            alternativeEnabled()
+        } catch (_: SecurityException) {
+            fail("location_permission_denied")
+            return
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        if (enabled) unavailable()
+    }
+
     // Both attempts share the same timeout and foreground cancellation.
     fun unavailable() {
         if (finished || stopUpdates == null) return

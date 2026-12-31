@@ -652,9 +652,12 @@ class MainActivity : FlutterActivity() {
                                 mapOf(
                                     "id" to widgetId,
                                     "provider" to providerKey,
-                                    "type" to preferences.getInt(
-                                        ScheduleWidgetConfigureActivity.typeKey(widgetId),
-                                        ScheduleWidgetProvider.defaultType(provider.name),
+                                    "type" to widgetTypeForProvider(
+                                        provider.name,
+                                        preferences.getInt(
+                                            ScheduleWidgetConfigureActivity.typeKey(widgetId),
+                                            ScheduleWidgetProvider.defaultType(provider.name),
+                                        ),
                                     ),
                                     "content" to widgetContentForProvider(
                                         provider.name,
@@ -1089,7 +1092,14 @@ class MainActivity : FlutterActivity() {
         }
         if (following) cancelForegroundFix = { request.fail() }
 
+        fun permitted() = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
         fun respond(location: Location?) {
+            if (!permitted()) {
+                request.fail("location_permission_denied")
+                return
+            }
             if (location == null || !isFreshWeatherFix(
                     location.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos(),
                 )
@@ -1098,6 +1108,10 @@ class MainActivity : FlutterActivity() {
             } else {
                 if (!request.takeFix()) return
                 resolveApproximateAreaName(location) { areaName ->
+                    if (!permitted()) {
+                        request.fail("location_permission_denied")
+                        return@resolveApproximateAreaName
+                    }
                     val response = mutableMapOf<String, Any>(
                         "latitude" to location.latitude,
                         "longitude" to location.longitude,
@@ -1117,15 +1131,30 @@ class MainActivity : FlutterActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             var signal = android.os.CancellationSignal()
+            fun query(name: String) {
+                val current = signal
+                manager.getCurrentLocation(name, current, mainExecutor) { location ->
+                    // A queued primary reply must not complete the replacement request.
+                    if (signal === current && !current.isCanceled) respond(location)
+                }
+            }
+            fun networkEnabled(): Boolean {
+                if (!permitted()) throw SecurityException()
+                return foreground && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+
             val timeout = Runnable { request.fail("location_timeout") }
+            val slowFix = Runnable { request.onSlowFix(::networkEnabled) }
             val fallback: (() -> Unit)? = if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 provider == LocationManager.FUSED_PROVIDER
             ) {
                 {
-                    if (foreground && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    if (networkEnabled()) {
+                        val primary = signal
                         signal = android.os.CancellationSignal()
-                        manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER, signal, mainExecutor, ::respond)
+                        primary.cancel()
+                        query(LocationManager.NETWORK_PROVIDER)
                     } else {
                         request.fail()
                     }
@@ -1134,12 +1163,15 @@ class MainActivity : FlutterActivity() {
             request.start(
                 stop = {
                     locationHandler.removeCallbacks(timeout)
+                    locationHandler.removeCallbacks(slowFix)
                     signal.cancel()
                 },
                 fallback = fallback,
             ) {
+                // Reserve five seconds of the existing deadline for a stalled fused provider.
                 locationHandler.postDelayed(timeout, 12_000)
-                manager.getCurrentLocation(provider, signal, mainExecutor, ::respond)
+                if (fallback != null) locationHandler.postDelayed(slowFix, 7_000)
+                query(provider)
             }
             return
         }

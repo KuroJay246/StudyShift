@@ -84,6 +84,15 @@ internal fun monthWidgetCells(year: Int, month: Int): List<LocalDate?> {
     }
 }
 
+// A launcher can reuse a removed widget's numerical ID. Only the original
+// generic provider allows a saved layout to override its advertised family.
+internal fun widgetTypeForProvider(providerClassName: String, savedType: Int): Int {
+    val valid = savedType in ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT..ScheduleWidgetConfigureActivity.TYPE_LAST
+    if (providerClassName.isBlank() && valid) return savedType
+    return ScheduleWidgetProvider.fixedConfigurationType(providerClassName, hasSavedType = valid)
+        ?: savedType
+}
+
 internal fun widgetContentForProvider(providerClassName: String, savedContent: Int?): Int =
     ScheduleWidgetProvider.fixedContent(providerClassName)
         ?: savedContent
@@ -339,9 +348,12 @@ internal object ScheduleWidgetViews {
             null
         }
         val contentFilter = widgetContentForProvider(providerClassName, preview?.content ?: savedContent)
-        val widgetType = preview?.type ?: instancePreferences.getInt(
-            ScheduleWidgetConfigureActivity.typeKey(widgetId),
-            ScheduleWidgetProvider.defaultType(providerClassName),
+        val widgetType = preview?.type ?: widgetTypeForProvider(
+            providerClassName,
+            instancePreferences.getInt(
+                ScheduleWidgetConfigureActivity.typeKey(widgetId),
+                ScheduleWidgetProvider.defaultType(providerClassName),
+            ),
         )
         val appearance = preview?.appearance ?: instancePreferences.getInt(
             ScheduleWidgetConfigureActivity.appearanceKey(widgetId),
