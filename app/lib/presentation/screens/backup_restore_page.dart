@@ -276,6 +276,10 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
         backup,
         replaceExisting: choice == _RestoreChoice.replace,
       );
+      if (choice == _RestoreChoice.replace) {
+        // Retire the old notice before the new schedule can report repairs.
+        scope.invalidate(shiftRefreshNoticeProvider);
+      }
       scope.invalidate(scheduleItemsProvider);
       scope.invalidate(workCodeLegendsProvider);
       scope.invalidate(academicTermsProvider);
@@ -383,6 +387,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
       cleaningReminders = false;
       await scope.read(scheduleDatabaseProvider).resetLocalData();
       scheduleDataCleared = true;
+      scope.invalidate(shiftRefreshNoticeProvider);
       scope.invalidate(appPreferencesProvider);
       scope.invalidate(scheduleItemsProvider);
       scope.invalidate(workCodeLegendsProvider);

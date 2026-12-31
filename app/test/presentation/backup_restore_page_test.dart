@@ -645,6 +645,8 @@ void main() {
       await container
           .read(preferencesRepositoryProvider)
           .setTheme(ThemePreference.light);
+      const previousNotice = {'synthetic-fresh-event'};
+      container.read(shiftRefreshNoticeProvider.notifier).show(previousNotice);
 
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -735,6 +737,7 @@ void main() {
         ['Synthetic restored coworker'],
       );
       expect(await database.getPreferences(), {'theme': 'light'});
+      expect(container.read(shiftRefreshNoticeProvider), previousNotice);
       expect(tester.takeException(), isNull);
     },
   );
@@ -756,6 +759,8 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
+      const previousNotice = {'synthetic-restored-shift'};
+      container.read(shiftRefreshNoticeProvider.notifier).show(previousNotice);
       final passphrase = 'synthetic-populated-backup-passphrase';
       final backupBytes = await tester.runAsync(
         () => _syntheticLinkedBackup(passphrase, extraMinutes: 0),
@@ -859,6 +864,25 @@ void main() {
         isEmpty,
       );
       expect(tester.takeException(), isNull);
+      expect(container.read(shiftRefreshNoticeProvider), previousNotice);
+
+      // Replacing the schedule may reuse an ID from a previous repair.
+      await tester.ensureVisible(find.text('Choose backup file'));
+      await tester.tap(find.text('Choose backup file'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).first, passphrase);
+      await tester.tap(find.text('Unlock'));
+      await _pumpUntilFound(tester, find.text('Review this backup'));
+      await tester.tap(find.text('Replace schedule'));
+      await tester.pumpAndSettle();
+      final restored = await container
+          .read(scheduleRepositoryProvider)
+          .getItems();
+      expect(
+        restored.map((item) => item.id),
+        contains('synthetic-restored-shift'),
+      );
+      expect(container.read(shiftRefreshNoticeProvider), isNull);
     },
   );
 
@@ -1003,6 +1027,7 @@ void main() {
     await tester.pump();
     expect(overtimeValues.last, hasLength(1));
     expect(coworkerValues.last, hasLength(1));
+    container.read(shiftRefreshNoticeProvider.notifier).show(const {});
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -1083,6 +1108,7 @@ void main() {
     expect(overtimeValues.last, isEmpty);
     expect(coworkerValues.last, isEmpty);
     expect(await database.getPreferences(), isEmpty);
+    expect(container.read(shiftRefreshNoticeProvider), isNull);
     expect(nativeResetCalls, 1);
   });
 
@@ -1195,6 +1221,7 @@ void main() {
       intervals: [EventInterval.sameDay(startMinute: 600, endMinute: 660)],
     );
     await container.read(scheduleRepositoryProvider).save(event);
+    container.read(shiftRefreshNoticeProvider.notifier).show(const {});
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(resetChannel, (_) async => false);
@@ -1232,6 +1259,7 @@ void main() {
     expect(preserved, hasLength(1));
     expect(preserved.single.id, event.id);
     expect(preserved.single.title, event.title);
+    expect(container.read(shiftRefreshNoticeProvider), isEmpty);
     expect(
       find.text(
         'Android settings could not be fully cleared. Your schedule was kept and its reminders were re-synced.',
