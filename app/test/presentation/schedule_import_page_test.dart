@@ -5446,6 +5446,32 @@ SB,10:00 AM-4:00 PM,Workshop''';
     },
   );
 
+  testWidgets('Smart Import retains the earlier independent code period', (tester) async {
+    final database = await reviewQ7Roster(
+      tester,
+      conflict: false,
+      previousWeek: true,
+      firstDayOff: true,
+      savedDetails: 'Original assignment',
+    );
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await ensureImportListVisible(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(save, findsNothing);
+    final saved = await WorkCodeLegendRepository(database).getItems();
+    final periods = saved.where((item) =>
+        item.employer == 'Synthetic employer' && item.code == 'Q7');
+    expect(periods, hasLength(2));
+    final earlier = periods.singleWhere((item) => item.id == 'saved-q7-definition');
+    final later = periods.singleWhere((item) => item.id != earlier.id);
+    expect(earlier.assignmentDetails, 'Original assignment');
+    expect(earlier.overlapsEffectivePeriod(later), isFalse);
+    expect(later.timeWindows.first.startMinute, 390);
+    final events = await ScheduleRepository(database).getItems();
+    expect(events.where((item) => item.code == 'Q7').single.intervals.first.startMinute, 390);
+  });
+
   testWidgets(
     'new roster definition replaces the saved code for reviewed cells',
     (tester) async {

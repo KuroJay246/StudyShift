@@ -3506,7 +3506,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             currentRosterDefinitions.add(imported);
             continue;
           }
-          // A newer roster replaces the current same-employer code. Saved
+          // Use the incoming definition for this roster period only. Saved
           // definitions can inform historical occurrences, but must not make
           // the new roster's cells ambiguous during this preview.
           currentRosterDefinitions.add(imported);
@@ -5321,7 +5321,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             content: Text(
               'Added ${result.inserted}, replaced ${result.replaced}, skipped ${result.skipped + skippedBeforeSave}.'
               '${result.codeDefinitionsSaved == 0 ? '' : ' Saved ${result.codeDefinitionsSaved} shift ${result.codeDefinitionsSaved == 1 ? 'code' : 'codes'}.'}'
-              '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept newer times for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
+              '${result.codeDefinitionsSkipped == 0 ? '' : ' Kept existing definitions for ${result.codeDefinitionsSkipped} ${result.codeDefinitionsSkipped == 1 ? 'code' : 'codes'}.'}'
               '${result.supervisorsAdded == 0 ? '' : ' Added ${result.supervisorsAdded} supervisor ${result.supervisorsAdded == 1 ? 'profile' : 'profiles'}.'}'
               '${coworkerEntriesUpdated == 0 ? '' : ' Updated coworkers for $coworkerEntriesUpdated ${coworkerEntriesUpdated == 1 ? 'saved shift entry' : 'saved shift entries'}.'}'
               '${draftCleared ? '' : '\nImport saved. Discard the old draft if prompted.'}'

@@ -9,6 +9,97 @@ import 'package:shift_study/domain/work_code_legend.dart';
 import 'package:shift_study/domain/work_occurrence_coworkers.dart';
 
 void main() {
+  group('reviewed roster periods', () {
+    WorkCodeLegend window(String id, int day, int end) => _definition(
+      id: id,
+      code: 'T3',
+      startMinute: day * 10 + 360,
+      endMinute: 940,
+      start: CivilDate(2033, 3, day),
+      end: CivilDate(2033, 3, end),
+    );
+
+    late ScheduleDatabase db;
+    late WorkCodeLegendRepository codes;
+    setUp(() {
+      db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      codes = WorkCodeLegendRepository(db);
+    });
+    tearDown(() => db.close());
+
+    Future<ScheduleImportResult> importCodes(
+      List<WorkCodeLegend> incoming, {
+      List<WorkCodeLegend>? reviewed,
+    }) async => ScheduleRepository(db).applyRosterImport(
+      eventItems: const [],
+      coworkerUpdates: const [],
+      codeDefinitions: incoming,
+      reviewedCodeDefinitions: reviewed ?? await codes.getItems(),
+      replaceExisting: false,
+    );
+
+    for (final newestFirst in [true, false]) {
+      test('retain independent windows, newest first: $newestFirst', () async {
+        final first = window('early', 1, 7);
+        final next = window('late', 8, 14);
+        await importCodes([newestFirst ? next : first]);
+        await importCodes([newestFirst ? first : next]);
+        final saved = await WorkCodeLegendRepository(db).getItems();
+        expect(saved.map((e) => e.id), unorderedEquals(['early', 'late']));
+        for (final entry in [first, next]) {
+          final day = entry.effectiveStartDate!;
+          expect(selectEffectiveWorkCodeDefinition(saved, day)?.id, entry.id);
+        }
+        final repeat = await importCodes([window('retry', 1, 7)]);
+        expect(repeat.codeDefinitionsSaved, 0);
+        expect(repeat.codeDefinitionsSkipped, 1);
+        expect((await codes.getItems()).map((e) => e.id), unorderedEquals(['early', 'late']));
+      });
+    }
+
+    test('disjoint change after preview does not block an independent window', () async {
+      await codes.save(window('early', 1, 7));
+      await importCodes([window('late', 8, 14)], reviewed: const []);
+      expect(await codes.getItems(), hasLength(2));
+    });
+
+    test('disjoint import does not backfill saved shift facts', () async {
+      await codes.save(window('early', 1, 7));
+      final repository = ScheduleRepository(db);
+      await repository.save(ScheduleItem(
+        id: 'existing-shift',
+        kind: ScheduleKind.work,
+        title: 'Previous duty',
+        employerName: 'Synthetic employer',
+        code: 'T3',
+        startDate: CivilDate(2033, 3, 3),
+        intervals: [EventInterval.sameDay(startMinute: 370, endMinute: 940)],
+      ));
+      final before = (await repository.getItems()).single;
+      await importCodes([window('late', 8, 14)]);
+      final after = (await repository.getItems()).single;
+      expect(after.id, before.id);
+      expect(after.intervals, before.intervals);
+      expect(after.codeMeaning, before.codeMeaning);
+    });
+
+    test('same ID across periods rejects the batch without replacing history', () async {
+      await codes.save(window('early', 1, 7));
+      await expectLater(importCodes([window('later', 15, 21), window('early', 8, 14)]),
+          throwsFormatException);
+      expect((await codes.getItems()).single.effectiveEndDate, CivilDate(2033, 3, 7));
+    });
+
+    test('partially overlapping periods cannot silently truncate earlier coverage', () async {
+      await codes.save(window('early', 1, 7));
+      await expectLater(importCodes([window('later', 7, 14)]), throwsFormatException);
+      expect((await codes.getItems()).single.id, 'early');
+      await expectLater(importCodes([window('a', 8, 14), window('b', 14, 21)]),
+          throwsFormatException);
+      expect((await codes.getItems()).single.id, 'early');
+    });
+  });
+
   test('repeated roster definition is counted once and skipped once', () async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);

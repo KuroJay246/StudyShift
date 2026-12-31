@@ -621,6 +621,8 @@ class ScheduleRepository {
 
   /// Commits a reviewed roster's owned events and coworker-only updates
   /// together, without turning coworker rows into new calendar entries.
+  /// With a directory snapshot, approvals cover the reviewed dates only.
+  /// Legacy callers without a snapshot replace the current code as before.
   Future<ScheduleImportResult> applyRosterImport({
     required List<ScheduleItem> eventItems,
     Map<String, ScheduleItem?>? reviewedItems,
@@ -812,13 +814,28 @@ class ScheduleRepository {
             'Code $code has an invalid roster date range. Review this definition before saving.',
           );
         }
-        // Keep the current legend independent of import order. The older
-        // roster's shifts and coworker links are still imported below.
-        // Compare with the saved directory only. Distinct seasonal windows
-        // reviewed together must remain available for their respective dates.
         final related = savedDefinitions.where(
           (saved) => _sameExactRosterCodeIdentity(saved, definition),
         );
+        if (reviewedCodeDefinitions != null) {
+          for (final saved in [...related, ...definitionsToSave]) {
+            if (!_sameExactRosterCodeIdentity(saved, definition)) continue;
+            if (_sameRosterCodePeriod(saved, definition)) continue;
+            if (saved.id == definition.id) {
+              throw FormatException(
+                'Code $code reuses a saved ID for another period. Review its dates.',
+              );
+            }
+            if (saved.effectiveStartDate != null &&
+                saved.effectiveEndDate != null &&
+                saved.overlapsEffectivePeriod(definition)) {
+              throw FormatException(
+                'Code $code overlaps another roster period. Check its dates '
+                'in Work Directory or exclude this definition.',
+              );
+            }
+          }
+        }
         final roleScoped =
             related.any((saved) => saved.assignmentRole != null) ||
             codeDefinitions.any(
@@ -843,7 +860,7 @@ class ScheduleRepository {
           }
         }
         if (related.any(
-          (saved) => roleScoped
+          (saved) => roleScoped || reviewedCodeDefinitions != null
               ? _sameRosterCodePeriod(saved, definition) &&
                     _sameRosterCodeContent(saved, definition)
               : _isNewerRosterDefinition(saved, definition),
@@ -873,14 +890,19 @@ class ScheduleRepository {
 
         definitionsToSave.add(definition);
       }
-      // Only compare directory scopes this transaction would write. Keep
-      // unrelated edits and the existing skip for newer roster periods.
+      // A disjoint dated edit cannot be replaced by this reviewed import.
       if (reviewedCodeDefinitions != null && definitionsToSave.isNotEmpty) {
-        final scopes = definitionsToSave.map(_rosterCodeIdentity).toSet();
+        final scopes = <(String, String), List<WorkCodeLegend>>{};
+        for (final entry in definitionsToSave) {
+          scopes.putIfAbsent(_rosterCodeIdentity(entry), () => []).add(entry);
+        }
         String snapshot(List<WorkCodeLegend> entries) {
           final affected =
               entries
-                  .where((entry) => scopes.contains(_rosterCodeIdentity(entry)))
+                  .where((entry) =>
+                      scopes[_rosterCodeIdentity(entry)]?.any(
+                        entry.overlapsEffectivePeriod,
+                      ) ?? false)
                   .toList()
                 ..sort((a, b) => a.id.compareTo(b.id));
           return jsonEncode(affected.map(encodeReviewedLegend).toList());
@@ -908,8 +930,12 @@ class ScheduleRepository {
       // Keep other codes and historical occurrence snapshots intact.
       for (final definition in definitionsToSave) {
         final previous = savedDefinitions
-            .where((saved) => _sameExactRosterCodeIdentity(saved, definition))
+            .where((saved) =>
+                _sameExactRosterCodeIdentity(saved, definition) &&
+                (reviewedCodeDefinitions == null ||
+                    saved.overlapsEffectivePeriod(definition)))
             .toList();
+        if (previous.isEmpty && reviewedCodeDefinitions != null) continue;
         if (definitionsToSave.any(
               (peer) =>
                   peer.assignmentRole != null &&
