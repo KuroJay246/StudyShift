@@ -818,8 +818,7 @@ class ScheduleRepository {
           for (final item in [...eventItems, ...coworkerUpdates])
             (item.id, item.startDate): item,
           for (final row in dated)
-            if (byId[row.shiftItemId] case final item?)
-              (item.id, row.occurrenceDate): item,
+            (row.shiftItemId, row.occurrenceDate): ?byId[row.shiftItemId],
         };
         for (final entry in affected.entries) {
           final key = entry.key;
@@ -829,7 +828,9 @@ class ScheduleRepository {
           if (snapshot == null &&
               (reviewedCodeDefinitions == null ||
                   item.importProvenance?.uid.startsWith('roster-cell-') != true ||
-                  item.workCategory == WorkCategory.dayOff)) continue;
+                  item.workCategory == WorkCategory.dayOff)) {
+            continue;
+          }
           final expected = snapshot ?? reviewedDirectoryDigest(
             item, key.$2, links, reviewedCodeDefinitions!,
           );

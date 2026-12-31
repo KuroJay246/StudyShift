@@ -2495,13 +2495,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   Map<String, String> _supervisorEvidence() {
     final tables = _rosterDetection?.candidates;
     if (tables == null || _selectedRosterTable < 0 ||
-        _selectedRosterTable >= tables.length) return {};
+        _selectedRosterTable >= tables.length) {
+      return {};
+    }
     final table = tables[_selectedRosterTable];
     final result = <String, String>{};
     for (final (index, row) in table.rows.indexed) {
       final key = '$_selectedRosterTable-$index';
       if (!_selectedManualRosterSupervisorCandidateKeys.contains(key) ||
-          row.labelNeedsReview) continue;
+          row.labelNeedsReview) {
+        continue;
+      }
       result[key] = sha256.convert(utf8.encode(jsonEncode([
         _sourceName, _openRosterPdfDigest, table.page, row.rowId,
         _normalizeStaffName(row.label), row.nameEvidenceRevision,
@@ -2546,7 +2550,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
   List<SupervisorProfile> _selectedManualRosterSupervisors() => [
     for (final key in _selectedManualRosterSupervisorCandidateKeys)
-      if (_manualRosterSupervisorProfiles[key] case final profile?) profile,
+      ?_manualRosterSupervisorProfiles[key],
   ];
 
   void _setRosterSupervisorSelected(
@@ -2665,15 +2669,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     for (final assignment in preview.assignments) {
       final sourceText =
           'Coworker roster · ${assignment.date} · ${assignment.code}';
-      final possible = candidates.where((item) => _matchesRosterIdentity(
+      // Discover all candidates first. The ambiguity check below must
+      // see every employer before deciding whether these are split blocks.
+      final matches = candidates.where((item) => _matchesRosterIdentity(
         item, assignment, allowCallOut: true, findPossibleEmployers: true,
       )).toList(growable: false);
-      final matches = _rosterEmployerKey(assignment.employer).isEmpty &&
-              possible.isNotEmpty && _shareRosterEmployer(possible)
-          ? possible
-          : possible.where((item) => _matchesRosterIdentity(
-              item, assignment, allowCallOut: true,
-            )).toList(growable: false);
       if (matches.isEmpty) {
         notices.add(
           ScheduleImportNotice(
@@ -5664,7 +5664,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _preparedPartial = partial;
         await _draftStore.save({
           ..._encodeDraftState(),
-          if (checkpoint != null) 'partialCommit': checkpoint,
+          'partialCommit': ?checkpoint,
         });
         if (!mounted) return;
         _legacyDraft = false;
@@ -5699,8 +5699,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             reviewedCodeDefinitions: _savedRosterLegends,
             reviewedDirectory: {
               for (final row in selected)
-                if (row.directoryDigest case final digest?)
-                  row.occurrenceKey: digest,
+                row.occurrenceKey: ?row.directoryDigest,
             },
             reviewedSupervisors: {
               for (final profile in selectedSupervisors)
