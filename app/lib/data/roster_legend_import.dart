@@ -130,43 +130,51 @@ class RosterLegendImportParser {
       final rows = pageEntry.value;
       for (var headerIndex = 0; headerIndex < rows.length; headerIndex++) {
         final header = rows[headerIndex];
-        final headerLeft = _legendHeadingLeft(header);
-        if (headerLeft == null) continue;
+        final headings = _legendHeadingLefts(header);
+        if (headings.isEmpty) continue;
         hasLegendHeading = true;
         final headerY = _centerY(header);
-        // Adjacent schedule cells have independent baselines. Group the
-        // reference column itself so those cells cannot split a legend row.
-        final legendRows = _groupRows(
-          tokens.where(
-            (token) =>
-                token.page == pageEntry.key &&
-                token.left >= headerLeft - .015 &&
-                token.centerY > headerY + .002,
-          ),
-        );
-
-        for (var rowIndex = 0; rowIndex < legendRows.length; rowIndex++) {
-          final row = legendRows[rowIndex];
-          if (row.isEmpty) continue;
-          // A legend is one independent reference section. Do not let the
-          // scan continue into later staff, supervisor, leave, or notes
-          // sections merely because those rows happen to contain times.
-          if (_isFollowingSectionHeading(row)) break;
-          // Some roster templates place the code legend below the schedule
-          // table, close to the page footer. Keep the explicit legend-heading
-          // scope, but allow those bottom-of-page code rows to be collected.
-          if (_centerY(row) - headerY > .95) break;
-          final parsed = _parseLegendRow(
-            _preferPrintedDescription(row),
-            headerLeft: headerLeft,
-            page: pageEntry.key,
-            rowIndex: rowIndex,
+        // Each explicit legend has its own row baselines. Limit the scan
+        // before grouping so a neighbouring code cannot become a second
+        // interval or assignment on the left. Keep the original first ID.
+        for (final (column, headerLeft) in headings.indexed) {
+          final right = column + 1 < headings.length
+              ? headings[column + 1] - .015
+              : double.infinity;
+          final legendRows = _groupRows(
+            tokens.where(
+              (token) =>
+                  token.page == pageEntry.key &&
+                  token.left >= headerLeft - .015 &&
+                  token.left < right &&
+                  token.centerY > headerY + .002,
+            ),
           );
-          if (parsed == null) {
-            if (_containsTimeRange(row)) ignoredRows++;
-            continue;
+
+          for (var rowIndex = 0; rowIndex < legendRows.length; rowIndex++) {
+            final row = legendRows[rowIndex];
+            if (row.isEmpty) continue;
+            // A legend is one independent reference section. Do not let the
+            // scan continue into later staff, supervisor, leave, or notes
+            // sections merely because those rows happen to contain times.
+            if (_isFollowingSectionHeading(row)) break;
+            // Some roster templates place the code legend below the schedule
+            // table, close to the page footer. Keep the explicit legend-heading
+            // scope, but allow those bottom-of-page code rows to be collected.
+            if (_centerY(row) - headerY > .95) break;
+            final parsed = _parseLegendRow(
+              _preferPrintedDescription(row),
+              headerLeft: headerLeft,
+              rowKey: column == 0
+                  ? '${pageEntry.key}-$rowIndex'
+                  : '${pageEntry.key}-c$column-$rowIndex',
+            );
+            if (parsed == null) {
+              if (_containsTimeRange(row)) ignoredRows++;
+              continue;
+            }
+            definitions.add(parsed);
           }
-          definitions.add(parsed);
         }
       }
     }
@@ -241,8 +249,7 @@ class RosterLegendImportParser {
   WorkCodeLegend? _parseLegendRow(
     List<OcrTextToken> row, {
     required double headerLeft,
-    required int page,
-    required int rowIndex,
+    required String rowKey,
   }) {
     final sorted = _deduplicateOverlappingReadings(row)
       ..sort((a, b) => a.left.compareTo(b.left));
@@ -252,8 +259,7 @@ class RosterLegendImportParser {
       return _parseExplicitNonWorkingRow(
         sorted,
         headerLeft: headerLeft,
-        page: page,
-        rowIndex: rowIndex,
+        rowKey: rowKey,
       );
     }
     final firstRange = ranges.first;
@@ -369,7 +375,7 @@ class RosterLegendImportParser {
         .toList(growable: false);
     // OCR can read table rules as a standalone dash or equals sign.
     final details = isRosterSeparator(remainder) ? '' : remainder;
-    final id = 'ocr-legend-$page-$rowIndex-$code';
+    final id = 'ocr-legend-$rowKey-$code';
     return WorkCodeLegend(
       id: id,
       code: code,
@@ -382,8 +388,7 @@ class RosterLegendImportParser {
   WorkCodeLegend? _parseExplicitNonWorkingRow(
     List<OcrTextToken> row, {
     required double headerLeft,
-    required int page,
-    required int rowIndex,
+    required String rowKey,
   }) {
     if (row.isEmpty || row.first.left < headerLeft - .015) return null;
 
@@ -412,7 +417,7 @@ class RosterLegendImportParser {
     }
 
     return WorkCodeLegend(
-      id: 'ocr-legend-$page-$rowIndex-$code',
+      id: 'ocr-legend-$rowKey-$code',
       code: code,
       assignmentDetails: description,
       timeWindows: const [],
@@ -584,7 +589,7 @@ class RosterLegendImportParser {
   }
 
   bool _isLegendHeading(List<OcrTextToken> row) {
-    return _legendHeadingLeft(row) != null;
+    return _legendHeadingLefts(row).isNotEmpty;
   }
 
   static final _compactHeadings = {
@@ -592,12 +597,16 @@ class RosterLegendImportParser {
     'SHIETLEGEND',
   };
 
-  double? _legendHeadingLeft(List<OcrTextToken> row) {
+  List<double> _legendHeadingLefts(List<OcrTextToken> row) {
     final sorted = [...row]..sort((a, b) => a.left.compareTo(b.left));
     // Each candidate below is a contiguous slice of this normalized row.
     final compact = _normalizedSectionHeading(sorted).replaceAll(' ', '');
-    if (!_compactHeadings.any(compact.contains)) return null;
+    if (!_compactHeadings.any(compact.contains)) return const [];
+    final lefts = <double>[];
+    var coveredRight = double.negativeInfinity;
     for (var start = 0; start < sorted.length; start++) {
+      // PDF and OCR can both report the same heading in the same space.
+      if (sorted[start].left < coveredRight) continue;
       final endLimit = math.min(sorted.length, start + 4);
       for (var end = start + 1; end <= endLimit; end++) {
         final text = _normalizedSectionHeading(sorted.sublist(start, end));
@@ -606,11 +615,12 @@ class RosterLegendImportParser {
         // OCR commonly confuses the F with E in this bold all-caps heading.
         if (_legendSectionHeadings.contains(text) ||
             RegExp(r'^SHI[FE]TLEGEND$').hasMatch(text.replaceAll(' ', ''))) {
-          final headingLeft = sorted[start].left;
+          var headingLeft = sorted[start].left;
+          coveredRight = sorted[end - 1].right;
           // A centered legend title can sit to the right of its code column.
           // When the calendar header is alongside it, the gutter after the
           // last numbered date separates the schedule from the legend.
-          if (start >= 2) {
+          if (lefts.isEmpty && start >= 2) {
             final last = int.tryParse(sorted[start - 1].text.trim());
             final previous = int.tryParse(sorted[start - 2].text.trim());
             final dateRight = sorted[start - 1].right;
@@ -619,14 +629,15 @@ class RosterLegendImportParser {
                 last <= 31 &&
                 previous == last - 1 &&
                 dateRight < headingLeft) {
-              return (dateRight + headingLeft) / 2;
+              headingLeft = (dateRight + headingLeft) / 2;
             }
           }
-          return headingLeft;
+          lefts.add(headingLeft);
+          break;
         }
       }
     }
-    return null;
+    return lefts;
   }
 
   bool _isFollowingSectionHeading(List<OcrTextToken> row) {

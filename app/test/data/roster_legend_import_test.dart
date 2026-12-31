@@ -277,6 +277,53 @@ void main() {
     expect(result.definitions.last.timeWindows.single.endMinute, 990);
   });
 
+  test('parallel legends isolate times and same-code assignment choices', () {
+    OcrTextToken cell(String text, double x, double width, double y) =>
+        OcrTextToken(
+          text: text,
+          left: x,
+          right: x + width,
+          top: y,
+          bottom: y + .02,
+          source: RecognitionSource.pdfText,
+        );
+
+    final result = const RosterLegendImportParser().detect([
+      cell('SHIFT LEGEND', .05, .20, .10),
+      cell('SHIFT', .55, .08, .10),
+      cell('LEGEND', .64, .11, .10),
+      cell('Q7', .06, .03, .20),
+      cell('0600-1000', .12, .13, .20),
+      cell('Packing', .27, .13, .20),
+      cell('B8', .56, .03, .20),
+      cell('1400-1800', .62, .13, .20),
+      cell('Dispatch', .77, .13, .20),
+      for (final offset in [0.0, .5]) ...[
+        cell('R3', .06 + offset, .03, .30),
+        cell('1300-1500', .12 + offset, .13, .30),
+        cell(offset == 0 ? 'Receiving' : 'Stock', .27 + offset, .13, .30),
+      ],
+    ]);
+    expect(result.definitions, hasLength(4));
+    expect(result.definitions.map((entry) => entry.id).toSet(), hasLength(4));
+    expect(
+      result.definitions.map(
+        (entry) => (
+          entry.code,
+          entry.timeWindows.single.startMinute,
+          entry.timeWindows.single.endMinute,
+          entry.assignmentDetails,
+        ),
+      ),
+      unorderedEquals([
+        ('Q7', 360, 600, 'Packing'),
+        ('B8', 840, 1080, 'Dispatch'),
+        ('R3', 780, 900, 'Receiving'),
+        ('R3', 780, 900, 'Stock'),
+      ]),
+    );
+  });
+
   test('keeps a side-by-side roster header and legend in separate columns', () {
     final tokens = <OcrTextToken>[
       OcrTextToken(text: 'Staff', left: .05, top: .10, right: .09, bottom: .11),
