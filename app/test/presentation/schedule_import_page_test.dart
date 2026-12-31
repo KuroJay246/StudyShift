@@ -4848,6 +4848,9 @@ Taylor Reed
   Future<ScheduleDatabase> reviewQ7Roster(
     WidgetTester tester, {
     required bool conflict,
+    String savedDetails = '',
+    bool undated = false,
+    bool previousWeek = false,
   }) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
@@ -4936,16 +4939,26 @@ Taylor Reed
     ];
     final firstDate = CivilDate.fromDateTime(dates.first);
     final lastDate = CivilDate.fromDateTime(dates.last);
+    final previous = conflict || previousWeek;
     await WorkCodeLegendRepository(database).save(
       WorkCodeLegend(
         id: 'saved-q7-definition',
         code: 'Q7',
         employer: 'Synthetic employer',
+        assignmentDetails: savedDetails,
         timeWindows: const [
           WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
         ],
-        effectiveStartDate: conflict ? firstDate.addDays(-7) : firstDate,
-        effectiveEndDate: conflict ? firstDate.addDays(-1) : lastDate,
+        effectiveStartDate: undated
+            ? null
+            : previous
+            ? firstDate.addDays(-7)
+            : firstDate,
+        effectiveEndDate: undated
+            ? null
+            : previous
+            ? firstDate.addDays(-1)
+            : lastDate,
       ),
     );
     await WorkCodeLegendRepository(database).save(
@@ -5064,6 +5077,85 @@ Taylor Reed
         WorkCodeTimeWindow(startMinute: 720, endMinute: 960),
       ]);
       expect(legends, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'correcting a roster cell does not replace saved assignment details',
+    (tester) async {
+      final database = await reviewQ7Roster(
+        tester,
+        conflict: false,
+        savedDetails: 'Ward reception',
+      );
+      await openImportSection(tester, 'smart-import-group-codes');
+      final code = find.widgetWithText(CheckboxListTile, 'Q7');
+      expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+      expect(find.textContaining('Ward reception'), findsOneWidget);
+      expect(find.textContaining('clears the saved details'), findsOneWidget);
+      expect(find.textContaining('Other employer assignment'), findsNothing);
+      await openImportSection(tester, 'smart-import-group-issues');
+      final correction = find.byKey(const ValueKey('correct-roster-cell-0'));
+      await ensureImportListVisible(tester, correction);
+      await tester.tap(correction);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('roster-cell-correction-code')),
+        'Q7',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('confirm-roster-cell-correction')),
+      );
+      await tester.pumpAndSettle();
+      final save = find.byKey(const ValueKey('smart-import-save-changes'));
+      await ensureImportListVisible(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(await ScheduleRepository(database).getItems(), hasLength(3));
+      final saved = await WorkCodeLegendRepository(database).getItems();
+      expect(
+        saved
+            .singleWhere((entry) => entry.id == 'saved-q7-definition')
+            .assignmentDetails,
+        'Ward reception',
+      );
+    },
+  );
+
+  testWidgets(
+    'undated saved assignment can be replaced only by choosing the code',
+    (tester) async {
+      await reviewQ7Roster(
+        tester,
+        conflict: false,
+        savedDetails: 'Ward reception',
+        undated: true,
+      );
+      await openImportSection(tester, 'smart-import-group-codes');
+      final code = find.widgetWithText(CheckboxListTile, 'Q7');
+      expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+      await ensureImportListVisible(tester, code);
+      await tester.tap(code);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(code).value, isTrue);
+    },
+  );
+
+  testWidgets(
+    'a later roster period keeps its normal code selection for that employer',
+    (tester) async {
+      await reviewQ7Roster(
+        tester,
+        conflict: false,
+        savedDetails: 'Ward reception',
+        previousWeek: true,
+      );
+      await openImportSection(tester, 'smart-import-group-codes');
+      final code = find.widgetWithText(CheckboxListTile, 'Q7');
+      expect(tester.widget<CheckboxListTile>(code).value, isTrue);
+      expect(find.textContaining('Ward reception'), findsNothing);
+      expect(find.textContaining('Other employer assignment'), findsNothing);
     },
   );
 

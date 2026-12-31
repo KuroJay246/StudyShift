@@ -553,6 +553,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   ScheduleImportPreview? _supplementalTimetablePreview;
   RosterLegendDetection? _rosterLegendDetection;
   List<WorkCodeLegend> _rosterLegendProposals = const [];
+  List<WorkCodeLegend> _savedRosterLegends = const [];
   List<WorkCodeLegend> _rosterLegendConflicts = const [];
   Set<String> _selectedRosterLegendIds = const {};
   final Map<String, List<WorkCodeLegend>> _rosterLegendProposalsBySource = {};
@@ -726,6 +727,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           try {
             var restored = false;
             try {
+              if (_draftList(result.state!['rosterLegendProposals'])
+                  .isNotEmpty) {
+                _savedRosterLegends = await ref
+                    .read(workCodeLegendRepositoryProvider)
+                    .getItems();
+                if (!mounted) return;
+              }
               setState(() => _decodeDraftState(result.state!));
               restored = true;
             } on Object catch (_) {
@@ -853,6 +861,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _supplementalTimetablePreview = null;
     _rosterLegendDetection = null;
     _rosterLegendProposals = const [];
+    _savedRosterLegends = const [];
     _rosterLegendConflicts = const [];
     _selectedRosterLegendIds = const {};
     _rosterLegendProposalsBySource.clear();
@@ -975,7 +984,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         for (final proposals in _rosterLegendProposalsBySource.values)
           ...proposals,
       ];
-      _selectedRosterLegendIds = {..._selectedRosterLegendIds, corrected.id};
+      _selectedRosterLegendIds = {
+        ..._selectedRosterLegendIds.where((id) => id != definition.id),
+        if (_changedSavedAssignment(corrected, _savedRosterLegends) == null)
+          corrected.id,
+      };
       _rows = [
         for (final row in _rows)
           if (row.effectiveSourceName == _sourceName &&
@@ -3754,6 +3767,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               in _rosterLegendProposalsBySource[sourceKey] ?? const [])
             definition.id,
         };
+        _savedRosterLegends = legends;
         _rosterLegendProposalsBySource[sourceKey] = proposedDefinitions;
         _rosterLegendConflictsBySource[sourceKey] = definitionConflicts;
         _rosterLegendConflictPeersBySource[sourceKey] = definitionConflictPeers;
@@ -3774,6 +3788,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ...retainedSelections,
           ...proposedDefinitions
               .where(_rosterLegendParser.isSafeToPreselect)
+              .where((entry) => _changedSavedAssignment(entry, legends) == null)
               .map((entry) => entry.id),
         };
         _notices = [
@@ -3888,6 +3903,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
 
     WorkCodeLegend? definition;
     var createdDefinitionForCell = false;
+    var changesSavedAssignment = false;
     if (!_isOffMarker(code)) {
       final saved = await ref.read(workCodeLegendRepositoryProvider).getItems();
       if (!mounted) return;
@@ -4003,6 +4019,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               );
       }
       if (definition == null || !mounted) return;
+      changesSavedAssignment =
+          _changedSavedAssignment(definition, saved) != null;
       // The selected conflicting definition supplies this occurrence only;
       // keep the saved definition and its effective period untouched.
       if (detectedConflicts.any((entry) => entry.id == definition!.id)) {
@@ -4222,6 +4240,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         };
       }
       if (!reusesCellDraft &&
+          !changesSavedAssignment &&
           selectedDefinition != null &&
           _rosterLegendProposals.any(
             (entry) => entry.id == selectedDefinition.id,
@@ -4369,6 +4388,39 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       sortedLeft.length,
       (index) => index,
     ).every((index) => sortedLeft[index] == sortedRight[index]);
+  }
+
+  // Resolving a roster cell and replacing a saved directory meaning are
+  // separate decisions. Compare the original text, including non-Latin names.
+  WorkCodeLegend? _changedSavedAssignment(
+    WorkCodeLegend incoming,
+    Iterable<WorkCodeLegend> saved,
+  ) {
+    String code(String value) =>
+        value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    String details(String value) =>
+        value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    Set<String> references(WorkCodeLegend entry) => {
+      for (final id in entry.flightIds)
+        if (id.trim().isNotEmpty) id.trim().toUpperCase(),
+    };
+    final employer = incoming.employer.trim().toLowerCase();
+    final key = code(incoming.code);
+    for (final entry in saved) {
+      if (entry.employer.trim().toLowerCase() != employer ||
+          code(entry.code) != key ||
+          !entry.overlapsEffectivePeriod(incoming)) {
+        continue;
+      }
+      final previous = details(entry.assignmentDetails);
+      final refs = references(entry);
+      if (previous.isEmpty && refs.isEmpty) continue;
+      if (previous != details(incoming.assignmentDetails) ||
+          !setEquals(refs, references(incoming))) {
+        return entry;
+      }
+    }
+    return null;
   }
 
   bool _sameLegendAssignment(WorkCodeLegend left, WorkCodeLegend right) {
@@ -6836,6 +6888,21 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                           generalizeWorkDetails(definition.assignmentDetails),
                         if (definition.flightIds.isNotEmpty)
                           'Work references: ${definition.flightIds.join(', ')}',
+                        if (_changedSavedAssignment(
+                              definition,
+                              _savedRosterLegends,
+                            )
+                            case final previous?) ...[
+                          if (previous.assignmentDetails.trim().isNotEmpty)
+                            'Saved in Work Directory · ${generalizeWorkDetails(previous.assignmentDetails)}',
+                          if (previous.flightIds.isNotEmpty)
+                            'Saved references · ${previous.flightIds.join(', ')}',
+                          if (definition.assignmentDetails.trim().isEmpty &&
+                              definition.flightIds.isEmpty)
+                            'Selecting this code clears the saved details.'
+                          else
+                            'Select this code only to replace the saved details.',
+                        ],
                         if (!_rosterLegendParser.isSafeToPreselect(
                           definition,
                         ))
