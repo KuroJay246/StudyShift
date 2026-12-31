@@ -113,6 +113,7 @@ class ObservedWorkCodeReference {
     required this.employerName,
     required this.code,
     required this.assignmentDetails,
+    this.assignmentDates = const {},
     required this.patterns,
     required this.rosterDates,
     required this.unclassifiedWindows,
@@ -121,6 +122,7 @@ class ObservedWorkCodeReference {
   final String? employerName;
   final String code;
   final List<String> assignmentDetails;
+  final Map<String, List<CivilDate>> assignmentDates;
   final List<ObservedWorkCodePattern> patterns;
   final List<CivilDate> rosterDates;
   final List<UnclassifiedWorkCodeWindow> unclassifiedWindows;
@@ -145,7 +147,9 @@ List<ObservedWorkCodeReference> observedWorkCodeReferences(
       () => _MutableCodeReference(employerName, code),
     );
     final details = item.codeMeaning?.trim() ?? '';
-    if (details.isNotEmpty) reference.assignments.add(details);
+    if (details.isNotEmpty) {
+      reference.assignments.putIfAbsent(details, () => <CivilDate>{}).add(item.startDate);
+    }
     reference.dates.add(item.startDate);
     reference.itemsByDate
         .putIfAbsent(item.startDate, () => <ScheduleItem>[])
@@ -161,7 +165,11 @@ List<ObservedWorkCodeReference> observedWorkCodeReferences(
             ? null
             : reference.employerName,
         code: reference.code,
-        assignmentDetails: List.unmodifiable(reference.assignments),
+        assignmentDetails: List.unmodifiable(reference.assignments.keys),
+        assignmentDates: Map.unmodifiable({
+          for (final entry in reference.assignments.entries)
+            entry.key: List<CivilDate>.unmodifiable(entry.value.toList()..sort()),
+        }),
         patterns: List.unmodifiable([
           for (final pattern in reference.patternsBySignature.values)
             ObservedWorkCodePattern(
@@ -189,7 +197,7 @@ class _MutableCodeReference {
 
   final String employerName;
   final String code;
-  final assignments = <String>{};
+  final assignments = <String, Set<CivilDate>>{};
   final dates = <CivilDate>{};
   final itemsByDate = <CivilDate, List<ScheduleItem>>{};
   final unclassifiedWindows = <UnclassifiedWorkCodeWindow>[];

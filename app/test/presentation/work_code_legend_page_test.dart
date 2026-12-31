@@ -2316,6 +2316,54 @@ void main() {
     expect(await legends.getItems(), hasLength(2));
   });
 
+  testWidgets('observed assignments keep their dates at identical hours', (
+    tester,
+  ) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final container = ProviderContainer(
+      overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+    );
+    addTearDown(container.dispose);
+    for (final (day, detail) in [(1, 'TX012 Dock'), (7, 'TX12 Dock')]) {
+      await container.read(scheduleRepositoryProvider).save(
+        ScheduleItem(
+          id: 'dock-$day',
+          kind: ScheduleKind.work,
+          title: 'Workshop',
+          startDate: CivilDate(2033, 3, day),
+          intervals: [EventInterval.sameDay(startMinute: 480, endMinute: 720)],
+          code: 'Q7',
+          codeMeaning: detail,
+          workCategory: WorkCategory.shift,
+        ),
+      );
+    }
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: WorkCodeLegendPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2 assignments'), findsOneWidget);
+    await tester.tap(find.text('Q7'));
+    await tester.pumpAndSettle();
+    final local = MaterialLocalizations.of(tester.element(find.text('Define shift code')));
+    for (final (day, detail) in [(1, 'TX012 Dock'), (7, 'TX12 Dock')]) {
+      final date = local.formatShortDate(DateTime(2033, 3, day));
+      expect(find.text('$detail · $date'), findsOneWidget);
+    }
+    await tester.tap(find.text('Define shift code'));
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.widgetWithText(TextFormField, 'Work details (optional)'),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(field).controller.text, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('same code groups its employer variants without losing details', (
     tester,
   ) async {

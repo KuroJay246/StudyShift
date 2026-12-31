@@ -189,7 +189,7 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
           id: 'legend-${DateTime.now().microsecondsSinceEpoch}',
           code: data.code,
           employer: data.employerName ?? '',
-          assignmentDetails: summary,
+          assignmentDetails: data.hasDatedChoices ? '' : summary,
           flightIds: flights,
         ),
       );
@@ -1099,6 +1099,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
             entry.assignmentDetails.trim().isNotEmpty,
       );
       if (!hasSavedMeaning) {
+        for (final entry in reference.assignmentDates.entries) {
+          data.assignmentDates[(reference.employerName ?? '', entry.key)] = entry.value;
+        }
         data.details.addAll(
           reference.assignmentDetails
               .map((detail) => detail.trim())
@@ -1300,7 +1303,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
   }) {
     final details = data.details.map(generalizeWorkDetails).toList()..sort();
     final patterns = data.sortedObservedPatterns;
-    final summary = details.isEmpty ? '' : _groupSummary(details);
+    final summary = data.hasDatedChoices
+        ? '${data.assignmentDates.length} assignments'
+        : _groupSummary(details);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1516,7 +1521,9 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  data.definitions.length > 1
+                  data.hasDatedChoices
+                      ? '${data.code} · Assignments'
+                      : data.definitions.length > 1
                       ? '${data.code} · Schedule variants'
                       : '${data.code}${details.isEmpty ? '' : ' · ${_groupSummary(details)}'}',
                   style: Theme.of(sheetContext).textTheme.titleLarge,
@@ -1581,7 +1588,19 @@ class _WorkCodeLegendPageState extends ConsumerState<WorkCodeLegendPage> {
                         ),
                   ),
                 ],
-                if (data.definitions.length <= 1 &&
+                if (data.hasDatedChoices) ...[
+                  const SizedBox(height: 12),
+                  for (final entry in data.assignmentDates.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text([
+                        if (entry.key.$1.isNotEmpty) entry.key.$1,
+                        generalizeWorkDetails(entry.key.$2),
+                        entry.value.map((date) => MaterialLocalizations.of(sheetContext)
+                            .formatShortDate(DateTime(date.year, date.month, date.day))).join(', '),
+                      ].join(' · ')),
+                    ),
+                ] else if (data.definitions.length <= 1 &&
                     additionalDetails.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(additionalDetails.join('\n')),
@@ -2227,6 +2246,15 @@ class _CodeCardData {
   final definitions = <WorkCodeLegend>[];
   final employerNames = <String>{};
   final details = <String>{};
+  final assignmentDates = <(String, String), List<CivilDate>>{};
+  // A shared time pattern cannot tell the user which meaning applied.
+  // Leave separate time variants and unclassified windows in their own views.
+  bool get hasDatedChoices =>
+      definitions.isEmpty &&
+      observedPatterns.length == 1 &&
+      unclassifiedWindows.isEmpty &&
+      assignmentDates.length > 1 &&
+      details.length > 1;
   final timePatterns = <List<(int, int, int)>>[];
   final savedPatterns = <_SavedPatternEntry>[];
   final observedPatterns = <_ObservedPatternEntry>[];
