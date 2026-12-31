@@ -318,20 +318,25 @@ internal object ScheduleWidgetViews {
         context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
             .getString("schedule_snapshot_v1", null)
 
+    private fun renderTime() = WidgetRenderTime(
+        Instant.now(), SystemClock.elapsedRealtime(), ZoneId.systemDefault(),
+    )
+
     private fun prepareUpdate(
         context: Context,
         manager: AppWidgetManager,
         widgetId: Int,
     ): () -> RemoteViews {
         val options = manager.getAppWidgetOptions(widgetId)
-        // All size variants in one launcher payload use the same saved data.
+        // All size variants in one launcher payload use the same saved data and clock.
         val snapshot = readSnapshot(context)
+        val time = renderTime()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             @Suppress("DEPRECATION")
             val sizes = options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
             if (!sizes.isNullOrEmpty()) {
                 val layouts = sizes.associateWith { size ->
-                    prepareRender(context, widgetId, size.width, size.height, snapshot)
+                    prepareRender(context, widgetId, size.width, size.height, snapshot, time)
                 }
                 return { RemoteViews(layouts.mapValues { it.value() }) }
             }
@@ -341,7 +346,7 @@ internal object ScheduleWidgetViews {
         val (width, height) = scheduleWidgetPreviewBounds(
             allocation.widthDp, allocation.heightDp, 110f, 110f,
         )
-        return prepareRender(context, widgetId, width, height, snapshot)
+        return prepareRender(context, widgetId, width, height, snapshot, time)
     }
 
     fun renderConfigurationPreview(
@@ -350,7 +355,7 @@ internal object ScheduleWidgetViews {
         widthDp: Float,
         heightDp: Float,
         preview: WidgetConfigurationPreview,
-    ): RemoteViews = prepareRender(context, widgetId, widthDp, heightDp, readSnapshot(context), preview)()
+    ): RemoteViews = prepareRender(context, widgetId, widthDp, heightDp, readSnapshot(context), renderTime(), preview)()
 
     private fun prepareRender(
         context: Context,
@@ -358,6 +363,7 @@ internal object ScheduleWidgetViews {
         widthDp: Float,
         heightDp: Float,
         snapshot: String?,
+        time: WidgetRenderTime,
         preview: WidgetConfigurationPreview? = null,
     ): () -> RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.schedule_widget)
@@ -490,7 +496,8 @@ internal object ScheduleWidgetViews {
         val generatedAt = content?.optString("generatedAtUtc")
             ?.let { runCatching { Instant.parse(it) }.getOrNull() }
         val unavailable = content == null || generatedAt == null
-        val today = LocalDate.now()
+        val today = time.today
+        val zone = time.zone
         val coverageStart = content?.optString("localDate")
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val coverageEnd = content?.optString("throughDate")
@@ -502,11 +509,10 @@ internal object ScheduleWidgetViews {
         // describe today's list and must not be guessed across a date change.
         val stale = coverageStart == null || coverageEnd == null ||
             isWidgetSnapshotStale(widgetType, schemaVersion, today, coverageStart, coverageEnd)
-        val nowMillis = Instant.now().toEpochMilli()
-        val elapsedMillis = SystemClock.elapsedRealtime()
+        val nowMillis = time.nowMillis
         val weekProjection = content?.optJSONArray("week")
-        val dayStart = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val dayEnd = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val dayStart = time.dayStart
+        val dayEnd = time.dayEnd
         val upcoming = content?.optJSONArray("upcoming")
         val projectedEvents = buildList {
             projectedWidgetEventLists.forEach { key ->
@@ -640,7 +646,7 @@ internal object ScheduleWidgetViews {
             // Preserve a timed event on the same date. A later timed event
             // must not displace an earlier date-only deadline.
             val timedDate = next?.let {
-                Instant.ofEpochMilli(nextStart).atZone(ZoneId.systemDefault()).toLocalDate()
+                Instant.ofEpochMilli(nextStart).atZone(zone).toLocalDate()
             }
             val selected = nextAllDayDeadline(events, today, extendedEvent, beforeDate = timedDate)
             if (selected != null) {
@@ -654,8 +660,8 @@ internal object ScheduleWidgetViews {
                 }
                 if (next != null) {
                     val dueDate = selected.localDate
-                    nextStart = dueDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    nextEnd = dueDate.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    nextStart = dueDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                    nextEnd = dueDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                 }
             }
         }
@@ -738,11 +744,11 @@ internal object ScheduleWidgetViews {
                     views.setTextViewText(R.id.widget_date, agenda.heading)
                 }
                 val snapshotTime = widgetSnapshotTime(
-                    generatedAt, Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault(), timeFormatter(context),
+                    generatedAt, time.instant, zone, timeFormatter(context),
                 )
                 agenda.rows.forEachIndexed { index, event ->
                     writeTodayEventLine(
-                        context, views, event, position = index, onLightSurface = onLightSurface,
+                        context, views, event, zone, position = index, onLightSurface = onLightSurface,
                         categoryOverrideColor = categoryOverrideColor, snapshotTime = snapshotTime,
                     )
                 }
@@ -794,6 +800,7 @@ internal object ScheduleWidgetViews {
                         context = context,
                         views = views,
                         line = dayOff,
+                        zone = zone,
                         snapshotTime = null,
                         position = 0,
                         onLightSurface = onLightSurface,
@@ -842,14 +849,13 @@ internal object ScheduleWidgetViews {
                                 )
                                 isFakeBoldText = true
                             }
-                            val zone = ZoneId.systemDefault()
                             fun fits(label: String) = paint.measureText(label) <=
                                 (widthDp - 2 * paddingDp) * metrics.density
                             // A launcher-owned clock keeps moving during delayed alarm delivery.
                             // Preview views and constrained hosts retain the dated fallback.
                             if (preview == null) timerFormat = launcherTimerFormat(::fits)
                             if (timerFormat != null) {
-                                launcherClock = launcherCountdownBase(nowMillis, elapsedMillis, nextStart, zone)
+                                launcherClock = time.countdownBase(nextStart)
                             }
                             if (timerFormat != null && launcherClock == null &&
                                 Instant.ofEpochMilli(nextStart).atZone(zone).toLocalDate() == today
@@ -889,8 +895,8 @@ internal object ScheduleWidgetViews {
                 views.setTextViewText(R.id.widget_category, category)
                 views.setTextColor(R.id.widget_category, categoryOverrideColor ?: categoryColor)
                 views.setViewVisibility(R.id.widget_category, View.VISIBLE)
-                val startTime = Instant.ofEpochMilli(nextStart).atZone(ZoneId.systemDefault())
-                val endTime = Instant.ofEpochMilli(nextEnd).atZone(ZoneId.systemDefault())
+                val startTime = Instant.ofEpochMilli(nextStart).atZone(zone)
+                val endTime = Instant.ofEpochMilli(nextEnd).atZone(zone)
                 val formattedTime = startTime.format(timeFormatter(context))
                 if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT && !compact && !shortWide) {
                     views.setTextViewText(R.id.widget_date, startTime.format(dateFormatter))
@@ -905,7 +911,7 @@ internal object ScheduleWidgetViews {
                     context.getString(R.string.schedule_widget_due_on, startTime.format(dateFormatter))
                 } else if (ongoing) {
                     val endsAt = Instant.ofEpochMilli(nextEnd)
-                        .atZone(ZoneId.systemDefault())
+                        .atZone(zone)
                         .format(timeFormatter(context))
                     val end = context.getString(R.string.schedule_widget_ends_at, endsAt)
                     if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) {
@@ -1413,6 +1419,7 @@ internal object ScheduleWidgetViews {
         context: Context,
         views: RemoteViews,
         line: ScheduleWidgetEventLine,
+        zone: ZoneId,
         snapshotTime: String?,
         position: Int,
         onLightSurface: Boolean,
@@ -1454,15 +1461,15 @@ internal object ScheduleWidgetViews {
         } else if (line.startMillis == null || line.endMillis == null) {
             context.getString(R.string.schedule_widget_all_day)
         } else if (line.ongoing) {
-            val end = Instant.ofEpochMilli(line.endMillis).atZone(ZoneId.systemDefault()).format(timeFormatter(context))
+            val end = Instant.ofEpochMilli(line.endMillis).atZone(zone).format(timeFormatter(context))
             val label = widgetOngoingLabel(line.event.kind, line.event.actualWork)
             // Paused/finished state is already included beside the tracked duration.
             val endsAt = context.getString(R.string.schedule_widget_ends_at, end)
             if (line.event.actualWork?.state in setOf("paused", "completed")) endsAt
             else "$label · $endsAt"
         } else {
-            val start = Instant.ofEpochMilli(line.startMillis).atZone(ZoneId.systemDefault())
-            val end = Instant.ofEpochMilli(line.endMillis).atZone(ZoneId.systemDefault())
+            val start = Instant.ofEpochMilli(line.startMillis).atZone(zone)
+            val end = Instant.ofEpochMilli(line.endMillis).atZone(zone)
             if (start.toLocalDate() == end.toLocalDate()) {
                 "${start.format(timeFormatter(context))} – ${end.format(timeFormatter(context))}"
             } else {

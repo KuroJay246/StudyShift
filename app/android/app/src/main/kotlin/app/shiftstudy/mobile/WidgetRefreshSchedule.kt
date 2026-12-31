@@ -3,6 +3,18 @@ package app.shiftstudy.mobile
 import java.time.Instant
 import java.time.ZoneId
 
+// A single RemoteViews payload may contain several independently rendered
+// sizes. Use one wall clock, monotonic reading and zone for all of them.
+internal class WidgetRenderTime(val instant: Instant, private val elapsedMillis: Long, val zone: ZoneId) {
+    val nowMillis = instant.toEpochMilli()
+    val today = instant.atZone(zone).toLocalDate()
+    val dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val dayEnd = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
+    fun countdownBase(startMillis: Long) =
+        launcherCountdownBase(nowMillis, elapsedMillis, startMillis, zone)
+}
+
 // Today changes at the next civil day even if a snapshot only contains
 // untimed days off. Do not create minute ticks for an empty countdown.
 internal fun nextWidgetProjectionRefreshAt(

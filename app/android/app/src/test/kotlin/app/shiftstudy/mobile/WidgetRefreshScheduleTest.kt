@@ -23,6 +23,23 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun oneLauncherPayloadKeepsItsCivilDayAndTimerAcrossSizeVariants() {
+        val now = Instant.parse("2032-03-15T03:59:59.999Z")
+        val zone = ZoneId.of("America/New_York")
+        val before = WidgetRenderTime(now, 123_456L, zone)
+        val after = WidgetRenderTime(now.plusMillis(1), 123_457L, zone)
+        val start = epoch("2032-03-15T04:30:00Z")
+        // The earlier projection still refers to the 23-hour spring day even
+        // if the launcher requests a different size after midnight.
+        assertEquals(epoch("2032-03-14T05:00:00Z"), before.dayStart)
+        assertEquals(epoch("2032-03-15T04:00:00Z"), before.dayEnd)
+        assertEquals(before.dayEnd, after.dayStart)
+        assertNull(before.countdownBase(start))
+        assertEquals(1_923_457L, after.countdownBase(start))
+        assertEquals("2032-03-14", before.today.toString())
+    }
+
+    @Test
     fun finalMinuteUsesTheScheduledRangeRatherThanRunningThroughZero() {
         val now = epoch("2031-04-10T12:00:00Z")
         val zone = ZoneId.of("UTC")
@@ -121,6 +138,30 @@ class WidgetRefreshScheduleTest {
         )
         assertEquals(true, complete)
         assertEquals(start, boundary)
+    }
+
+    @Test
+    fun backwardClockCorrectionDuringRedrawDoesNotReplaceACorrectedStartWithItsEnd() {
+        val start = epoch("2034-03-07T09:00:00Z")
+        val shift = listOf(start to (start + 3_600_000L))
+        var now = start + 120_000L
+        val alarms = mutableListOf<Long>()
+        fun schedule(reference: Long) {
+            alarms.add(nextWidgetProjectionRefreshAt(shift, reference, false, ZoneId.of("UTC")))
+        }
+        val complete = refreshWidgetBatch(
+            targets = listOf({ intArrayOf(1) }),
+            update = {
+                now = start - 30_000L
+                // A time-change broadcast schedules from the corrected clock
+                // before the older launcher batch finishes its redraw.
+                schedule(now)
+            },
+            reschedule = ::schedule,
+            nowMillis = { now },
+        )
+        assertEquals(true, complete)
+        assertEquals(listOf(start, start), alarms)
     }
 
     @Test

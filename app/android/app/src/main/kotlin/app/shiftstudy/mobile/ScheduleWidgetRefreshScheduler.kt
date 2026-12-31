@@ -81,7 +81,9 @@ internal fun refreshWidgetBatch(
         }
     }
     return try {
-        reschedule(batchStart)
+        // A backward clock correction can put a previously elapsed start
+        // back in the future while this batch is still talking to the host.
+        reschedule(minOf(batchStart, nowMillis()))
         complete
     } catch (_: Exception) {
         false
