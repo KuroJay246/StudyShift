@@ -5,6 +5,58 @@ import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/roster_import_processing.dart';
 
 void main() {
+  test('PDF roster keeps weekday dates and conflicting definitions across pages', () async {
+    List<OcrTextToken> page(int index, List<String> headings, String times) {
+      OcrTextToken token(String text, double x, double y) => OcrTextToken(
+        text: text,
+        left: x,
+        right: x + .12,
+        top: y,
+        bottom: y + .01,
+        page: index,
+        source: RecognitionSource.pdfText,
+      );
+      return [
+        for (final (i, heading) in headings.indexed) ...[
+          token(heading, .20 + .22 * i, .1),
+          token('Q7', .20 + .22 * i, .2),
+        ],
+        token('Sample Worker', .01, .2),
+        token('SHIFT LEGEND', .01, .3),
+        token('Q7', .01, .4),
+        token(times, .20, .4),
+      ];
+    }
+
+    final result = await inspectPositionedRoster([
+      ...page(0, ['2032-11-08', '2032-11-09', '2032-11-10'], '0800-1100'),
+      ...page(1, [
+        'Thu, Nov 11 2032',
+        'Fri 12 Nov 2032',
+        'Sun 2032-11-13',
+      ], '1200-1600'),
+    ]);
+    final definitions = result!.legend.definitions;
+    expect(definitions.map((d) => d.code), ['Q7', 'Q7']);
+    expect(definitions.map((d) => d.id).toSet(), hasLength(2));
+    expect(definitions.map((d) => d.timeWindows.single.startMinute), [
+      480,
+      720,
+    ]);
+    expect(result.matrix.candidates.map((table) => table.page), [0, 1]);
+    final second = result.matrix.candidates.last;
+    expect(
+      second.columns.map((c) => (c.year, c.month, c.dayNumber, c.weekday)),
+      [(2032, 11, 11, 4), (2032, 11, 12, 5), (2032, 11, 13, 7)],
+    );
+    // The final printed weekday disagrees with the date. Retain it for review.
+    const parser = RosterGridImportParser();
+    expect(
+      () => parser.mapDates(second, DateTime(2032, 11, 11)),
+      throwsFormatException,
+    );
+  });
+
   test(
     'dense document inspection keeps printed rows and conflicting cells',
     () async {

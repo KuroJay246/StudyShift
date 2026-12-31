@@ -839,6 +839,10 @@ class RosterGridImportParser {
     r'\b(mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b',
     caseSensitive: false,
   );
+  static final _weekdayDatePrefix = RegExp(
+    '${_weekdayInTextPattern.pattern}[, ]+',
+    caseSensitive: false,
+  );
   static final _monthNamePattern = RegExp(
     r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?',
     caseSensitive: false,
@@ -3133,12 +3137,23 @@ class RosterGridImportParser {
     return day == null ? null : _RosterDateHeader(day: day);
   }
 
+  // A single PDF token can contain a weekday and a complete date. Parse
+  // only the date part, keeping the original token for weekday validation.
+  // Never borrow a weekday from an adjacent date when joining OCR words.
+  _RosterDateHeader? _weekdayDateHeader(String raw) {
+    final text = raw.trim();
+    final prefix = _weekdayDatePrefix.matchAsPrefix(text);
+    if (prefix == null) return null;
+    final date = _dateHeader(text.substring(prefix.end));
+    return date?.month == null ? null : date;
+  }
+
   List<_RosterHeaderToken> _dateTokens(List<OcrTextToken> row) {
     final ordered = [...row]..sort((a, b) => a.left.compareTo(b.left));
     final result = <_RosterHeaderToken>[];
     for (var start = 0; start < ordered.length; start++) {
       final token = ordered[start];
-      final single = _dateHeader(token.text);
+      final single = _dateHeader(token.text) ?? _weekdayDateHeader(token.text);
       if (single != null) result.add(_RosterHeaderToken(token, single));
       for (
         var end = start + 1;
