@@ -11,6 +11,42 @@ import java.util.concurrent.TimeoutException
 
 class ScheduleOcrRenderingTest {
     @Test
+    fun denseRosterNormalizesEachObservationOnce() {
+        val cells = List(512) { i ->
+            val left = (i % 16) / 16f
+            val top = (i / 16) / 32f
+            OcrTextToken("Q${i % 16}", left, top, left + .04f, top + .02f, 0, "printed-$i")
+        }
+        val copies = cells.mapIndexed { i, cell ->
+            cell.copy(text = " ${cell.text.lowercase()} ", observationId = "scan-$i")
+        }
+        val conflict = cells.first().copy(text = "R9", observationId = "different")
+        val nextPage = cells.first().copy(page = 1, observationId = "page-two")
+        val input = cells + copies + conflict + nextPage
+        var normalizations = 0
+        val result = deduplicateOcrTokens(input) {
+            normalizations++
+            it.trim().lowercase()
+        }
+        assertEquals(cells + conflict + nextPage, result)
+        assertEquals(input.size, normalizations)
+        assertEquals(result, deduplicateOcrTokens(input))
+    }
+
+    @Test
+    fun denseRosterReadsOneBitmapRowPerSampledRow() {
+        // A two-pixel stride. Alpha must still composite against white.
+        val raster = SyntheticRaster(1600, 1200)
+        raster.fillRect(80, 100, 160, 180, 0x80000000.toInt())
+        val fill = detectCandidateFillRegions(raster, page = 3, source = "renderedPdfPixels").single()
+        assertEquals("page-3-fill-0", fill.id)
+        assertEquals(0xFF7F7F7F.toInt(), fill.argb)
+        assertEquals(80 / 1600f, fill.left, 0f)
+        assertEquals(180 / 1200f, fill.bottom, 0f)
+        assertEquals(600, raster.reads)
+    }
+
+    @Test
     fun `unpositioned words use only the exact selectable offset and preserve raster evidence`() {
         val box = PdfTextBounds(10f, 20f, 30f, 40f)
         val raster = listOf(OcrTextToken("Training", 0f, 0f, .1f, .1f, 0))
@@ -873,7 +909,13 @@ private class SyntheticRaster(
 ) : PixelRaster {
     private val pixels = IntArray(width * height) { 0xFFFFFFFF.toInt() }
 
-    override fun argbAt(x: Int, y: Int): Int = pixels[y * width + x]
+    var reads = 0
+        private set
+
+    override fun readRow(y: Int, pixels: IntArray) {
+        reads++
+        this.pixels.copyInto(pixels, 0, y * width, (y + 1) * width)
+    }
 
     fun fillRect(left: Int, top: Int, right: Int, bottom: Int, color: Int) {
         for (y in top until bottom) for (x in left until right) pixels[y * width + x] = color

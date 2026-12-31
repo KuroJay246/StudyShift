@@ -528,7 +528,7 @@ internal object ScheduleOcrReader {
 internal interface PixelRaster {
     val width: Int
     val height: Int
-    fun argbAt(x: Int, y: Int): Int
+    fun readRow(y: Int, pixels: IntArray)
 }
 
 /** Finds only large, contiguous non-paper color regions. These are candidate
@@ -551,18 +551,13 @@ internal fun detectCandidateFillRegions(
     val sampleWidth = (raster.width + stride - 1) / stride
     val sampleHeight = (raster.height + stride - 1) / stride
     val sampleCount = sampleWidth * sampleHeight
-    val visited = BooleanArray(sampleCount)
     val queue = IntArray(sampleCount)
+    val neighbors = IntArray(4)
     val minPixels = maxOf(24, (sampleCount * .00008).toInt())
     val result = mutableListOf<OcrVisualRegion>()
     var nextRegion = 0
 
-    fun sampleColor(sampleIndex: Int): Int {
-        val sx = sampleIndex % sampleWidth
-        val sy = sampleIndex / sampleWidth
-        val x = minOf(sx * stride, raster.width - 1)
-        val y = minOf(sy * stride, raster.height - 1)
-        val raw = raster.argbAt(x, y)
+    fun onWhite(raw: Int): Int {
         val alpha = raw ushr 24 and 0xff
         if (alpha == 0xff) return raw
         fun composite(channel: Int) =
@@ -587,18 +582,28 @@ internal fun detectCandidateFillRegions(
             quantize(color and 0xff)
     }
 
-    for (start in 0 until sampleCount) {
-        if (visited[start]) continue
-        val seedColor = sampleColor(start)
-        if (isPaper(seedColor)) {
-            visited[start] = true
-            continue
+    // Read only sampled rows across the Android bitmap boundary. Keep the
+    // bounded sample grid, never a second full-resolution bitmap. After
+    // compositing all colors are opaque, so a clear alpha marks paper or a
+    // queued sample without losing the RGB needed by the region averages.
+    val colors = IntArray(sampleCount)
+    val row = IntArray(raster.width)
+    for (sy in 0 until sampleHeight) {
+        raster.readRow(sy * stride, row)
+        for (sx in 0 until sampleWidth) {
+            val color = onWhite(row[sx * stride])
+            if (!isPaper(color)) colors[sy * sampleWidth + sx] = color
         }
+    }
+
+    for (start in 0 until sampleCount) {
+        val seedColor = colors[start]
+        if (seedColor ushr 24 == 0) continue
         val key = colorKey(seedColor)
         var head = 0
         var tail = 0
         queue[tail++] = start
-        visited[start] = true
+        colors[start] = seedColor and 0x00FFFFFF
         var minX = sampleWidth
         var minY = sampleHeight
         var maxX = -1
@@ -607,13 +612,12 @@ internal fun detectCandidateFillRegions(
         var greenTotal = 0L
         var blueTotal = 0L
         var pixelCount = 0
-        val neighbors = IntArray(4)
 
         while (head < tail) {
             val current = queue[head++]
             val sx = current % sampleWidth
             val sy = current / sampleWidth
-            val color = sampleColor(current)
+            val color = colors[current]
             minX = minOf(minX, sx)
             minY = minOf(minY, sy)
             maxX = maxOf(maxX, sx)
@@ -628,12 +632,10 @@ internal fun detectCandidateFillRegions(
             neighbors[2] = if (sy > 0) current - sampleWidth else -1
             neighbors[3] = if (sy + 1 < sampleHeight) current + sampleWidth else -1
             for (neighbor in neighbors) {
-                if (neighbor < 0 || visited[neighbor]) continue
-                val neighborColor = sampleColor(neighbor)
-                if (isPaper(neighborColor)) {
-                    visited[neighbor] = true
-                } else if (colorKey(neighborColor) == key) {
-                    visited[neighbor] = true
+                if (neighbor < 0) continue
+                val neighborColor = colors[neighbor]
+                if (neighborColor ushr 24 != 0 && colorKey(neighborColor) == key) {
+                    colors[neighbor] = neighborColor and 0x00FFFFFF
                     queue[tail++] = neighbor
                 }
             }
@@ -680,7 +682,9 @@ internal fun detectCandidateFillRegions(
 private fun Bitmap.asPixelRaster(): PixelRaster = object : PixelRaster {
     override val width: Int = this@asPixelRaster.width
     override val height: Int = this@asPixelRaster.height
-    override fun argbAt(x: Int, y: Int): Int = this@asPixelRaster.getPixel(x, y)
+    override fun readRow(y: Int, pixels: IntArray) {
+        this@asPixelRaster.getPixels(pixels, 0, width, 0, y, width, 1)
+    }
 }
 
 internal data class OcrDocument(
@@ -863,8 +867,10 @@ private fun hasMeaningfulTokenOverlap(first: OcrTextToken, second: OcrTextToken)
     return smallerArea > 0f && intersection / smallerArea >= .15f
 }
 
+private val ocrWhitespace = Regex("\\s+")
+
 private fun normalizeOcrReading(text: String): String =
-    text.trim().split(Regex("\\s+")).joinToString(" ").lowercase(Locale.ROOT)
+    text.trim().split(ocrWhitespace).joinToString(" ").lowercase(Locale.ROOT)
 
 internal fun combinePdfTextWithRasterOrFallback(
     textLayer: OcrDocument?,
@@ -1263,14 +1269,17 @@ internal fun orderOcrTokensForReading(tokens: List<OcrTextToken>): List<OcrTextT
             ).flatMap { line -> line.sortedWith(compareBy(OcrTextToken::left, OcrTextToken::top)) }
         }
 
-internal fun deduplicateOcrTokens(tokens: List<OcrTextToken>): List<OcrTextToken> {
+internal fun deduplicateOcrTokens(
+    tokens: List<OcrTextToken>,
+    normalize: (String) -> String = ::normalizeOcrReading,
+): List<OcrTextToken> {
     val unique = mutableListOf<OcrTextToken>()
+    // Keep input order and first-observation provenance. Only an identical
+    // reading on this page can pass either duplicate test.
+    val byReading = HashMap<Pair<Int, String>, MutableList<OcrTextToken>>()
     for (token in tokens) {
-        val normalizedText = normalizeOcrReading(token.text)
-        val duplicated = unique.any { existing ->
-            if (existing.page != token.page) {
-                return@any false
-            }
+        val candidates = byReading.getOrPut(token.page to normalize(token.text)) { mutableListOf() }
+        val duplicated = candidates.any { existing ->
             val overlapWidth = minOf(existing.right, token.right) - maxOf(existing.left, token.left)
             val overlapHeight = minOf(existing.bottom, token.bottom) - maxOf(existing.top, token.top)
             val intersection = overlapWidth.coerceAtLeast(0f) * overlapHeight.coerceAtLeast(0f)
@@ -1280,20 +1289,22 @@ internal fun deduplicateOcrTokens(tokens: List<OcrTextToken>): List<OcrTextToken
             )
             if (smallerArea <= 0f) return@any false
             val overlapRatio = intersection / smallerArea
-            normalizeOcrReading(existing.text) == normalizedText &&
-                (overlapRatio >= .35f ||
-                    isNearDuplicateAcrossOcrPasses(existing, token))
+            overlapRatio >= .35f || isNearDuplicateAcrossOcrPasses(existing, token)
         }
-        if (!duplicated) unique.add(token)
+        if (!duplicated) {
+            candidates.add(token)
+            unique.add(token)
+        }
     }
     return unique
 }
+
+private val ocrSources = setOf("fullPageOcr", "regionOcr")
 
 private fun isNearDuplicateAcrossOcrPasses(
     first: OcrTextToken,
     second: OcrTextToken,
 ): Boolean {
-    val ocrSources = setOf("fullPageOcr", "regionOcr")
     if (first.source !in ocrSources || second.source !in ocrSources ||
         first.recognitionPassId.isNullOrBlank() ||
         second.recognitionPassId.isNullOrBlank() ||
