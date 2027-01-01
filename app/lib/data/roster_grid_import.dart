@@ -1824,10 +1824,9 @@ class RosterGridImportParser {
     // Preserve explicit corrections made in the peer review dialog. A
     // decision is valid only for the exact pair, date and document evidence.
     final nameCounts = <String, int>{};
-    if (automatic) {
-      for (final row in table.rows) {
-        nameCounts.update(_peerNameKey(row.label), (n) => n + 1, ifAbsent: () => 1);
-      }
+    // Review mode changes which evidence is eligible, never who it identifies.
+    for (final row in table.rows) {
+      nameCounts.update(_peerNameKey(row.label), (n) => n + 1, ifAbsent: () => 1);
     }
     final hasNumber = RegExp(r'[0-9]');
     final results = <String, RosterAssociation>{};
@@ -1890,7 +1889,7 @@ class RosterGridImportParser {
         final other = lookup(otherCode, date.addDays(offset));
         // Distinguish assignment identity from the worker on this date.
         // A repeated name without a staff ID cannot authorize replacement.
-        final personKey = automatic && (row.staffId != null ||
+        final personKey = (row.staffId != null ||
             nameCounts[_peerNameKey(name)] == 1)
             ? sha256.convert(utf8.encode(jsonEncode([
                 employerKey, date.toString(), offset,

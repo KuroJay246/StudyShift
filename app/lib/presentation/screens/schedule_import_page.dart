@@ -4458,7 +4458,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
       if (recheck != null) {
         if (!mounted || !_rows.contains(recheck) || _loading || _saving ||
-            _step != _SmartImportStep.review) return;
+            _step != _SmartImportStep.review) {
+          return;
+        }
         final original = recheck.proposal.item;
         final matches = proposals.where((r) => r.decisionId == recheck.decisionId).toList();
         if (matches.length != 1 || matches.single.existing != null ||

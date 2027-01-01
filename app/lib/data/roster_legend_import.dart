@@ -170,6 +170,11 @@ class RosterLegendImportParser {
     if (pdf.assignmentDetails == scan.assignmentDetails) {
       return pdf.assignmentDetails;
     }
+    // Equality of two empty reference lists provides no corroboration.
+    // For text-only duties the geometry pass has already removed matching
+    // fused or clipped copies. A surviving word or punctuation change must
+    // stay visible in the unchecked proposal alongside the printed source.
+    if (pdf.flightIds.isEmpty) return null;
     final words = pdf.assignmentDetails.split(' ');
     final observed = scan.assignmentDetails.split(' ');
     var next = 0;

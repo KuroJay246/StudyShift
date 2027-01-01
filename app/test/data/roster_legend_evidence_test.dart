@@ -60,6 +60,22 @@ void main() {
     }
   });
 
+  test('a text-only duty keeps a qualifier between printed words for review', () {
+    final pdf = [
+      ...printed.take(3),
+      field('Dispatch', .38, .49),
+      field('Team', .65, .76),
+    ];
+    final result = parser.detectWithSelectableFallback(
+      mergedTokens: [...pdf, field('QA', .52, .59, scanned: true)],
+      selectableTokens: pdf,
+    );
+    expect(result.definitions.single.assignmentDetails, 'Dispatch QA Team');
+    expect(result.printedDefinitions.single.assignmentDetails, 'Dispatch Team');
+    expect(result.definitions.single.flightIds, isEmpty);
+    expect(result.scanDescriptions, isEmpty);
+  });
+
   test('interleaved noise does not remove a separate trailing duty column', () {
     final result = read([
       field('ew-', .52, .59, scanned: true),

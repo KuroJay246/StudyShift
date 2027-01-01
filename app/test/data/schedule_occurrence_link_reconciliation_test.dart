@@ -113,11 +113,36 @@ void main() {
         code: 'PM',
         employer: 'Synthetic workplace',
       );
+      // A source ID alone cannot authorize moving an occurrence to another
+      // employer. Even the earlier valid change must roll back.
+      await expectLater(
+        scheduleRepository.applyRosterImport(
+          eventItems: [
+            movedReplacement,
+            importedShift(
+              id: recurringId,
+              date: recurringStart,
+              code: 'A2',
+              employer: 'Revised synthetic workplace',
+            ),
+          ],
+          coworkerUpdates: const [],
+          replaceExisting: true,
+        ),
+        throwsA(isA<FormatException>().having(
+          (error) => error.message, 'reason', contains('different employer'),
+        )),
+      );
+      expect(await coworkerRepository.getAll(), hasLength(4));
+      final original = await scheduleRepository.getItems();
+      expect(original.singleWhere((item) => item.id == movedId).startDate, movedDate);
+      expect(original.singleWhere((item) => item.id == recurringId).code, 'A1');
+
       final recurringReplacement = importedShift(
         id: recurringId,
         date: recurringStart,
         code: 'A2',
-        employer: 'Revised synthetic workplace',
+        employer: 'Synthetic workplace',
         recurrence: WeeklyRecurrence(
           weekdays: const {DateTime.monday},
           until: retainedRecurringDate,
@@ -138,7 +163,7 @@ void main() {
       );
       expect(retainedRecurring.occurrenceDate, retainedRecurringDate);
       expect(retainedRecurring.rosterCode, 'A2');
-      expect(retainedRecurring.employerName, 'Revised synthetic workplace');
+      expect(retainedRecurring.employerName, 'Synthetic workplace');
       expect(retainedRecurring.coworkers, ['Retained recurring coworker']);
       expect(
         links.singleWhere((link) => link.shiftItemId == unrelatedId).coworkers,
