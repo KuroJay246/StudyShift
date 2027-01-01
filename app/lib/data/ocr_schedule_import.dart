@@ -20,14 +20,41 @@ class OcrScheduleImportParser {
     r'(?<!\d)(\d{1,2})\s*[/ -]\s*([A-Za-z]{3,9})\s*[/ -]\s*(\d{2}|20\d{2})(?!\d)',
   );
   static final _examTimePattern = RegExp(
-    r'(?<!\d)(\d{1,2}):([0-5]\d)\s*([AP])\.?\s*M\.?',
+    r'(?<![\d:])(\d{1,2}):(\d{2})(?:\s*([AP])\.?\s*M\.?)?(?![\d:])',
     caseSensitive: false,
   );
   static final _courseCodePattern = RegExp(r'\b[A-Z]{2,5}\s?\d{3,5}\b');
   static final _durationPattern = RegExp(
-    r'\b(\d{1,2})\s*(?:HRS?|HOURS?)\b',
+    r'(?<![\w.,/])(?:(\d{1,2})(?:\.(\d{1,2}))?\s*(?:HRS?|HOURS?)\b'
+    r'(?:\s+(?:AND\s+)?(\d{1,2})\s*(?:MINS?|MINUTES?)\b)?'
+    r'|(\d{1,3})\s*(?:MINS?|MINUTES?)\b)',
     caseSensitive: false,
   );
+
+  int? _examMinute(RegExpMatch time) {
+    final hour = int.parse(time[1]!);
+    final minute = int.parse(time[2]!);
+    if (minute >= 60) return null;
+    if (time[3] == null) {
+      if (hour > 23 || time[1]!.length != 2) return null;
+      return hour * 60 + minute;
+    }
+    if (hour < 1 || hour > 12) return null;
+    return ((hour % 12) + (time[3]!.toUpperCase() == 'P' ? 12 : 0)) * 60 +
+        minute;
+  }
+
+  int? _examDuration(RegExpMatch duration) {
+    if (duration[4] != null) return int.parse(duration[4]!);
+    final minutes = int.parse(duration[3] ?? '0');
+    final fraction = int.parse((duration[2] ?? '').padRight(2, '0')) * 60;
+    if (minutes >= 60 ||
+        fraction % 100 != 0 ||
+        (duration[2] != null && duration[3] != null)) {
+      return null;
+    }
+    return int.parse(duration[1]!) * 60 + minutes + fraction ~/ 100;
+  }
 
   Future<ScheduleImportPreview> parse({
     required String text,
@@ -69,6 +96,9 @@ class OcrScheduleImportParser {
           }
           continue;
         }
+        // An ambiguous exam must never fall through as a personal event.
+        uncertainLines++;
+        continue;
       }
       final dates = _datePattern.allMatches(line).toList();
       final times = _timePattern.allMatches(line).toList();
@@ -145,7 +175,10 @@ class OcrScheduleImportParser {
               ScheduleImportNotice(
                 [
                   if (uncertainLines > 0)
-                    '$uncertainLines line${uncertainLines == 1 ? '' : 's'} need manual review. Only lines with one ISO date and exactly two clear 24-hour times were drafted.',
+                    if (examTimetable)
+                      '$uncertainLines ${uncertainLines == 1 ? 'line needs' : 'lines need'} manual review. Check the exam date, course code, start time and end time or duration.'
+                    else
+                      '$uncertainLines line${uncertainLines == 1 ? '' : 's'} need manual review. Only lines with one ISO date and exactly two clear 24-hour times were drafted.',
                   if (overflowLines > 0)
                     '$overflowLines additional clear row${overflowLines == 1 ? '' : 's'} exceeded the 300-event review limit and were not drafted.',
                   if (truncatedLines) 'OCR reached the 5,000-line review limit. Remaining text was not checked; review the rest manually.',
@@ -251,20 +284,18 @@ class OcrScheduleImportParser {
     required DateTime importedAt,
   }) {
     final dates = _examDatePattern.allMatches(line).toList();
-    final times = _examTimePattern.allMatches(line).toList();
-    final codes = _courseCodePattern.allMatches(line).toList();
-    final durations = _durationPattern.allMatches(line).toList();
-    if (dates.length != 1 ||
-        times.length != 1 ||
-        codes.length != 1 ||
-        durations.length != 1) {
-      return null;
-    }
-
-    final dateMatch = dates.single;
-    final month = _monthNumber(dateMatch.group(2)!);
-    final day = int.parse(dateMatch.group(1)!);
-    final yearText = dateMatch.group(3)!;
+    final isoDates = _datePattern.allMatches(line).toList();
+    if (dates.length + isoDates.length != 1) return null;
+    final dateMatch = dates.isEmpty ? isoDates.single : dates.single;
+    final yearText = dates.isEmpty
+        ? dateMatch[1]!.substring(0, 4)
+        : dateMatch[3]!;
+    final month = dates.isEmpty
+        ? int.parse(dateMatch[1]!.substring(5, 7))
+        : _monthNumber(dateMatch[2]!);
+    final day = int.parse(
+      dates.isEmpty ? dateMatch[1]!.substring(8) : dateMatch[1]!,
+    );
     final year = yearText.length == 2
         ? 2000 + int.parse(yearText)
         : int.parse(yearText);
@@ -274,27 +305,53 @@ class OcrScheduleImportParser {
       return null;
     }
 
-    final time = times.single;
-    final hour12 = int.parse(time.group(1)!);
-    if (hour12 < 1 || hour12 > 12) return null;
-    final isPm = time.group(3)!.toUpperCase() == 'P';
-    final startMinute =
-        ((hour12 % 12) + (isPm ? 12 : 0)) * 60 + int.parse(time.group(2)!);
-    final durationMinutes = int.parse(durations.single.group(1)!) * 60;
-    if (durationMinutes < 30 || durationMinutes > 12 * 60) return null;
+    // Remove the date first so an uppercase month and year cannot be
+    // mistaken for a second course identifier.
+    final row = line.replaceRange(dateMatch.start, dateMatch.end, ' ');
+    final times = _examTimePattern.allMatches(row).toList();
+    final codes = _courseCodePattern.allMatches(row).toList();
+    final durations = _durationPattern.allMatches(row).toList();
+    if (times.isEmpty ||
+        times.length > 2 ||
+        codes.length != 1 ||
+        durations.length > 1) {
+      return null;
+    }
+    final startMinute = _examMinute(times.first);
+    if (startMinute == null) return null;
+    final stated = durations.isEmpty ? null : _examDuration(durations.single);
+    if (durations.isNotEmpty && stated == null) return null;
+    int? durationMinutes = stated;
+    if (times.length == 2) {
+      final end = _examMinute(times.last);
+      final gap = row
+          .substring(times.first.end, times.last.start)
+          .trim()
+          .toLowerCase();
+      if (end == null ||
+          end <= startMinute ||
+          (times.first[3] == null) != (times.last[3] == null) ||
+          !const {'-', '\u2013', '\u2014', 'to'}.contains(gap)) {
+        return null;
+      }
+      durationMinutes = end - startMinute;
+      if (stated != null && stated != durationMinutes) return null;
+    }
+    if (durationMinutes == null ||
+        durationMinutes < 30 ||
+        durationMinutes > 12 * 60) {
+      return null;
+    }
     final endEpochMinute = startMinute + durationMinutes;
-
-    final codeMatch = codes.single;
-    final code = codeMatch
-        .group(0)!
-        .replaceAll(RegExp(r'\s+'), '')
-        .toUpperCase();
-    final title = line
-        .replaceAll(dateMatch.group(0)!, ' ')
-        .replaceAll(time.group(0)!, ' ')
-        .replaceAll(codeMatch.group(0)!, ' ')
-        .replaceAll(durations.single.group(0)!, ' ')
-        .replaceAll(RegExp(r'^[\s,;|–—-]+|[\s,;|–—-]+$'), '')
+    final code = codes.single[0]!.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    final title = row
+        .replaceRange(times.first.start, times.last.end, ' ')
+        .replaceAll(_courseCodePattern, ' ')
+        .replaceAll(_durationPattern, ' ')
+        .replaceAll(
+          RegExp(r'^[\s,;|\u2013\u2014-]+|[\s,;|\u2013\u2014-]+$'),
+          '',
+        )
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (title.length < 2) return null;
@@ -335,20 +392,19 @@ class OcrScheduleImportParser {
     );
   }
 
-  int? _monthNumber(String value) =>
-      switch (value.toLowerCase().substring(0, 3)) {
-        'jan' => 1,
-        'feb' => 2,
-        'mar' => 3,
-        'apr' => 4,
-        'may' => 5,
-        'jun' => 6,
-        'jul' => 7,
-        'aug' => 8,
-        'sep' => 9,
-        'oct' => 10,
-        'nov' => 11,
-        'dec' => 12,
-        _ => null,
-      };
+  int? _monthNumber(String value) => switch (value.toLowerCase()) {
+    'jan' || 'january' => 1,
+    'feb' || 'february' => 2,
+    'mar' || 'march' => 3,
+    'apr' || 'april' => 4,
+    'may' => 5,
+    'jun' || 'june' => 6,
+    'jul' || 'july' => 7,
+    'aug' || 'august' => 8,
+    'sep' || 'september' || 'sept' => 9,
+    'oct' || 'october' => 10,
+    'nov' || 'november' => 11,
+    'dec' || 'december' => 12,
+    _ => null,
+  };
 }

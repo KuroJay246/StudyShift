@@ -78,6 +78,57 @@ Nov 11, 2026 unclear roster line
     );
   });
 
+  test(
+    'exam clock ranges preserve precise minutes and a stated duration',
+    () async {
+      final preview = await parser.parse(
+        text: '''7 MAR 2032 17:10-18:40 SCI321 Applied physics
+2032-03-08 17:10 SCI322 Mechanics 1 HR 30 MIN
+9 March 2032 5:10 PM SCI323 Dynamics 1.5 HOURS
+10 March 2032 05:10 PM to 06:40 PM SCI324 Materials 90 minutes''',
+        sourceName: 'exams.pdf',
+        timeZoneId: 'UTC',
+        examTimetable: true,
+      );
+      expect(preview.proposals, hasLength(4));
+      for (final (index, proposal) in preview.proposals.indexed) {
+        final item = proposal.item;
+        expect(item.deadlineType, DeadlineType.examination);
+        expect(item.code, 'SCI${321 + index}');
+        expect(item.startDate, CivilDate(2032, 3, 7 + index));
+        expect(item.intervals.single.startMinute, 17 * 60 + 10);
+        expect(item.intervals.single.endMinute, 18 * 60 + 40);
+        expect(item.importProvenance!.sourceText, contains(item.code!));
+      }
+      expect(preview.proposals[1].item.title, 'Mechanics');
+    },
+  );
+
+  test(
+    'exam times with missing or conflicting evidence stay in review',
+    () async {
+      final preview = await parser.parse(
+        text: '''2032-03-07 17:10 SCI321 Physics
+2032-03-07 17:10-18:40 SCI321 Physics 2 HOURS
+7 March 2032 5:10 PM SCI321 Physics 1 HR 90 MIN
+7 March 2032 5:10 PM SCI321 Physics 1/2 HR
+7 March 2032 5:10 PM SCI321 Physics 1 HR additional 18:10
+7 March 2032 5:10 PM SCI321 Physics 1 HR 30 MIN 20 MIN
+7 March 2032 17:10-6:40 PM SCI321 Physics
+7 Marker 2032 5:10 PM SCI321 Physics 1 HR
+2032-03-07 17:10-18:40 SCI321 SCI322 Physics''',
+        sourceName: 'exams.pdf',
+        timeZoneId: 'UTC',
+        examTimetable: true,
+      );
+      expect(preview.proposals, isEmpty);
+      expect(
+        preview.notices.single.message,
+        contains('9 lines need manual review'),
+      );
+    },
+  );
+
   test('does not reinterpret generic OCR as an exam timetable', () async {
     final preview = await parser.parse(
       text: '4/Dec/26 9:00 A.M. BIOL1100 Introductory Biology 2 HRS',
