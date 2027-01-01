@@ -88,7 +88,10 @@ void main() {
       expect(find.textContaining('Meal allowance received'), findsOneWidget);
       expect(find.text('Synthetic double'), findsOneWidget);
       expect(find.textContaining('Double day'), findsOneWidget);
-      expect(find.textContaining('Worked: 2h'), findsOneWidget);
+      // Completion without a timer is a roster estimate, never tracked work.
+      expect(find.textContaining('Estimated: 2h'), findsOneWidget);
+      expect(find.textContaining('Tracked: 2h'), findsNothing);
+      expect(find.textContaining('Worked: 2h'), findsNothing);
       expect(
         find.textContaining('Double day: 2h × 2 = 4h at regular pay'),
         findsOneWidget,
