@@ -2810,15 +2810,20 @@ class RosterGridImportParser {
         low--;
       }
       final band = anchors[low];
-      if (token.bottom <= band.top || token.top >= band.bottom ||
-          token.centerY < band.top || token.centerY > band.bottom) {
+      final spansAnother = (low > 0 && token.top <= anchors[low - 1].y) ||
+          (low + 1 < anchors.length && token.bottom >= anchors[low + 1].y);
+      // A tall OCR box may centre just beyond the printed glyphs but still
+      // enclose exactly one printed baseline. Keep it on that row, without
+      // treating ambiguous readings or multi-row boxes as confirmation.
+      final coversOne = !spansAnother &&
+          token.geometryOrigin == RecognitionGeometryOrigin.ocrElementBounds &&
+          token.top < band.y && token.bottom > band.y;
+      if (!coversOne && (token.bottom <= band.top || token.top >= band.bottom ||
+          token.centerY < band.top || token.centerY > band.bottom)) {
         remaining.add(token);
         continue;
       }
-      if ((low > 0 && token.top <= anchors[low - 1].y) ||
-          (low + 1 < anchors.length && token.bottom >= anchors[low + 1].y)) {
-        spanning.add(token);
-      }
+      if (spansAnother) spanning.add(token);
       band.line.add(token);
     }
     // Retain OCR-only rows and uncaptioned sections for the normal review
@@ -2935,12 +2940,13 @@ class RosterGridImportParser {
             (token) => token.centerX <= firstDateBoundary && !isIdToken(token),
           )
           .toList(growable: false);
-      final label = _rowLabel(nameTokens);
+      final readings = _nameReadings(nameTokens);
+      final label = _rowLabel(readings);
       final markers = _rowMarkers(nameTokens);
       if (_isRosterReferenceSection(label)) break;
       if (_isStaffColumnHeading(label)) continue;
       final looksLikeHeaderLabel =
-          label.length < 2 || _hasRepeatedNameComponent(nameTokens);
+          label.length < 2 || _hasRepeatedNameComponent(readings);
       // A vertical grid rule outside the printed name is not a letter.
       // Preserve it in the evidence and never suppress overlapping readings.
       final printedNames = nameTokens.where((t) =>
@@ -2960,7 +2966,7 @@ class RosterGridImportParser {
       final labelNeedsReview =
           looksLikeHeaderLabel ||
           hasLowConfidenceOcrName || nameTokens.any(spanning.contains) ||
-          _hasAmbiguousNameReading(nameTokens);
+          _hasAmbiguousNameReading(readings);
       // ML Kit groups a whole horizontal line together. A name-like token
       // inside date columns can be a second side-by-side staff row, so keep
       // every code on that line unresolved instead of assigning it to the
@@ -3088,7 +3094,7 @@ class RosterGridImportParser {
         final immutableNameObservations = List<OcrTextToken>.unmodifiable(
           band == null ? nameTokens : [...nameTokens, ...row.where(isIdToken)],
         );
-        final nameConflicts = _nameConflictGroups(nameTokens);
+        final nameConflicts = _nameConflictGroups(readings);
         result.add(
           RosterGridRow(
             label: label.length < 2
@@ -3262,6 +3268,26 @@ class RosterGridImportParser {
     String q(double value) => (value * 100000).round().toString();
     final key = '$page:${q(top)}:${q(bottom)}:${q(left)}:${q(right)}';
     return 'row-${sha256.convert(utf8.encode(key)).toString().substring(0, 24)}';
+  }
+
+  // OCR can return a single full-name box over several printed words.
+  // Compare like units before checking for contradictory spellings. The
+  // original tokens still drive confidence, provenance and review expiry.
+  List<OcrTextToken> _nameReadings(List<OcrTextToken> tokens) {
+    final printed = tokens.where((t) =>
+        t.source == RecognitionSource.pdfText &&
+        t.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds)
+        .toList();
+    if (printed.length < 2 || printed.length == tokens.length) return tokens;
+    final phrase = printed.map((t) => t.text.trim()).join(' ');
+    return tokens.where((t) =>
+        (t.source != RecognitionSource.fullPageOcr &&
+            t.source != RecognitionSource.regionOcr) ||
+        t.geometryOrigin != RecognitionGeometryOrigin.ocrElementBounds ||
+        t.text.trim().replaceAll(RegExp(r'\s+'), ' ') != phrase ||
+        !printed.every((word) =>
+            t.page == word.page && _samePrintedWordRegion(word, t)))
+        .toList(growable: false);
   }
 
   List<RosterNameConflictGroup> _nameConflictGroups(List<OcrTextToken> tokens) {

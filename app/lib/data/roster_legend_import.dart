@@ -79,20 +79,28 @@ class RosterLegendImportParser {
     final recovered = <WorkCodeLegend>[];
     for (final entry in printed.definitions) {
       final variants = byCode[entry.code];
-      if (variants != null && printedCounts[entry.code] == 1 &&
+      if (variants != null &&
+          printedCounts[entry.code] == 1 &&
           entry.timeWindows.isNotEmpty &&
-          entry.assignmentDetails.trim().isNotEmpty &&
-          variants.every((candidate) =>
-              _sameField(anchors[entry]!, anchors[candidate]!) &&
-              _samePrintedRow(entry, candidate))) {
+          entry.assignmentDetails.trim().isNotEmpty) {
+        final reconciled = {
+          for (final candidate in variants)
+            _sameField(anchors[entry]!, anchors[candidate]!)
+                ? _printedRowDetails(entry, candidate)
+                : null,
+        };
         final alternatives = {
           for (final variant in variants)
             if (variant.assignmentDetails != entry.assignmentDetails)
               variant.assignmentDetails,
         };
-        if (alternatives.isNotEmpty) {
+        if (reconciled.length == 1 &&
+            reconciled.single != null &&
+            alternatives.isNotEmpty) {
           scans[entry.code] = List.unmodifiable(alternatives);
-          canonical[entry.code] = entry;
+          canonical[entry.code] = entry.copyWith(
+            assignmentDetails: reconciled.single,
+          );
           continue;
         }
       }
@@ -138,30 +146,47 @@ class RosterLegendImportParser {
     );
   }
 
-  bool _samePrintedRow(WorkCodeLegend pdf, WorkCodeLegend scan) {
+  String? _printedRowDetails(WorkCodeLegend pdf, WorkCodeLegend scan) {
     if (pdf.employer != scan.employer ||
         pdf.assignmentRole != scan.assignmentRole ||
-        pdf.timeWindows.length != scan.timeWindows.length ||
-        pdf.flightIds.length != scan.flightIds.length) {
-      return false;
+        pdf.timeWindows.length != scan.timeWindows.length) {
+      return null;
     }
     for (final (i, window) in pdf.timeWindows.indexed) {
-      if (scan.timeWindows[i] != window) return false;
+      if (scan.timeWindows[i] != window) return null;
     }
+    // A scan can fuse several distinct printed references into one token.
+    // Require an exact, ordered character match for a reference-only field.
+    // Preserve punctuation, leading zeros and the raw scan for review.
+    if (pdf.flightIds.length > 1 &&
+        pdf.assignmentDetails == pdf.flightIds.join(' ') &&
+        scan.assignmentDetails == pdf.flightIds.join()) {
+      return pdf.assignmentDetails;
+    }
+    if (pdf.flightIds.length != scan.flightIds.length) return null;
     for (final (i, reference) in pdf.flightIds.indexed) {
-      if (scan.flightIds[i] != reference) return false;
+      if (scan.flightIds[i] != reference) return null;
     }
-    if (pdf.assignmentDetails == scan.assignmentDetails) return true;
+    if (pdf.assignmentDetails == scan.assignmentDetails) {
+      return pdf.assignmentDetails;
+    }
     final words = pdf.assignmentDetails.split(' ');
     final observed = scan.assignmentDetails.split(' ');
     var next = 0;
     for (final word in words) {
       final found = observed.indexOf(word, next);
-      if (found < 0) return false;
+      if (found < 0) return null;
+      // A punctuated identifier can be absent from flightIds. Never
+      // downgrade an additional numeric field to decorative OCR noise.
+      for (var i = next; i < found; i++) {
+        if (RegExp(r'\d').hasMatch(observed[i])) return null;
+      }
       next = found + 1;
     }
-    // A separate field after the text may contribute a genuine new column.
-    return next > words.length;
+    if (next == words.length) return null;
+    // Only the interleaved observations are competing evidence. A separate
+    // trailing assignment column remains part of the unchecked proposal.
+    return [pdf.assignmentDetails, ...observed.skip(next)].join(' ');
   }
 
   static const _otherSectionHeadings = {
