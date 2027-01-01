@@ -777,6 +777,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   final ExpansibleController _issuesReviewController = ExpansibleController();
   final ExpansibleController _rosterDateReviewController =
       ExpansibleController();
+  final _staffSearchFocus = FocusNode(debugLabel: 'Roster staff search');
   final TextEditingController _rosterStaffSearchController =
       TextEditingController();
   bool _showAllRosterStaffRows = false;
@@ -1622,24 +1623,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
         textLayerPages = textLayer?.pageCount;
         selectablePdfTokens = textLayer?.tokens ?? const [];
-        if (textLayer != null && textLayer.textOnlyPageObjects) {
-          inspection = await inspectPositionedRoster(
-            textLayer.tokens,
-            textOnlyPageCount: textLayer.pageCount,
-          );
+        if (textLayer != null) {
+          inspection = await inspectNativePdfRoster(textLayer);
           if (!mounted || _processingCancelRequested) {
             await _fileBridge.discardSelectedOcr();
             return;
           }
         }
-        final completeTextOnlyRoster = inspection != null;
-        // A PDF that fails the complete text-only gate may contain raster
-        // cells or visual fill evidence. A convincing text grid alone must
-        // not suppress its native visual cross-check.
-        forceVisualVerification = !completeTextOnlyRoster;
-        if (completeTextOnlyRoster) {
-          // The native picker retains the selected URI for OCR. Release it
-          // even when the all-text PDF needs no visual recognition pass.
+        forceVisualVerification = inspection == null;
+        if (!forceVisualVerification) {
           await _fileBridge.discardSelectedOcr();
         }
         selected = textLayer == null
@@ -1650,7 +1642,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 ocrTokens: textLayer.tokens,
                 // Selectable text may coexist with image-only table cells or
                 // pages. Keep the retained document URI for a local OCR pass.
-                requiresOcr: !completeTextOnlyRoster,
+                requiresOcr: forceVisualVerification,
               );
       }
       if (selected.requiresOcr) {
@@ -7226,7 +7218,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final currentTable = detection.candidates[_selectedRosterTable];
     if (rowIndex < 0 || rowIndex >= currentTable.rows.length) return;
     // Prevent search from reclaiming the keyboard when the dialog closes.
-    FocusScope.of(context).unfocus();
+    _staffSearchFocus.unfocus();
     final rowToCorrect = currentTable.rows[rowIndex];
     final alternatives = rowToCorrect.nameConflicts
         .expand((conflict) => conflict.alternatives)
@@ -7488,12 +7480,25 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
     }
-    FocusScope.of(context).unfocus();
+    _staffSearchFocus.unfocus();
     final approved = await showDialog<bool>(
       context: context,
       builder: (dialog) => StatefulBuilder(
         builder: (context, refresh) => AlertDialog(
-          title: const Text('Review PDF coworkers'),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Review PDF coworkers'),
+              if (options.isNotEmpty)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    '${checked.length} selected · ${options.length} dated matches',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+            ],
+          ),
           content: SizedBox(
             width: 440,
             child: ListView.builder(
@@ -7620,6 +7625,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             TextField(
               key: const ValueKey('roster-staff-search'),
               controller: _rosterStaffSearchController,
+              focusNode: _staffSearchFocus,
+              onTapOutside: (_) => _staffSearchFocus.unfocus(),
               decoration: InputDecoration(
                 prefixIcon: Icon(Icons.search),
                 labelText: 'Search names',
@@ -7676,7 +7683,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   child: Text(
                     '$unreviewedPeers unreviewed ${unreviewedPeers == 1 ? 'row' : 'rows'} '
                     'excluded from automatic coworker matching. '
-                    '${canReviewPeers ? "Use Review PDF coworkers for dated matches. " : ""}'
+                    '${canReviewPeers && !selectedRowNeedsReview ? "Use Review PDF coworkers for dated matches. " : ""}'
                     'Use the pencil to correct a name without changing your selection.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
@@ -9818,6 +9825,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _processingTimer?.cancel();
     if (_draftReady && _hasStagedImport) unawaited(_persistDraft());
     _employeeSearch.dispose();
+    _staffSearchFocus.dispose();
     _rosterStaffSearchController.dispose();
     _reviewScrollController.dispose();
     super.dispose();

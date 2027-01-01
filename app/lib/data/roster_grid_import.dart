@@ -75,7 +75,19 @@ bool canUseTextOnlyRosterFastPath({
 }
 
 /// The caller must separately verify that all page objects are text.
-bool isCompleteRosterGrid(RosterGridDetection detection, int pageCount) {
+bool isCompleteRosterGrid(RosterGridDetection detection, int pageCount) =>
+    hasPositionedRosterCoverage(detection, pageCount) &&
+    detection.candidates.every(
+      (table) => table.rows.every(
+        (row) =>
+            !row.labelNeedsReview &&
+            row.cells.every((cell) => cell.resolvedReading != null),
+      ),
+    );
+
+/// Geometry coverage is independent of approval. A blank or shaded cell on a
+/// verified native page stays in review without inventing a second reading.
+bool hasPositionedRosterCoverage(RosterGridDetection detection, int pageCount) {
   if (pageCount < 1) return false;
   final tables = detection.candidates;
   if (tables.length != pageCount) {
@@ -94,10 +106,8 @@ bool isCompleteRosterGrid(RosterGridDetection detection, int pageCount) {
         !table.columns.any((column) => column.needsDateConfirmation) &&
         table.rows.every(
           (row) =>
-              !row.labelNeedsReview &&
               row.label.trim().isNotEmpty &&
-              row.cells.length == table.columns.length &&
-              row.cells.every((cell) => cell.resolvedReading != null),
+              row.cells.length == table.columns.length,
         ),
   );
 }

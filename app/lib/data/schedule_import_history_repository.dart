@@ -26,7 +26,7 @@ extension ScheduleImportSourceTypeLabel on ScheduleImportSourceType {
   /// Increment this source-specific value when its parser's output contract
   /// changes in a way that affects reviewed or saved imports.
   String get parserVersion => switch (this) {
-    ScheduleImportSourceType.pdfOcr ||
+    ScheduleImportSourceType.pdfOcr => '3',
     ScheduleImportSourceType.imageOcr ||
     ScheduleImportSourceType.batch => '2',
     _ => '1',

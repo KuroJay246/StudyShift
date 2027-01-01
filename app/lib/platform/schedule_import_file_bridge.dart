@@ -197,37 +197,6 @@ class ScheduleImportFileBridge {
     return ImportedCalendarFile(name: name, bytes: bytes);
   }
 
-  Future<ImportedCalendarFile?> openOcrImport({
-    bool rosterTable = false,
-  }) async {
-    if (kIsWeb) {
-      throw const FormatException(
-        'PDF and image recognition is not available in the browser preview. Choose an ICS, CSV, or XLSX file instead.',
-      );
-    }
-    final selected = await _channel.invokeMapMethod<String, Object?>(
-      'openOcrImport',
-      {'rosterTable': rosterTable},
-    );
-    if (selected == null) return null;
-    final name = selected['name'];
-    final text = selected['text'];
-    final encodedTokens = selected['tokens'];
-    if (name is! String || text is! String || text.trim().isEmpty) {
-      throw const FormatException('No readable schedule text was found.');
-    }
-    return ImportedCalendarFile(
-      name: name,
-      extractedText: text,
-      visualVerificationIncomplete:
-          selected['visualVerificationIncomplete'] == true,
-      ocrTokens: _decodeOcrTokens(
-        encodedTokens,
-        extractionId: _extractionId(selected),
-      ),
-    );
-  }
-
   String _extractionId(Map<String, Object?> source) {
     final provided = source['extractionId'];
     return provided is String && provided.trim().isNotEmpty

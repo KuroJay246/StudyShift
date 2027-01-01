@@ -5361,6 +5361,7 @@ Taylor Reed
     WidgetTester tester, {
     required bool conflict,
     bool hybrid = false,
+    bool checkPeerFocus = false,
     bool sameTimeDepartments = false,
     String? alternateHours,
     bool savedEvening = false,
@@ -5574,6 +5575,12 @@ Taylor Reed
     await tester.pumpAndSettle();
     await selectRosterStaffRow(tester, 'Synthetic employee');
     if (hybrid && includePeer) {
+      final search = find.byKey(const ValueKey('roster-staff-search'));
+      if (checkPeerFocus) {
+        await tester.showKeyboard(search);
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isTrue);
+      }
       final peers = find.text('Review PDF coworkers');
       await tester.ensureVisible(peers);
       await tester.tap(peers);
@@ -5582,12 +5589,26 @@ Taylor Reed
       expect(tester.widget<CheckboxListTile>(peer).value, isFalse);
       await tester.tap(peer);
       await tester.pumpAndSettle();
+      if (checkPeerFocus) {
+        expect(find.textContaining('1 selected'), findsOneWidget);
+      }
       await tester.tap(find.text('Apply choices'));
       await tester.pumpAndSettle();
+      if (checkPeerFocus) {
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(tester.widget<TextField>(search).controller!.text, 'Synthetic employee');
+      }
     }
     await showBuildRosterReview(tester);
     return database;
   }
+
+  testWidgets('PDF peer review keeps the search and dismisses the keyboard', (tester) async {
+    await reviewQ7Roster(
+      tester, conflict: false, firstDayOff: true, hybrid: true,
+      includePeer: true, checkPeerFocus: true,
+    );
+  });
 
   testWidgets('correcting a legend updates the new shift intervals', (
     tester,

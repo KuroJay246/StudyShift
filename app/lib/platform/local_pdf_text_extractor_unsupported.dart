@@ -8,12 +8,14 @@ class PdfTextLayerDocument {
     required this.tokens,
     required this.pageCount,
     required this.textOnlyPageObjects,
+    this.hasNativeTableEvidence = false,
   });
 
   final String text;
   final List<OcrTextToken> tokens;
   final int pageCount;
   final bool textOnlyPageObjects;
+  final bool hasNativeTableEvidence;
 }
 
 /// Combines selectable PDF text and OCR observations without discarding

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../domain/supervisor_roster_parser.dart';
+import '../platform/local_pdf_text_extractor.dart';
 import 'csv_schedule_import.dart';
 import 'roster_grid_import.dart';
 import 'roster_legend_import.dart';
@@ -22,6 +23,22 @@ typedef PositionedRosterInspection = ({
   RosterGridDetection matrix,
   RosterLegendDetection legend,
 });
+
+/// A hybrid page or unknown artwork always requires visual verification.
+Future<PositionedRosterInspection?> inspectNativePdfRoster(
+  PdfTextLayerDocument doc,
+) async {
+  if (!doc.hasNativeTableEvidence ||
+      doc.tokens.any((token) => token.source != RecognitionSource.pdfText)) {
+    return null;
+  }
+  final result = await inspectPositionedRoster(doc.tokens);
+  if (result == null ||
+      !hasPositionedRosterCoverage(result.matrix, doc.pageCount)) {
+    return null;
+  }
+  return result;
+}
 
 /// For a verified text-only PDF, return null if even one page needs a
 /// visual cross-check. Never use a manual recovery table to skip OCR.

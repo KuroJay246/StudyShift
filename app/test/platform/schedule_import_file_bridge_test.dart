@@ -12,25 +12,30 @@ void main() {
   const channel = MethodChannel('app.shiftstudy/import');
   const bridge = ScheduleImportFileBridge();
 
-  test('selected PDF requests native visual verification when required', () async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'extractSelectedOcr');
-          expect(call.arguments, {'forceVisualVerification': true});
-          return {
-            'name': 'synthetic-roster.pdf',
-            'text': 'Synthetic schedule',
-            'tokens': '[]',
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
+  test(
+    'selected PDF requests native visual verification when required',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            expect(call.method, 'extractSelectedOcr');
+            expect(call.arguments, {'forceVisualVerification': true});
+            return {
+              'name': 'synthetic-roster.pdf',
+              'text': 'Synthetic schedule',
+              'tokens': '[]',
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
 
-    final result = await bridge.extractSelectedOcr(forceVisualVerification: true);
-    expect(result.extractedText, 'Synthetic schedule');
-  });
+      final result = await bridge.extractSelectedOcr(
+        forceVisualVerification: true,
+      );
+      expect(result.extractedText, 'Synthetic schedule');
+    },
+  );
 
   test('browser import policy permits structured local formats only', () {
     expect(
@@ -64,7 +69,7 @@ void main() {
     () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-            expect(call.method, 'openOcrImport');
+            expect(call.method, 'extractSelectedOcr');
             return {
               'name': 'synthetic-roster.pdf',
               'text': 'Synthetic schedule',
@@ -87,7 +92,7 @@ void main() {
       );
 
       await expectLater(
-        bridge.openOcrImport(rosterTable: true),
+        bridge.extractSelectedOcr(),
         throwsA(isA<FormatException>()),
       );
     },
@@ -96,7 +101,7 @@ void main() {
   test('marks decoded observations as local OCR source', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'openOcrImport');
+          expect(call.method, 'extractSelectedOcr');
           return {
             'name': 'synthetic-roster.pdf',
             'text': 'Synthetic schedule',
@@ -117,15 +122,15 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    final file = await bridge.openOcrImport(rosterTable: true);
+    final file = await bridge.extractSelectedOcr();
 
-    expect(file?.ocrTokens.single.source, RecognitionSource.fullPageOcr);
+    expect(file.ocrTokens.single.source, RecognitionSource.fullPageOcr);
   });
 
   test('preserves OCR confidence from the native token payload', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'openOcrImport');
+          expect(call.method, 'extractSelectedOcr');
           return {
             'name': 'synthetic-roster.pdf',
             'text': 'Synthetic schedule',
@@ -147,15 +152,15 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    final file = await bridge.openOcrImport(rosterTable: true);
+    final file = await bridge.extractSelectedOcr();
 
-    expect(file?.ocrTokens.single.confidence, .42);
+    expect(file.ocrTokens.single.confidence, .42);
   });
 
   test('retains incomplete visual verification status from Android', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'openOcrImport');
+          expect(call.method, 'extractSelectedOcr');
           return {
             'name': 'synthetic-roster.pdf',
             'text': 'Selectable roster text',
@@ -168,15 +173,15 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    final file = await bridge.openOcrImport(rosterTable: true);
+    final file = await bridge.extractSelectedOcr();
 
-    expect(file?.visualVerificationIncomplete, isTrue);
+    expect(file.visualVerificationIncomplete, isTrue);
   });
 
   test('keeps a conflicting native PDF and OCR code unresolved through roster selection', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'openOcrImport');
+          expect(call.method, 'extractSelectedOcr');
           return {
             'name': 'synthetic-conflicting-roster.pdf',
             'text': 'Synthetic roster with a code conflict',
@@ -287,8 +292,8 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    final imported = await bridge.openOcrImport(rosterTable: true);
-    final pdfReading = imported!.ocrTokens.singleWhere(
+    final imported = await bridge.extractSelectedOcr();
+    final pdfReading = imported.ocrTokens.singleWhere(
       (token) => token.observationId == 'pdf-a1-1',
     );
     final ocrReading = imported.ocrTokens.singleWhere(
@@ -331,7 +336,7 @@ void main() {
   test('decodes visual fill evidence without assigning it a meaning', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'openOcrImport');
+          expect(call.method, 'extractSelectedOcr');
           return {
             'name': 'synthetic-color-roster.pdf',
             'text': 'Synthetic roster',
@@ -365,8 +370,8 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    final file = await bridge.openOcrImport(rosterTable: true);
-    final region = file!.ocrTokens.single.visualRegions.single;
+    final file = await bridge.extractSelectedOcr();
+    final region = file.ocrTokens.single.visualRegions.single;
 
     expect(region.id, 'synthetic-page-0-fill-1');
     expect(region.argb, 4280461926);
@@ -382,7 +387,7 @@ void main() {
     () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-            expect(call.method, 'openOcrImport');
+            expect(call.method, 'extractSelectedOcr');
             return {
               'name': 'synthetic-roster.pdf',
               'text': 'Synthetic schedule',
@@ -404,8 +409,8 @@ void main() {
             .setMockMethodCallHandler(channel, null),
       );
 
-      final file = await bridge.openOcrImport(rosterTable: true);
-      final token = file!.ocrTokens.single;
+      final file = await bridge.extractSelectedOcr();
+      final token = file.ocrTokens.single;
 
       expect(token.observationId, 'native-run-123/page-0/mlkit-full-page/0');
       expect(token.recognitionPassId, 'mlkit-full-page');

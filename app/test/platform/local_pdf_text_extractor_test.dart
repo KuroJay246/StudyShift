@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
+import 'package:shift_study/data/roster_import_processing.dart';
 import 'package:shift_study/platform/local_pdf_text_extractor.dart';
 
 // Count source reads instead of relying on wall time or a particular machine.
@@ -22,6 +23,39 @@ class _CountedTokens extends UnmodifiableListView<OcrTextToken> {
 }
 
 void main() {
+  test('native roster preserves shaded cells without competing OCR', () async {
+    final doc = (await extractPdfTextLayer(
+      _syntheticDailyRosterPdf(artwork: '1 1 0 rg 139 673 25 12 re f'),
+    ))!;
+    expect(doc.textOnlyPageObjects, isFalse);
+    final inspection = await inspectNativePdfRoster(doc);
+    final table = inspection!.matrix.candidates.single;
+    expect(table.rows, hasLength(2));
+    final first = table.rows.first.cells.first;
+    expect(first.text, 'A01');
+    expect(first.visualFills.single.argb, 0xffffff00);
+    expect(first.requiresVisualReview, isTrue);
+    expect(first.resolvedReading, isNull);
+    final next = table.rows.first.cells[1];
+    // The fixture's next word crosses the inferred column boundary.
+    // It must stay reviewable for that reason alone.
+    expect(next.text, 'A02');
+    expect(next.requiresVisualReview, isFalse);
+    expect(next.hasUncertainColumn, isTrue);
+    expect(next.resolvedReading, isNull);
+  });
+  test(
+    'unrecognized artwork and incomplete dates keep visual verification',
+    () async {
+      for (final bytes in [
+        _syntheticDailyRosterPdf(artwork: '10 10 m 20 20 l 30 10 l h f'),
+        _syntheticDailyRosterPdf(missingHeaderDay: 4),
+      ]) {
+        final doc = (await extractPdfTextLayer(bytes))!;
+        expect(await inspectNativePdfRoster(doc), isNull);
+      }
+    },
+  );
   test('merges duplicate PDF and Android text without repeating the page', () {
     const selectableText =
         'SYNTHETIC STAFF ROSTER\nEMPLOYEE: QA TEST USER\nDATE SHIFT CODE';
@@ -900,6 +934,7 @@ Uint8List _syntheticRosterPdf({bool monthInHeaders = true}) {
 Uint8List _syntheticDailyRosterPdf({
   int? missingHeaderDay,
   bool vectorCell = false,
+  String artwork = '',
 }) {
   const pageWidth = 612.0;
   const firstDateX = 147.0;
@@ -935,7 +970,7 @@ Uint8List _syntheticDailyRosterPdf({
             return 'BT /F1 9 Tf 1 0 0 1 ${item.$1} ${item.$2} Tm ($escaped) Tj ET';
           })
           .join('\n') +
-      (vectorCell ? '\n0 0 10 10 re f' : '');
+      (vectorCell ? '\n0 0 10 10 re f' : '\n$artwork');
   final objects = <String>[
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',

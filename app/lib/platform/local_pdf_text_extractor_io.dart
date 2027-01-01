@@ -19,6 +19,7 @@ class PdfTextLayerDocument {
     required this.tokens,
     required this.pageCount,
     required this.textOnlyPageObjects,
+    this.hasNativeTableEvidence = false,
   });
 
   final String text;
@@ -28,6 +29,7 @@ class PdfTextLayerDocument {
   /// Every rendered page object is selectable text; no image, form, path or
   /// shading can contain an OCR-only roster cell or colour-coded instruction.
   final bool textOnlyPageObjects;
+  final bool hasNativeTableEvidence;
 }
 
 /// Combines selectable PDF text and OCR observations without discarding
@@ -432,6 +434,7 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
       final text = StringBuffer();
       final tokens = <OcrTextToken>[];
       var textOnlyPageObjects = true;
+      var native = true;
       for (var pageIndex = 0; pageIndex < pageCount; pageIndex++) {
         if (text.isNotEmpty) text.write('\n');
         text.write('--- Page ${pageIndex + 1} ---\n');
@@ -452,6 +455,13 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
           }
           final width = pdfium.FPDF_GetPageWidthF(page);
           final height = pdfium.FPDF_GetPageHeightF(page);
+          List<OcrVisualRegion>? fills;
+          try {
+            fills = _tableObjects(pdfium, page, pageIndex, width, height);
+          } on ArgumentError {
+            fills = null;
+          }
+          if (fills == null) native = false;
           final textPage = pdfium.FPDFText_LoadPage(page);
           if (textPage == ffi.nullptr) continue;
           try {
@@ -468,7 +478,10 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
             try {
               for (var index = 0; index < count; index++) {
                 final codePoint = pdfium.FPDFText_GetUnicode(textPage, index);
-                if (codePoint <= 0 || codePoint == 0xfffd) continue;
+                if (codePoint <= 0 || codePoint == 0xfffd) {
+                  native = false;
+                  continue;
+                }
                 final char = _characterFromCodePoint(codePoint);
                 text.write(char);
                 if (char.trim().isEmpty) {
@@ -486,6 +499,7 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
                     ) !=
                     0;
                 if (!hasBounds || width <= 0 || height <= 0) {
+                  native = false;
                   chars.add(_PdfCharacter(' '));
                   continue;
                 }
@@ -502,9 +516,16 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
             } finally {
               calloc.free(bounds);
             }
-            tokens.addAll(
-              _wordTokens(chars, pageIndex, extractionId: extractionId),
-            );
+            final words = _wordTokens(
+              chars,
+              pageIndex,
+              extractionId: extractionId,
+            ).toList();
+            if (words.isEmpty) native = false;
+            if (words.isNotEmpty && fills != null && fills.isNotEmpty) {
+              words[0] = words.first.copyWith(visualRegions: fills);
+            }
+            tokens.addAll(words);
           } finally {
             pdfium.FPDFText_ClosePage(textPage);
           }
@@ -519,6 +540,7 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
         tokens: List.unmodifiable(tokens),
         pageCount: pageCount,
         textOnlyPageObjects: textOnlyPageObjects,
+        hasNativeTableEvidence: native,
       );
     });
 
@@ -604,3 +626,108 @@ class _PdfCharacter {
   final double? right;
   final double? bottom;
 }
+
+// Only skip raster recognition when all visible objects are ordinary text
+// or axis-aligned table rectangles. Keep the latter as review evidence.
+List<OcrVisualRegion>? _tableObjects(
+  PDFium api,
+  FPDF_PAGE page,
+  int index,
+  double width,
+  double height,
+) => using((arena) {
+  final count = api.FPDFPage_CountObjects(page);
+  if (count <= 0 ||
+      count > 20000 ||
+      width <= 0 ||
+      height <= 0 ||
+      api.FPDFPage_GetRotation(page) != 0 ||
+      api.FPDFPage_GetAnnotCount(page) != 0) {
+    return null;
+  }
+  final matrix = arena<FS_MATRIX>();
+  final point = arena<ffi.Float>(2);
+  final rgba = arena<ffi.UnsignedInt>(4);
+  final regions = <OcrVisualRegion>[];
+  var remaining = 80000;
+  for (var i = 0; i < count; i++) {
+    final obj = api.FPDFPage_GetObject(page, i);
+    if (obj == ffi.nullptr) return null;
+    final type = api.FPDFPageObj_GetType(obj);
+    if (type == 1) {
+      if (api.FPDFTextObj_GetTextRenderMode(obj).value != 0) return null;
+      continue;
+    }
+    if (type != 2 ||
+        api.FPDFPageObj_GetMatrix(obj, matrix) == 0 ||
+        api.FPDFPageObj_GetFillColor(obj, rgba, rgba + 1, rgba + 2, rgba + 3) ==
+            0 ||
+        rgba[3] != 255) {
+      return null;
+    }
+    final n = api.FPDFPath_CountSegments(obj);
+    remaining -= n;
+    if (n < 4 || remaining < 0) return null;
+    final corners = <(double, double)>[];
+    bool rectangle() {
+      if (corners.length == 5 && corners.last == corners.first) {
+        corners.removeLast();
+      }
+      if (corners.length != 4 || corners.toSet().length != 4) return false;
+      for (var j = 0; j < 4; j++) {
+        final a = corners[j], b = corners[(j + 1) % 4];
+        if (a.$1 != b.$1 && a.$2 != b.$2) return false;
+      }
+      final a = corners.first, b = corners[2];
+      final w = (a.$1 - b.$1).abs(), h = (a.$2 - b.$2).abs();
+      if (w < 1 ||
+          h < 1 ||
+          (rgba[0] == 255 && rgba[1] == 255 && rgba[2] == 255)) {
+        return true;
+      }
+      if (regions.length >= 2000) return false;
+      final left = (math.min(a.$1, b.$1) / width).clamp(0.0, 1.0);
+      final right = (math.max(a.$1, b.$1) / width).clamp(0.0, 1.0);
+      final top = (1 - math.max(a.$2, b.$2) / height).clamp(0.0, 1.0);
+      final bottom = (1 - math.min(a.$2, b.$2) / height).clamp(0.0, 1.0);
+      if (left < right && top < bottom) {
+        regions.add(
+          OcrVisualRegion(
+            id: 'vector-$index-${regions.length}',
+            page: index,
+            left: left,
+            top: top,
+            right: right,
+            bottom: bottom,
+            argb: 0xff000000 | (rgba[0] << 16) | (rgba[1] << 8) | rgba[2],
+            confidence: 1,
+            source: 'pdfVectorFill',
+          ),
+        );
+      }
+      return true;
+    }
+
+    for (var j = 0; j < n; j++) {
+      final seg = api.FPDFPath_GetPathSegment(obj, j);
+      if (seg == ffi.nullptr ||
+          api.FPDFPathSegment_GetPoint(seg, point, point + 1) == 0) {
+        return null;
+      }
+      final kind = api.FPDFPathSegment_GetType(seg);
+      if (kind == 2) {
+        if (j > 0 && !rectangle()) return null;
+        corners.clear();
+      } else if (kind != 0 || j == 0 || corners.length >= 5) {
+        return null;
+      }
+      final m = matrix.ref;
+      final x = m.a * point[0] + m.c * point[1] + m.e;
+      final y = m.b * point[0] + m.d * point[1] + m.f;
+      if (!x.isFinite || !y.isFinite) return null;
+      corners.add((x, y));
+    }
+    if (!rectangle()) return null;
+  }
+  return regions;
+});
