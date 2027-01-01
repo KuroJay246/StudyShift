@@ -4412,6 +4412,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               in _rosterLegendProposalsBySource[sourceKey] ?? const [])
             definition.id,
         };
+        // Rebuilding the same document after returning to staff selection
+        // must not opt the user back into definitions they excluded.
+        final excludedDefinitions = previousSourceIds.difference(
+          _selectedRosterLegendIds,
+        );
         final priorApprovals = _reviewedReplacements();
         _savedRosterLegends = legends;
         _rosterLegendProposalsBySource[sourceKey] = proposedDefinitions;
@@ -4435,6 +4440,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _selectedRosterLegendIds = {
           ...retainedSelections,
           ...proposedDefinitions
+              .where((entry) => !excludedDefinitions.contains(entry.id))
               .where((entry) => !uncertainDefinitionIds.contains(entry.id))
               .where((entry) => _changedSavedAssignment(entry, legends) == null)
               .map((entry) => entry.id),

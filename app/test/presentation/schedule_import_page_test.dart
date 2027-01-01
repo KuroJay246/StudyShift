@@ -5854,6 +5854,25 @@ Taylor Reed
     },
   );
 
+  testWidgets('returning from staff review keeps directory exclusions', (
+    tester,
+  ) async {
+    await reviewQ7Roster(tester, conflict: false);
+    const group = 'smart-import-group-codes';
+    await openImportSection(tester, group);
+    final code = find.widgetWithText(CheckboxListTile, 'Q7');
+    expect(tester.widget<CheckboxListTile>(code).value, isTrue);
+    await ensureImportListVisible(tester, code);
+    await tester.tap(code);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+    await tester.tap(find.byTooltip('Back to previous step'));
+    await tester.pumpAndSettle();
+    await showBuildRosterReview(tester);
+    await openImportSection(tester, group);
+    expect(tester.widget<CheckboxListTile>(code).value, isFalse);
+  });
+
   for (final append in [false, true]) {
     testWidgets(
       'directory edit after approval ${append ? 'clears stale selection on append' : 'blocks the open roster import'}',
