@@ -100,15 +100,6 @@ class RosterLegendImportParser {
     );
   }
 
-  static const _legendSectionHeadings = {
-    'SHIFT LEGEND',
-    'SHIFT DEFINITIONS',
-    'SHIFT DEFINITION',
-    'SHIFT CODE LEGEND',
-    'SHIFT CODE DEFINITIONS',
-    'WORK CODE LEGEND',
-  };
-
   static const _otherSectionHeadings = {
     'STAFF',
     'EMPLOYEES',
@@ -759,14 +750,14 @@ class RosterLegendImportParser {
   }
 
   static final _compactHeadings = {
-    for (final heading in _legendSectionHeadings) heading.replaceAll(' ', ''),
+    for (final heading in rosterLegendSectionHeadings) heading.replaceAll(' ', ''),
     'SHIETLEGEND',
   };
 
   List<double> _legendHeadingLefts(List<OcrTextToken> row) {
     final sorted = [...row]..sort((a, b) => a.left.compareTo(b.left));
     // Each candidate below is a contiguous slice of this normalized row.
-    final compact = _normalizedSectionHeading(sorted).replaceAll(' ', '');
+    final compact = normalizedRosterSectionHeading(sorted).replaceAll(' ', '');
     if (!_compactHeadings.any(compact.contains)) return const [];
     final lefts = <double>[];
     var coveredRight = double.negativeInfinity;
@@ -775,12 +766,11 @@ class RosterLegendImportParser {
       if (sorted[start].left < coveredRight) continue;
       final endLimit = math.min(sorted.length, start + 4);
       for (var end = start + 1; end <= endLimit; end++) {
-        final text = _normalizedSectionHeading(sorted.sublist(start, end));
+        final text = normalizedRosterSectionHeading(sorted.sublist(start, end));
         // PDF text extraction can split SHIFT into SHI and FT. Require
         // the full heading to avoid treating colour keys as shift codes.
         // OCR commonly confuses the F with E in this bold all-caps heading.
-        if (_legendSectionHeadings.contains(text) ||
-            RegExp(r'^SHI[FE]TLEGEND$').hasMatch(text.replaceAll(' ', ''))) {
+        if (isRosterLegendHeading(text)) {
           var headingLeft = sorted[start].left;
           coveredRight = sorted[end - 1].right;
           // A centered legend title can sit to the right of its code column.
@@ -807,21 +797,12 @@ class RosterLegendImportParser {
   }
 
   bool _isFollowingSectionHeading(List<OcrTextToken> row) {
-    final text = _normalizedSectionHeading(row);
+    final text = normalizedRosterSectionHeading(row);
     if (_containsTimeRange(row)) return false;
     // A second independent code-definition heading closes the previous
     // section; the outer scan will then process the new section on its own.
     return _isLegendHeading(row) || _otherSectionHeadings.contains(text);
   }
-
-  String _normalizedSectionHeading(List<OcrTextToken> row) => row
-      .map((token) => token.text.trim())
-      .where((token) => token.isNotEmpty)
-      .join(' ')
-      .toUpperCase()
-      .replaceAll(RegExp(r'[^A-Z0-9 ]'), ' ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
 
   bool _containsTimeRange(List<OcrTextToken> row) =>
       _timeRangePattern.hasMatch(row.map((token) => token.text).join(' '));

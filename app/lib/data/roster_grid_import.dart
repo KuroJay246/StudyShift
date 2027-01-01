@@ -8,6 +8,28 @@ import '../domain/roster_association.dart';
 import '../domain/work_code_legend.dart';
 import '../domain/schedule.dart';
 
+const rosterLegendSectionHeadings = {
+  'SHIFT LEGEND',
+  'SHIFT DEFINITIONS',
+  'SHIFT DEFINITION',
+  'SHIFT CODE LEGEND',
+  'SHIFT CODE DEFINITIONS',
+  'WORK CODE LEGEND',
+};
+
+String normalizedRosterSectionHeading(Iterable<OcrTextToken> row) => row
+    .map((token) => token.text.trim())
+    .where((token) => token.isNotEmpty)
+    .join(' ')
+    .toUpperCase()
+    .replaceAll(RegExp(r'[^A-Z0-9 ]'), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+bool isRosterLegendHeading(String text) =>
+    rosterLegendSectionHeadings.contains(text) ||
+    RegExp(r'^SHI[FE]TLEGEND$').hasMatch(text.replaceAll(' ', ''));
+
 enum RecognitionSource {
   unknown,
   pdfText,
@@ -2656,12 +2678,11 @@ class RosterGridImportParser {
     // A side legend has an independent baseline. Its first time can pull
     // one half of a name into the previous line. Only regroup the staff
     // table when a separate legend heading is beyond the last date.
-    final sideHeading = rows[headerIndex]
-        .where((token) => token.centerX > cells.last.$2)
-        .map((token) => token.text.trim().toUpperCase())
-        .join(' ');
+    final sideHeading = normalizedRosterSectionHeading(
+      rows[headerIndex].where((token) => token.centerX > cells.last.$2),
+    );
     final body = rows.skip(headerIndex + 1);
-    final staffRows = sideHeading == 'SHIFT LEGEND'
+    final staffRows = isRosterLegendHeading(sideHeading)
         ? _groupRows(
             body
                 .expand((row) => row)
