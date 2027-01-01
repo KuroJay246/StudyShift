@@ -36,12 +36,24 @@ class RosterLegendImportParser {
     required List<OcrTextToken> mergedTokens,
     required List<OcrTextToken> selectableTokens,
   }) {
-    if (selectableTokens.isEmpty || identical(mergedTokens, selectableTokens)) {
+    // Native hybrid recognition can include positioned PDF evidence even
+    // when the separate text extraction returned no layer. Reuse the same
+    // per-definition fallback without promoting OCR to printed evidence.
+    var printedTokens = selectableTokens;
+    if (printedTokens.isEmpty &&
+        mergedTokens.length <= 50000 &&
+        mergedTokens.any((token) => token.source == RecognitionSource.pdfText) &&
+        mergedTokens.any((token) => token.source != RecognitionSource.pdfText)) {
+      printedTokens = mergedTokens
+          .where((token) => token.source == RecognitionSource.pdfText)
+          .toList(growable: false);
+    }
+    if (printedTokens.isEmpty || identical(mergedTokens, printedTokens)) {
       return detect(mergedTokens);
     }
     final anchors = <WorkCodeLegend, OcrTextToken>{};
     final combined = _detect(mergedTokens, '', anchors: anchors);
-    final printed = _detect(selectableTokens, 'printed-', anchors: anchors);
+    final printed = _detect(printedTokens, 'printed-', anchors: anchors);
     if (printed.definitions.isEmpty) return combined;
     if (combined.definitions.isEmpty) return printed;
 

@@ -4612,6 +4612,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     int index, {
     bool confirmCurrentCode = false,
     bool confirmDayOff = false,
+    String? reviewedPdfCode,
     bool visualReviewConfirmed = false,
   }) async {
     if (index < 0 || index >= _unresolvedRosterCells.length) return;
@@ -4624,7 +4625,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       return;
     }
     final dateLabel = MaterialLocalizations.of(context).formatMediumDate(date);
-    final enteredCode = confirmDayOff && review.offerDayOff
+    final enteredCode = reviewedPdfCode ?? (confirmDayOff && review.offerDayOff
         ? 'X'
         : confirmCurrentCode
         ? (review.correctedCode ?? review.rawCode)
@@ -4634,7 +4635,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               dateLabel: dateLabel,
               review: review,
             ),
-          );
+          ));
     final code = enteredCode?.trim().toUpperCase() ?? '';
     if (code.isEmpty || !mounted) return;
 
@@ -4710,7 +4711,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           ? applicableDefinitions
           : [preferredDefinition];
       final options = detectedConflicts.length > 1 ? detectedConflicts : candidates;
-      if (candidates.isEmpty) {
+      // A printed cell does not validate its merged OCR legend. Let the
+      // reviewer supply the times for this occurrence independently.
+      if (reviewedPdfCode != null || candidates.isEmpty) {
         definition = await showDialog<WorkCodeLegend>(
           context: context,
           builder: (_) => WorkCodeLegendEditorDialog(
@@ -5001,7 +5004,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             if (!belongsToCell(id)) id,
         };
       }
-      if (!reusesCellDraft &&
+      if (reviewedPdfCode == null &&
+          !reusesCellDraft &&
           !changesSavedAssignment &&
           selectedDefinition != null &&
           _rosterLegendProposals.any(
@@ -8151,6 +8155,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     _rosterLegendProposals.length <= 4 &&
                     _rosterLegendConflicts.isEmpty,
                 children: [
+                  if (_rosterLegendProposals.length > 1)
+                    TextButton(
+                      onPressed: _saving || _loading || selectedDefinitions == 0
+                          ? null
+                          : () => setState(() => _selectedRosterLegendIds = const {}),
+                      child: const Text('Clear directory selections'),
+                    ),
                   if (hasAmbiguousOcrTime)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -8451,8 +8462,24 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     ),
   );
 
+  String? _printedCode(_RosterCellReview review) {
+    final tables = _rosterDetection?.candidates;
+    final table = review.candidateIndex;
+    final row = review.rowIndex;
+    final column = review.columnIndex;
+    if (tables == null || table == null || table < 0 || table >= tables.length) {
+      return null;
+    }
+    final rows = tables[table].rows;
+    if (row == null || row < 0 || row >= rows.length) return null;
+    final cells = rows[row].cells;
+    if (column == null || column < 0 || column >= cells.length) return null;
+    return rosterPdfCodeForReview(cells[column]);
+  }
+
   Widget _rosterCellReviewTile(int index) {
     final review = _unresolvedRosterCells[index];
+    final pdfCode = _printedCode(review);
     final dateLabel = review.date == null
         ? 'Date needs review'
         : MaterialLocalizations.of(context).formatMediumDate(review.date!);
@@ -8524,6 +8551,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 alignment: WrapAlignment.end,
                 spacing: 4,
                 children: [
+                  if (pdfCode != null &&
+                      review.correctedCode == null &&
+                      !review.excluded &&
+                      !(pdfCode == 'X' && review.offerDayOff))
+                    TextButton(
+                      key: ValueKey('review-pdf-code-$index'),
+                      onPressed: _loading || _saving
+                          ? null
+                          : () => _correctRosterCell(index, reviewedPdfCode: pdfCode),
+                      child: Text(_isOffMarker(pdfCode)
+                          ? 'Confirm PDF day off ($pdfCode)'
+                          : 'Enter times for PDF code $pdfCode'),
+                    ),
                   if (review.offerDayOff && review.correctedCode == null)
                     TextButton(
                       key: ValueKey('confirm-day-off-$index'),

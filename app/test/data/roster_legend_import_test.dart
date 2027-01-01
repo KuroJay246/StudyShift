@@ -38,6 +38,36 @@ void main() {
       expect(result.definitions.single.assignmentDetails, 'TX012 Dock');
     });
 
+    test('embedded PDF text survives a spurious scanned section boundary', () {
+      final merged = [
+        ...common,
+        cell('Dock', .40, .2, scan),
+        cell('NOTES', .05, .25, scan),
+        cell('D4', .05, .3),
+        cell('1400-1600', .20, .3),
+        cell('Dispatch', .40, .3),
+        cell('SHIFT LEGEND', .05, .10, scan, 1),
+        cell('B8', .05, .4, scan, 1),
+        cell('1200-1500', .20, .4, scan, 1),
+      ];
+      final result = parser.detectWithSelectableFallback(
+        mergedTokens: merged,
+        selectableTokens: const [],
+      );
+      expect(
+        result.definitions.map((entry) => entry.code),
+        unorderedEquals(['M6', 'D4', 'B8']),
+      );
+      expect(
+        result.definitions.singleWhere((d) => d.code == 'D4').assignmentDetails,
+        'Dispatch',
+      );
+      expect(
+        result.definitions.singleWhere((d) => d.code == 'M6').assignmentDetails,
+        'Dock',
+      );
+    });
+
     test('one combined code cannot suppress another printed code', () {
       final result = parser.detectWithSelectableFallback(
         mergedTokens: [

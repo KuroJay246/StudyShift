@@ -815,6 +815,18 @@ class RosterGridCandidate {
   final List<String> unmatchedTextRows;
 }
 
+/// A review option only. Geometry or conflicting OCR can still be wrong.
+String? rosterPdfCodeForReview(RosterGridCell cell) {
+  if (cell.hasEmbeddedStaffLabel) return null;
+  final printed = cell.observations
+      .where((token) => token.source == RecognitionSource.pdfText)
+      .map((token) => token.text.trim())
+      .toSet();
+  if (printed.length != 1) return null;
+  final code = printed.single;
+  return RegExp(r'^[A-Z0-9][A-Z0-9_-]{0,9}$').hasMatch(code) ? code : null;
+}
+
 /// Offer a manual correction only. Never reinterpret an observed assignment
 /// or manufacture a second recognition result for the evidence record.
 bool suggestRosterDayOff(

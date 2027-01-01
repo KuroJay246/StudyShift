@@ -3292,6 +3292,31 @@ void main() {
     expect(result.candidates.single.rows.first.cells.first.isAmbiguous, isTrue);
   });
 
+  test('PDF code review keeps distinct printed readings unresolved', () {
+    RosterGridCell cell(List<String> printed) => RosterGridCell(
+      text: 'BLUR',
+      isAmbiguous: true,
+      observations: [
+        for (final value in [...printed, 'BLUR'])
+          OcrTextToken(
+            text: value,
+            left: .18,
+            top: .20,
+            right: .22,
+            bottom: .22,
+            source: value == 'BLUR'
+                ? RecognitionSource.regionOcr
+                : RecognitionSource.pdfText,
+          ),
+      ],
+    );
+    expect(rosterPdfCodeForReview(cell(['A01'])), 'A01');
+    expect(rosterPdfCodeForReview(cell(['X'])), 'X');
+    expect(rosterPdfCodeForReview(cell(['A01', 'A1'])), isNull);
+    expect(rosterPdfCodeForReview(cell(['A 1'])), isNull);
+    expect(rosterPdfCodeForReview(cell([])), isNull);
+  });
+
   test('mixed-case OCR day off is a suggestion only with X evidence', () {
     RosterGridCandidate scan(
       String reading, {
