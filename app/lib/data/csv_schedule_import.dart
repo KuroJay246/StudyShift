@@ -50,11 +50,6 @@ class CsvScheduleImportParser {
       throw const FormatException('The selected CSV file is empty.');
     }
     final records = _parseRecords(source);
-    if (records.length > maxRows + 1) {
-      throw const FormatException(
-        'This CSV file has too many rows to review at once.',
-      );
-    }
     final rows = records.map((record) => record.fields).toList();
     final columns = rows.fold<int>(
       0,
@@ -205,11 +200,6 @@ class CsvScheduleImportParser {
     if (dateIndex < 0 || codeIndex < 0 || coworkerIndex < 0) {
       throw const FormatException(
         'A coworker roster needs date, code, and coworkers columns.',
-      );
-    }
-    if (records.length - 1 > maxRows) {
-      throw const FormatException(
-        'This CSV file has too many rows to review at once.',
       );
     }
     final grouped = <String, _CoworkerRosterBuilder>{};
@@ -399,11 +389,6 @@ class CsvScheduleImportParser {
             selectedEmployeeName!,
             selectedEmployeeIdentity,
           );
-    if (records.length - 1 > maxRows) {
-      throw const FormatException(
-        'This CSV file has too many rows to review at once.',
-      );
-    }
     final timestamp = (importedAt ?? DateTime.now()).toUtc();
     final proposals = <String, ScheduleImportProposal>{};
     final notices = <ScheduleImportNotice>[];
@@ -1449,6 +1434,16 @@ class CsvScheduleImportParser {
 
   static List<_CsvRecord> _parseRecords(String source) {
     final records = <_CsvRecord>[];
+    void appendRecord(_CsvRecord record) {
+      // Allow one header row. Stop during tokenization, including previews.
+      if (records.length >= maxRows + 1) {
+        throw const FormatException(
+          'This CSV file has too many rows to review at once.',
+        );
+      }
+      records.add(record);
+    }
+
     final fields = <String>[];
     final field = StringBuffer();
     var quoted = false;
@@ -1489,7 +1484,7 @@ class CsvScheduleImportParser {
             ? index + 2
             : index + 1;
         if (row.any((value) => value.trim().isNotEmpty)) {
-          records.add(
+          appendRecord(
             _CsvRecord(
               row,
               line: rowLine,
@@ -1526,7 +1521,7 @@ class CsvScheduleImportParser {
       fields.add(field.toString());
       final row = List<String>.unmodifiable(fields);
       if (row.any((value) => value.trim().isNotEmpty)) {
-        records.add(
+        appendRecord(
           _CsvRecord(row, line: rowLine, source: source.substring(rowStart)),
         );
       }

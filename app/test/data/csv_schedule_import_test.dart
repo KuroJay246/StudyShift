@@ -6,6 +6,22 @@ import 'package:shift_study/domain/schedule.dart';
 void main() {
   const parser = CsvScheduleImportParser();
 
+  test('CSV preview row limit includes the final unterminated line', () {
+    final source = [
+      'employee',
+      ...List.filled(CsvScheduleImportParser.maxRows, 'Synthetic A'),
+    ].join('\n');
+    expect(parser.inspectHeaders(source), ['employee']);
+    for (final end in ['', '\r\n']) {
+      final overLimit = '$source\nSynthetic B$end';
+      expect(() => parser.inspectHeaders(overLimit), throwsFormatException);
+      expect(
+        () => parser.inspectEmployees(overLimit, employeeColumn: 'employee'),
+        throwsFormatException,
+      );
+    }
+  });
+
   test('detects date-across-columns roster tables without event fields', () {
     final detection = parser.detectRosterGrid(
       'Employee,Nov 23 2026,Nov 24 2026,Nov 25 2026\n'

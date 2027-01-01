@@ -12,6 +12,63 @@ import 'package:shift_study/domain/supervisor_roster_parser.dart';
 void main() {
   const parser = XlsxScheduleImportParser();
 
+  test(
+    'worksheet preflight also protects all employee and header previews',
+    () {
+      for (final bytes in [
+        Uint8List.fromList(_workbook(hiddenRow: true)),
+        Uint8List.fromList(_workbook(formula: true)),
+      ]) {
+        expect(() => parser.inspectHeaders(bytes), throwsFormatException);
+        expect(
+          () => parser.inspectEmployeeNames(bytes, employeeColumn: 'title'),
+          throwsFormatException,
+        );
+        expect(
+          () => parser.inspectEmployees(bytes, employeeColumn: 'title'),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+
+  test('worksheet preflight rejects ambiguous sheet names before decoding', () {
+    final bytes = Uint8List.fromList(
+      _workbookWithSheets({
+        'Roster': [
+          ['employee'],
+          ['Synthetic One'],
+        ],
+        'ROSTER': [
+          ['employee'],
+          ['Synthetic Two'],
+        ],
+      }),
+    );
+    expect(() => parser.inspectHeaders(bytes), throwsFormatException);
+  });
+
+  test('worksheet preflight retains literal IDs across worksheets', () {
+    final bytes = Uint8List.fromList(
+      _workbookWithSheets({
+        'East': [
+          ['employee', 'id'],
+          ['Synthetic A', '000123'],
+        ],
+        'West': [
+          ['employee', 'id'],
+          ['Synthetic A', '123'],
+        ],
+      }),
+    );
+    final choices = parser.inspectEmployees(
+      bytes,
+      employeeColumn: 'employee',
+      identityColumn: 'id',
+    );
+    expect(choices.map((choice) => choice.identityValue), ['000123', '123']);
+  });
+
   test('detects a date-across-columns roster matrix in XLSX', () {
     final detection = parser.detectRosterGrid(
       Uint8List.fromList(

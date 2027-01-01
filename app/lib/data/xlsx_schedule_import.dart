@@ -28,90 +28,7 @@ class XlsxScheduleImportParser {
   /// Finds a matrix-style roster without creating schedule events. It applies
   /// the workbook safety checks before decoding any worksheet cells.
   RosterGridDetection detectRosterGrid(Uint8List bytes) {
-    if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const FormatException('This Excel file is empty or too large.');
-    }
-    final archive = _inspectZip(bytes);
-    final workbookFile = archive.findFile('xl/workbook.xml');
-    if (workbookFile == null) {
-      throw const FormatException('Choose a valid .xlsx workbook.');
-    }
-    final workbookXml = _parseXml(
-      Uint8List.fromList(workbookFile.content as List<int>),
-    );
-    final sheets = workbookXml.findAllElements('sheet').toList();
-    if (sheets.isEmpty || sheets.length > maxSheets) {
-      throw const FormatException('This workbook needs 1 to 8 worksheets.');
-    }
-    if (sheets.any(
-      (sheet) =>
-          sheet.getAttribute('state') != null &&
-          sheet.getAttribute('state') != 'visible',
-    )) {
-      throw const FormatException('Unhide all worksheets before importing.');
-    }
-    var totalRows = 0;
-    for (final entry in archive.files.where(
-      (file) =>
-          file.isFile &&
-          file.name.startsWith('xl/worksheets/') &&
-          file.name.endsWith('.xml'),
-    )) {
-      final document = _parseXml(
-        Uint8List.fromList(entry.content as List<int>),
-      );
-      if (document.findAllElements('f').isNotEmpty) {
-        throw const FormatException(
-          'Remove formulas from the workbook before importing.',
-        );
-      }
-      if (document
-              .findAllElements('row')
-              .any(
-                (row) =>
-                    row.getAttribute('hidden') == '1' ||
-                    row.getAttribute('hidden') == 'true',
-              ) ||
-          document
-              .findAllElements('col')
-              .any(
-                (column) =>
-                    column.getAttribute('hidden') == '1' ||
-                    column.getAttribute('hidden') == 'true',
-              )) {
-        throw const FormatException(
-          'Unhide all rows and columns before importing.',
-        );
-      }
-      final rowNodes = document.findAllElements('row').toList();
-      totalRows += rowNodes.length;
-      if (rowNodes.length > maxRowsPerSheet ||
-          totalRows > CsvScheduleImportParser.maxRows) {
-        throw const FormatException(
-          'This workbook has too many rows to review at once.',
-        );
-      }
-      for (final row in rowNodes) {
-        final rowNumber = int.tryParse(row.getAttribute('r') ?? '');
-        if (rowNumber == null || rowNumber > maxRowsPerSheet + 1) {
-          throw const FormatException(
-            'A worksheet has an unsupported sparse row layout.',
-          );
-        }
-      }
-      for (final cell in document.findAllElements('c')) {
-        final reference = cell.getAttribute('r') ?? '';
-        final match = RegExp(r'^([A-Z]+)([1-9][0-9]*)$').firstMatch(reference);
-        if (match == null ||
-            _columnNumber(match.group(1)!) > maxColumns ||
-            int.parse(match.group(2)!) > maxRowsPerSheet + 1) {
-          throw const FormatException(
-            'A worksheet cell is outside the supported review area.',
-          );
-        }
-      }
-    }
-    final decoder = XlsxDecoder(archive);
+    final (sheets, decoder) = _openWorkbook(bytes);
     final gridParser = const RosterGridImportParser();
     final candidates = <RosterGridCandidate>[];
     final sourceMatrix = <List<String>>[];
@@ -193,92 +110,7 @@ class XlsxScheduleImportParser {
     String? selectedEmployeeIdentity,
     DateTime? importedAt,
   }) async {
-    if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const FormatException('This Excel file is empty or too large.');
-    }
-    final archive = _inspectZip(bytes);
-    final workbookFile = archive.findFile('xl/workbook.xml');
-    if (workbookFile == null) {
-      throw const FormatException('Choose a valid .xlsx workbook.');
-    }
-    final workbookXml = _parseXml(
-      Uint8List.fromList(workbookFile.content as List<int>),
-    );
-    final sheets = workbookXml.findAllElements('sheet').toList();
-    if (sheets.isEmpty || sheets.length > maxSheets) {
-      throw const FormatException('This workbook needs 1 to 8 worksheets.');
-    }
-    if (sheets.any(
-      (sheet) =>
-          sheet.getAttribute('state') != null &&
-          sheet.getAttribute('state') != 'visible',
-    )) {
-      throw const FormatException('Unhide all worksheets before importing.');
-    }
-
-    var totalRows = 0;
-    for (final entry in archive.files.where(
-      (file) =>
-          file.isFile &&
-          file.name.startsWith('xl/worksheets/') &&
-          file.name.endsWith('.xml'),
-    )) {
-      final document = _parseXml(
-        Uint8List.fromList(entry.content as List<int>),
-      );
-      if (document.findAllElements('f').isNotEmpty) {
-        throw const FormatException(
-          'Remove formulas from the workbook before importing.',
-        );
-      }
-      if (document
-              .findAllElements('row')
-              .any(
-                (row) =>
-                    row.getAttribute('hidden') == '1' ||
-                    row.getAttribute('hidden') == 'true',
-              ) ||
-          document
-              .findAllElements('col')
-              .any(
-                (column) =>
-                    column.getAttribute('hidden') == '1' ||
-                    column.getAttribute('hidden') == 'true',
-              )) {
-        throw const FormatException(
-          'Unhide all rows and columns before importing.',
-        );
-      }
-      final rowNodes = document.findAllElements('row').toList();
-      totalRows += rowNodes.length;
-      if (rowNodes.length > maxRowsPerSheet ||
-          totalRows > CsvScheduleImportParser.maxRows) {
-        throw const FormatException(
-          'This workbook has too many rows to review at once.',
-        );
-      }
-      for (final row in rowNodes) {
-        final rowNumber = int.tryParse(row.getAttribute('r') ?? '');
-        if (rowNumber == null || rowNumber > maxRowsPerSheet + 1) {
-          throw const FormatException(
-            'A worksheet has an unsupported sparse row layout.',
-          );
-        }
-      }
-      for (final cell in document.findAllElements('c')) {
-        final reference = cell.getAttribute('r') ?? '';
-        final match = RegExp(r'^([A-Z]+)([1-9][0-9]*)$').firstMatch(reference);
-        if (match == null ||
-            _columnNumber(match.group(1)!) > maxColumns ||
-            int.parse(match.group(2)!) > maxRowsPerSheet + 1) {
-          throw const FormatException(
-            'A worksheet cell is outside the supported review area.',
-          );
-        }
-      }
-    }
-
-    final decoder = XlsxDecoder(archive);
+    final (sheets, decoder) = _openWorkbook(bytes);
     final proposals = <ScheduleImportProposal>[];
     final notices = <ScheduleImportNotice>[];
     final coworkerLinks = <ScheduleImportCoworkerLink>[];
@@ -373,92 +205,7 @@ class XlsxScheduleImportParser {
   /// categories. It applies the same ZIP, XML, formula, visibility, and size
   /// checks as calendar imports before matching rows to saved shifts.
   CoworkerRosterPreview parseCoworkerRoster(Uint8List bytes) {
-    if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const FormatException('This Excel file is empty or too large.');
-    }
-    final archive = _inspectZip(bytes);
-    final workbookFile = archive.findFile('xl/workbook.xml');
-    if (workbookFile == null) {
-      throw const FormatException('Choose a valid .xlsx workbook.');
-    }
-    final workbookXml = _parseXml(
-      Uint8List.fromList(workbookFile.content as List<int>),
-    );
-    final sheets = workbookXml.findAllElements('sheet').toList();
-    if (sheets.isEmpty || sheets.length > maxSheets) {
-      throw const FormatException('This workbook needs 1 to 8 worksheets.');
-    }
-    if (sheets.any(
-      (sheet) =>
-          sheet.getAttribute('state') != null &&
-          sheet.getAttribute('state') != 'visible',
-    )) {
-      throw const FormatException('Unhide all worksheets before importing.');
-    }
-
-    var totalRows = 0;
-    for (final entry in archive.files.where(
-      (file) =>
-          file.isFile &&
-          file.name.startsWith('xl/worksheets/') &&
-          file.name.endsWith('.xml'),
-    )) {
-      final document = _parseXml(
-        Uint8List.fromList(entry.content as List<int>),
-      );
-      if (document.findAllElements('f').isNotEmpty) {
-        throw const FormatException(
-          'Remove formulas from the workbook before importing.',
-        );
-      }
-      if (document
-              .findAllElements('row')
-              .any(
-                (row) =>
-                    row.getAttribute('hidden') == '1' ||
-                    row.getAttribute('hidden') == 'true',
-              ) ||
-          document
-              .findAllElements('col')
-              .any(
-                (column) =>
-                    column.getAttribute('hidden') == '1' ||
-                    column.getAttribute('hidden') == 'true',
-              )) {
-        throw const FormatException(
-          'Unhide all rows and columns before importing.',
-        );
-      }
-      final rowNodes = document.findAllElements('row').toList();
-      totalRows += rowNodes.length;
-      if (rowNodes.length > maxRowsPerSheet ||
-          totalRows > CsvScheduleImportParser.maxRows) {
-        throw const FormatException(
-          'This workbook has too many rows to review at once.',
-        );
-      }
-      for (final row in rowNodes) {
-        final rowNumber = int.tryParse(row.getAttribute('r') ?? '');
-        if (rowNumber == null || rowNumber > maxRowsPerSheet + 1) {
-          throw const FormatException(
-            'A worksheet has an unsupported sparse row layout.',
-          );
-        }
-      }
-      for (final cell in document.findAllElements('c')) {
-        final reference = cell.getAttribute('r') ?? '';
-        final match = RegExp(r'^([A-Z]+)([1-9][0-9]*)$').firstMatch(reference);
-        if (match == null ||
-            _columnNumber(match.group(1)!) > maxColumns ||
-            int.parse(match.group(2)!) > maxRowsPerSheet + 1) {
-          throw const FormatException(
-            'A worksheet cell is outside the supported review area.',
-          );
-        }
-      }
-    }
-
-    final decoder = XlsxDecoder(archive);
+    final (sheets, decoder) = _openWorkbook(bytes);
     final normalizedRows = <String>[
       'date,code,coworkers,coworker_codes,employer',
     ];
@@ -555,28 +302,7 @@ class XlsxScheduleImportParser {
   /// Returns the first visible worksheet's header row for a local mapping step.
   /// Parsing still performs the complete workbook safety checks before use.
   List<String> inspectHeaders(Uint8List bytes) {
-    if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const FormatException('This Excel file is empty or too large.');
-    }
-    final archive = _inspectZip(bytes);
-    final workbookFile = archive.findFile('xl/workbook.xml');
-    if (workbookFile == null) {
-      throw const FormatException('Choose a valid .xlsx workbook.');
-    }
-    final workbookXml = _parseXml(
-      Uint8List.fromList(workbookFile.content as List<int>),
-    );
-    final sheets = workbookXml.findAllElements('sheet').toList();
-    if (sheets.isEmpty ||
-        sheets.length > maxSheets ||
-        sheets.any(
-          (sheet) =>
-              sheet.getAttribute('state') != null &&
-              sheet.getAttribute('state') != 'visible',
-        )) {
-      throw const FormatException('This workbook needs visible worksheets.');
-    }
-    final decoder = XlsxDecoder(archive);
+    final (sheets, decoder) = _openWorkbook(bytes);
     final combinedHeaders = <String>[];
     for (final sheet in sheets) {
       final name = sheet.getAttribute('name') ?? '';
@@ -616,28 +342,7 @@ class XlsxScheduleImportParser {
     required String employeeColumn,
     Map<String, String>? headerMapping,
   }) {
-    if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const FormatException('This Excel file is empty or too large.');
-    }
-    final archive = _inspectZip(bytes);
-    final workbookFile = archive.findFile('xl/workbook.xml');
-    if (workbookFile == null) {
-      throw const FormatException('Choose a valid .xlsx workbook.');
-    }
-    final workbookXml = _parseXml(
-      Uint8List.fromList(workbookFile.content as List<int>),
-    );
-    final sheets = workbookXml.findAllElements('sheet').toList();
-    if (sheets.isEmpty ||
-        sheets.length > maxSheets ||
-        sheets.any(
-          (sheet) =>
-              sheet.getAttribute('state') != null &&
-              sheet.getAttribute('state') != 'visible',
-        )) {
-      throw const FormatException('This workbook needs visible worksheets.');
-    }
-    final decoder = XlsxDecoder(archive);
+    final (sheets, decoder) = _openWorkbook(bytes);
     final names = <String, String>{};
     for (final sheet in sheets) {
       final table = decoder.tables[sheet.getAttribute('name') ?? ''];
@@ -677,28 +382,7 @@ class XlsxScheduleImportParser {
     String? identityColumn,
     Map<String, String>? headerMapping,
   }) {
-    if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const FormatException('This Excel file is empty or too large.');
-    }
-    final archive = _inspectZip(bytes);
-    final workbookFile = archive.findFile('xl/workbook.xml');
-    if (workbookFile == null) {
-      throw const FormatException('Choose a valid .xlsx workbook.');
-    }
-    final workbookXml = _parseXml(
-      Uint8List.fromList(workbookFile.content as List<int>),
-    );
-    final sheets = workbookXml.findAllElements('sheet').toList();
-    if (sheets.isEmpty ||
-        sheets.length > maxSheets ||
-        sheets.any(
-          (sheet) =>
-              sheet.getAttribute('state') != null &&
-              sheet.getAttribute('state') != 'visible',
-        )) {
-      throw const FormatException('This workbook needs visible worksheets.');
-    }
-    final decoder = XlsxDecoder(archive);
+    final (sheets, decoder) = _openWorkbook(bytes);
     final choices =
         <String, ({String name, String identity, List<String> rows})>{};
     for (final sheet in sheets) {
@@ -839,6 +523,106 @@ class XlsxScheduleImportParser {
 
   static String _normalizeEmployeeName(String value) =>
       value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+  // Previewing a name or mapping a header reads the same untrusted workbook
+  // as committing a schedule. Validate every sheet before any decoder runs.
+  static (List<XmlElement>, XlsxDecoder) _openWorkbook(Uint8List bytes) {
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw const FormatException('This Excel file is empty or too large.');
+    }
+    final archive = _inspectZip(bytes);
+    final workbookFile = archive.findFile('xl/workbook.xml');
+    if (workbookFile == null) {
+      throw const FormatException('Choose a valid .xlsx workbook.');
+    }
+    final workbookXml = _parseXml(
+      Uint8List.fromList(workbookFile.content as List<int>),
+    );
+    final sheets = workbookXml.findAllElements('sheet').toList();
+    if (sheets.isEmpty || sheets.length > maxSheets) {
+      throw const FormatException('This workbook needs 1 to 8 worksheets.');
+    }
+    if (sheets.any(
+      (sheet) =>
+          sheet.getAttribute('state') != null &&
+          sheet.getAttribute('state') != 'visible',
+    )) {
+      throw const FormatException('Unhide all worksheets before importing.');
+    }
+    final names = <String>{};
+    for (final sheet in sheets) {
+      final name = (sheet.getAttribute('name') ?? '').trim().toLowerCase();
+      if (name.isEmpty || !names.add(name)) {
+        throw const FormatException('Use a unique name for each worksheet.');
+      }
+    }
+    var totalRows = 0;
+    for (final entry in archive.files.where(
+      (file) =>
+          file.isFile &&
+          file.name.startsWith('xl/worksheets/') &&
+          file.name.endsWith('.xml'),
+    )) {
+      final document = _parseXml(
+        Uint8List.fromList(entry.content as List<int>),
+      );
+      if (document.findAllElements('f').isNotEmpty) {
+        throw const FormatException(
+          'Remove formulas from the workbook before importing.',
+        );
+      }
+      if (document
+              .findAllElements('row')
+              .any(
+                (row) =>
+                    row.getAttribute('hidden') == '1' ||
+                    row.getAttribute('hidden') == 'true',
+              ) ||
+          document
+              .findAllElements('col')
+              .any(
+                (column) =>
+                    column.getAttribute('hidden') == '1' ||
+                    column.getAttribute('hidden') == 'true',
+              )) {
+        throw const FormatException(
+          'Unhide all rows and columns before importing.',
+        );
+      }
+      final rowNodes = document.findAllElements('row').toList();
+      totalRows += rowNodes.length;
+      if (rowNodes.length > maxRowsPerSheet ||
+          totalRows > CsvScheduleImportParser.maxRows) {
+        throw const FormatException(
+          'This workbook has too many rows to review at once.',
+        );
+      }
+      for (final row in rowNodes) {
+        final rowNumber = int.tryParse(row.getAttribute('r') ?? '');
+        if (rowNumber == null ||
+            rowNumber < 1 ||
+            rowNumber > maxRowsPerSheet + 1) {
+          throw const FormatException(
+            'A worksheet has an unsupported sparse row layout.',
+          );
+        }
+      }
+      for (final cell in document.findAllElements('c')) {
+        final reference = cell.getAttribute('r') ?? '';
+        final match = RegExp(r'^([A-Z]{1,2})([1-9][0-9]{0,2})$')
+            .firstMatch(reference);
+        if (match == null ||
+            _columnNumber(match.group(1)!) > maxColumns ||
+            int.parse(match.group(2)!) > maxRowsPerSheet + 1) {
+          throw const FormatException(
+            'A worksheet cell is outside the supported review area.',
+          );
+        }
+      }
+    }
+    final decoder = XlsxDecoder(archive);
+    return (sheets, decoder);
+  }
 
   static Archive _inspectZip(Uint8List bytes) {
     // Read only the central directory first, preventing decompression of
