@@ -7346,7 +7346,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     final key = ValueKey('correct-roster-staff-name-$index');
     final action = row.staffIdReadings.isEmpty ? 'Correct name' : 'Review employee';
-    final tooltip = '$action ${row.label}';
+    final identifier = row.staffId == null
+        ? 'Row ${index + 1}'
+        : 'Staff ID ${row.staffId}';
+    final tooltip = '$action ${row.label} · $identifier';
     final edit = _loading || _saving
         ? null
         : () => _correctRosterStaffName(index);
@@ -8772,7 +8775,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                               reviewedPdfCode: pdfCode,
                               printedShift: printedShift,
                             ),
-                      child: Text('Confirm PDF shift $pdfCode'),
+                      child: Text(
+                        'Confirm PDF shift $pdfCode',
+                        semanticsLabel: [
+                          'Confirm PDF shift $pdfCode',
+                          dateLabel,
+                          for (final window in printedShift.timeWindows)
+                            _formatLegendWindow(context, window),
+                        ].join(', '),
+                      ),
                     ),
                   if (pdfCode != null &&
                       review.correctedCode == null &&
