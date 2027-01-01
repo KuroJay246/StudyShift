@@ -12,6 +12,57 @@ import java.time.LocalTime
 
 class ScheduleWidgetLayoutTest {
     @Test
+    fun splitGapDistinguishesBreakWorkAndPlanAndIncludesBothIntervals() {
+        val day = LocalDate.parse("2034-03-23")
+        val zone = java.time.ZoneId.of("UTC")
+        val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        fun at(hour: Int) = start + hour * 3_600_000L
+        val shift = ScheduleWidgetEvent(
+            "split", "work", "Synthetic", day, false,
+            listOf(ScheduleWidgetInterval(at(6), at(9)), ScheduleWidgetInterval(at(12), at(16))),
+        )
+        assertEquals("06:00–09:00 / 12:00–16:00", widgetSplitTimes(shift, zone, widgetTimeFormatter(true)))
+        assertEquals("Roster gap", widgetSplitLabel(shift, at(9)))
+        assertEquals("On break", widgetSplitLabel(shift.copy(actualWork = WidgetActualWork(180, "paused", false)), at(10)))
+        assertEquals("Working", widgetSplitLabel(shift.copy(actualWork = WidgetActualWork(240, "active", false)), at(10)))
+        assertEquals(null, widgetSplitLabel(shift, at(12)))
+        assertEquals(null, widgetSplitLabel(shift, at(16)))
+        val render = WidgetRenderTime(java.time.Instant.ofEpochMilli(at(23)), 100L, zone)
+        assertEquals(7_200_100L, render.endCountdownBase(at(25)))
+        assertEquals(null, render.endCountdownBase(at(23) + 60_000L))
+    }
+
+    @Test
+    fun completedRowsFollowUntimedPlansAndRosteredDaysOffWithoutDuplication() {
+        val day = LocalDate.parse("2034-03-23")
+        val off = ScheduleWidgetEvent("off", "work", "Rest", day, true, emptyList())
+        val plan = ScheduleWidgetEvent("plan", "personal", "Plan", day, false, emptyList(), isUntimed = true)
+        val done = ScheduleWidgetEvent("done", "work", "Shift", day, false, emptyList(), isCompleted = true)
+        val events = listOf(done, off, plan, done)
+        val all = ScheduleWidgetConfigureActivity.CONTENT_ALL
+        val rows = withCompletedToday(todayWidgetEvents(events, day, 0, 0, 1000, all), events, day, all)
+        assertEquals(listOf("off", "plan", "done"), rows.map { it.event.id })
+        assertTrue(rows.last().event.weekCompleted)
+        assertEquals(WorkWidgetHours("Scheduled · 8h", "Recorded · 7h", "Est. overtime · 30m", "Est. total · Unknown"),
+            workWidgetHourLabels(480, 420, 30, -1))
+        val untracked = workWidgetHourLabels(scheduled = 480, recorded = 0, overtime = 0, estimated = 480)
+        assertEquals("Recorded · 0m", untracked.recorded)
+        assertEquals("Est. total · 8h", untracked.estimated)
+    }
+
+    @Test
+    fun widgetTapsPreserveOccurrenceAndNeverRetargetAnOlderRow() {
+        val first = widgetTapDestination("work", "team/id-1" to "2030-12-31", false)
+        val next = widgetTapDestination("work", "team/id-1" to "2031-01-07", false)
+        assertEquals("event/work/2030-12-31/team/id-1", first)
+        assertTrue(widgetTapIdentity(first) != widgetTapIdentity(next))
+        assertTrue(!widgetTapIdentity(first).contains("id-1"))
+        assertEquals("work", widgetTapDestination("work", "id-1" to "2030-02-30", false))
+        assertEquals("plans", widgetTapDestination("plans", null, false))
+        assertEquals("work", widgetTapDestination("work", "id-1" to "2030-12-31", true))
+    }
+
+    @Test
     fun todayKeepsTrackedWorkOutsideRosterWindows() {
         val day = LocalDate.parse("2026-11-14")
         val shift = ScheduleWidgetEvent(

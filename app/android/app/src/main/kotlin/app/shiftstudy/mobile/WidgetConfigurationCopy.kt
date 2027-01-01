@@ -41,6 +41,8 @@ internal fun widgetConfigurationTypeLabel(type: Int, content: Int, fallback: Str
         when (content) {
             ScheduleWidgetConfigureActivity.CONTENT_CLASSES -> "Next class · 2 × 2"
             ScheduleWidgetConfigureActivity.CONTENT_DEADLINES -> "Upcoming deadline · 2 × 2"
+            ScheduleWidgetConfigureActivity.CONTENT_PLANS -> "Next plan · 2 × 2"
+            ScheduleWidgetConfigureActivity.CONTENT_WORK -> "Next shift · 2 × 2"
             else -> fallback
         }
     } else fallback

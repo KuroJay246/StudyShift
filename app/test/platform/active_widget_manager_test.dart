@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift_study/domain/widget_configuration_profile.dart';
 import 'package:shift_study/platform/active_widget_manager.dart';
 
 void main() {
@@ -9,6 +10,19 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test('private Plans widget survives profile and native instance decoding', () {
+    const profile = WidgetConfigurationProfile(
+      provider: 'today', type: 1, content: 5, appearance: 4,
+      background: 0, opacity: 100, privacy: true,
+    );
+    expect(WidgetConfigurationProfile.tryParse(profile.toJson()), profile);
+    final legacy = profile.toJson()..remove('privacy');
+    expect(WidgetConfigurationProfile.tryParse(legacy)?.privacy, isFalse);
+    expect(WidgetConfigurationProfile.tryParse({...legacy, 'privacy': 1}), isNull);
+    final instance = ActiveWidgetInstance.tryParse({'id': 3, ...profile.toJson()});
+    expect(instance?.subtitle, 'Plans · Transparent · Private');
+  });
 
   test('lists the native Expanded Today widget instance', () async {
     messenger.setMockMethodCallHandler(channel, (call) async {

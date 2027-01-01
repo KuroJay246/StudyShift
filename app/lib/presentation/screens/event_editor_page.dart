@@ -14,6 +14,7 @@ import '../../domain/work_occurrence_coworkers.dart';
 import '../../domain/work_details_text.dart';
 import '../../data/preferences_repository.dart';
 import '../../platform/local_reminders.dart';
+import '../../platform/widget_launch_destination.dart';
 import '../schedule_format.dart';
 import '../widgets/roster_team.dart';
 import '../study_terminology.dart';
@@ -44,6 +45,8 @@ class EventEditorPage extends ConsumerStatefulWidget {
   @override
   ConsumerState<EventEditorPage> createState() => _EventEditorPageState();
 }
+
+enum _LeaveEditor { keep, save, discard }
 
 class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   final _formKey = GlobalKey<FormState>();
@@ -869,29 +872,50 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     if (mounted) setState(() => _closeAfterSave = true);
   }
 
+  WidgetDestinationTap? _interruptingTap;
+
   Future<void> _confirmDiscard() async {
     if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
-    final discard = await showDialog<bool>(
+    final interrupted = _interruptingTap != null;
+    final choice = await showDialog<_LeaveEditor>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('Discard changes?'),
-        content: const Text('Your changes to this event have not been saved.'),
+        scrollable: true,
+        actionsOverflowButtonSpacing: 4,
+        title: Text(interrupted ? 'Open widget selection?' : 'Discard changes?'),
+        content: Text(interrupted
+            ? 'Save or discard your changes to continue, or stay here to finish editing.'
+            : 'Your changes to this event have not been saved.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialog, false),
+            style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+            onPressed: () => Navigator.pop(dialog, _LeaveEditor.keep),
             child: const Text('Keep editing'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(dialog, true),
+            style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+            onPressed: () => Navigator.pop(dialog, _LeaveEditor.discard),
             child: const Text('Discard'),
           ),
+          if (interrupted)
+            FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size.square(48)),
+              onPressed: () => Navigator.pop(dialog, _LeaveEditor.save),
+              child: const Text('Save and open'),
+            ),
         ],
       ),
     );
-    if (discard == true &&
-        mounted &&
-        ModalRoute.of(context)?.isCurrent == true) {
+    final tap = _interruptingTap;
+    _interruptingTap = null;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (choice == _LeaveEditor.discard) {
       Navigator.pop(context);
+    } else if (choice == _LeaveEditor.save) {
+      await _save();
+      if (!_closeAfterSave) tap?.cancel();
+    } else {
+      tap?.cancel();
     }
   }
 
@@ -907,6 +931,16 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   @override
   Widget build(BuildContext context) {
     final route = ModalRoute.of(context);
+    ref.listen(warmWidgetDestinationsProvider, (_, next) {
+      next.whenData((tap) {
+        if (_interruptingTap != null) {
+          _interruptingTap = tap;
+        } else if (!_saving && route?.isCurrent == true && _dirty) {
+          _interruptingTap = tap;
+          _confirmDiscard();
+        }
+      });
+    });
     if (_closeAfterSave && route?.isCurrent == true) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_closeAfterSave || !route!.isCurrent) return;

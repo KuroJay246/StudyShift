@@ -17,6 +17,8 @@ import android.view.Gravity
 import android.widget.RemoteViews
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Base64
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -25,11 +27,26 @@ import java.time.format.DateTimeFormatter
 internal fun widgetTimeFormatter(use24Hour: Boolean): DateTimeFormatter =
     DateTimeFormatter.ofPattern(if (use24Hour) "HH:mm" else "h:mm a")
 
+internal fun widgetTapDestination(tab: String, row: Pair<String, String>?, privacy: Boolean): String {
+    if (privacy || row == null) return tab
+    val (id, date) = row
+    if (id.isBlank() || id.any { it.code < 32 } || runCatching { LocalDate.parse(date) }.isFailure) return tab
+    return "event/$tab/$date/$id"
+}
+
+// Android ignores extras when comparing PendingIntents. Keep an older
+// launcher frame tied to its original row without putting IDs into a URI.
+internal fun widgetTapIdentity(target: String): String =
+    "app.shiftstudy.widget." + Base64.getUrlEncoder().withoutPadding().encodeToString(
+        MessageDigest.getInstance("SHA-256").digest(target.toByteArray(Charsets.UTF_8)),
+    )
+
 internal fun nextProjectionKey(contentFilter: Int): String = when (contentFilter) {
     ScheduleWidgetConfigureActivity.CONTENT_WORK -> "work"
     ScheduleWidgetConfigureActivity.CONTENT_STUDY -> "study"
     ScheduleWidgetConfigureActivity.CONTENT_CLASSES -> "class"
     ScheduleWidgetConfigureActivity.CONTENT_DEADLINES -> "deadline"
+    ScheduleWidgetConfigureActivity.CONTENT_PLANS -> "personal"
     else -> "all"
 }
 
@@ -38,6 +55,7 @@ internal fun matchesWidgetContentFilter(contentFilter: Int, kind: String): Boole
     ScheduleWidgetConfigureActivity.CONTENT_STUDY -> kind == "classSession" || kind == "deadline"
     ScheduleWidgetConfigureActivity.CONTENT_CLASSES -> kind == "classSession"
     ScheduleWidgetConfigureActivity.CONTENT_DEADLINES -> kind == "deadline"
+    ScheduleWidgetConfigureActivity.CONTENT_PLANS -> kind == "personal"
     else -> true
 }
 
@@ -48,12 +66,14 @@ internal fun monthWidgetEventCount(
     val work = (eventCounts["work"] ?: 0).coerceAtLeast(0)
     val classes = (eventCounts["classSession"] ?: 0).coerceAtLeast(0)
     val deadlines = (eventCounts["deadline"] ?: 0).coerceAtLeast(0)
+    val plans = (eventCounts["personal"] ?: 0).coerceAtLeast(0)
     return when (contentFilter) {
         ScheduleWidgetConfigureActivity.CONTENT_WORK -> work
         ScheduleWidgetConfigureActivity.CONTENT_STUDY -> classes + deadlines
         ScheduleWidgetConfigureActivity.CONTENT_CLASSES -> classes
         ScheduleWidgetConfigureActivity.CONTENT_DEADLINES -> deadlines
-        else -> work + classes + deadlines
+        ScheduleWidgetConfigureActivity.CONTENT_PLANS -> plans
+        else -> work + classes + deadlines + plans
     }
 }
 
@@ -123,6 +143,7 @@ internal data class WidgetConfigurationPreview(
     val appearance: Int,
     val background: Int,
     val opacity: Int,
+    val privacy: Boolean = false,
 )
 
 internal fun widgetConfigurationPreviewHeightDp(type: Int): Int = when (type) {
@@ -213,6 +234,7 @@ open class ScheduleWidgetProvider : AppWidgetProvider() {
         preferences.edit().also { editor ->
             appWidgetIds.forEach { widgetId ->
                 editor.remove(ScheduleWidgetConfigureActivity.contentKey(widgetId))
+                editor.remove(ScheduleWidgetConfigureActivity.privacyKey(widgetId))
                 editor.remove(ScheduleWidgetConfigureActivity.appearanceKey(widgetId))
                 editor.remove(ScheduleWidgetConfigureActivity.backgroundKey(widgetId))
                 editor.remove(ScheduleWidgetConfigureActivity.backgroundOpacityKey(widgetId))
@@ -383,6 +405,9 @@ internal object ScheduleWidgetViews {
             null
         }
         val contentFilter = widgetContentForProvider(providerClassName, preview?.content ?: savedContent)
+        val privacy = preview?.privacy ?: instancePreferences.getBoolean(
+            ScheduleWidgetConfigureActivity.privacyKey(widgetId), false,
+        )
         val widgetType = preview?.type ?: widgetTypeForProvider(
             providerClassName,
             instancePreferences.getInt(
@@ -493,7 +518,7 @@ internal object ScheduleWidgetViews {
             else backgroundOpacity / 100f,
         )
 
-        val content = runCatching { snapshot?.let(::JSONObject) }
+        val content = runCatching { snapshot.takeUnless { privacy }?.let(::JSONObject) }
             .getOrNull()
             ?.takeIf { isSupportedWidgetSnapshotSchema(it.optInt("schemaVersion")) || it.isWidgetCoverageNotice() }
         val generatedAt = content?.optString("generatedAtUtc")
@@ -545,7 +570,7 @@ internal object ScheduleWidgetViews {
                 history.optJSONObject(index)?.let(::parseWidgetEvent)
             }
         }.orEmpty()
-        val todayEvents = todayWidgetEvents(
+        val remainingToday = todayWidgetEvents(
             events = projectedSchedule + unscheduledActualEvents,
             today = today,
             nowMillis = nowMillis,
@@ -561,6 +586,9 @@ internal object ScheduleWidgetViews {
                 1
             },
         )
+        val todayEvents = if (isTodayScheduleWidgetType(widgetType)) {
+            withCompletedToday(remainingToday, projectedSchedule + weekEvents(), today, contentFilter)
+        } else remainingToday
         // Completed standalone sessions have a stable ID and civil date in
         // weekly history. The active-session projection may omit both.
         val completedToday = if (isTodayScheduleWidgetType(widgetType) && todayEvents.isEmpty()) {
@@ -686,6 +714,9 @@ internal object ScheduleWidgetViews {
         // Launcher hosts reapply RemoteViews in place after a day off or layout switch.
         views.setViewVisibility(R.id.widget_heading, View.VISIBLE)
         views.setViewVisibility(R.id.widget_detail, View.VISIBLE)
+        for (id in listOf(R.id.widget_heading, R.id.widget_second_heading, R.id.widget_third_heading)) {
+            views.setFloat(id, "setAlpha", 1f)
+        }
         // The host may reuse the previous layout across a new event or type.
         views.setChronometer(R.id.widget_start_clock, 0L, null, false)
         views.setViewVisibility(R.id.widget_start_clock, View.GONE)
@@ -702,7 +733,13 @@ internal object ScheduleWidgetViews {
         views.setViewVisibility(R.id.widget_week_content, View.GONE)
         views.setViewVisibility(R.id.widget_week_strip, View.GONE)
         views.setViewVisibility(R.id.widget_week_agenda, View.GONE)
+        val clickRows = mutableListOf<Pair<String, String>?>()
+        val weekRows = mutableListOf<Pair<RemoteViews, Pair<String, String>?>>()
         when {
+            privacy -> {
+                views.setTextViewText(R.id.widget_heading, "Details hidden")
+                views.setTextViewText(R.id.widget_detail, context.getString(R.string.schedule_widget_open_app))
+            }
             unavailable || (upcoming == null && !incomplete) -> {
                 views.setTextViewText(R.id.widget_heading, context.getString(R.string.schedule_widget_unavailable))
                 views.setTextViewText(R.id.widget_detail, context.getString(R.string.schedule_widget_open_app))
@@ -741,6 +778,7 @@ internal object ScheduleWidgetViews {
                     nowMillis = nowMillis,
                     contentFilter = contentFilter,
                     expanded = weekWidgetShowsExpandedAgenda(layout),
+                    weekRows = weekRows,
                     primaryColor = customTextPalette?.primary,
                     secondaryColor = customTextPalette?.secondary,
                 )
@@ -754,6 +792,8 @@ internal object ScheduleWidgetViews {
                     generatedAt, time.instant, zone, timeFormatter(context),
                 )
                 agenda.rows.forEachIndexed { index, event ->
+                    clickRows.add(event.event.takeIf { it.hasKnownDate && it.actualWork?.unscheduled != true }
+                        ?.let { it.id to it.localDate.toString() })
                     writeTodayEventLine(
                         context, views, event, zone, position = index, onLightSurface = onLightSurface,
                         categoryOverrideColor = categoryOverrideColor, snapshotTime = snapshotTime,
@@ -834,6 +874,9 @@ internal object ScheduleWidgetViews {
                 }
             }
             else -> {
+                clickRows.add(next.optString("id") to next.optString("localDate"))
+                val selected = parseWidgetEvent(next)
+                val splitLabel = selected?.let { widgetSplitLabel(it, nowMillis) }
                 if (!compact && !shortWide) {
                     var launcherClock: Long? = null
                     var timerFormat: String? = null
@@ -842,8 +885,6 @@ internal object ScheduleWidgetViews {
                             next.optJSONArray("intervals")?.length() == 0
                         ) {
                             context.getString(R.string.schedule_widget_all_day_deadline)
-                        } else if (ongoing) {
-                            widgetOngoingLabel(next.optString("kind"), parseActualWork(next.optJSONObject("actualWork")))
                         } else {
                             val metrics = context.resources.displayMetrics
                             val scale = singleWidgetTextScale(
@@ -860,11 +901,18 @@ internal object ScheduleWidgetViews {
                                 (widthDp - 2 * paddingDp) * metrics.density
                             // A launcher-owned clock keeps moving during delayed alarm delivery.
                             // Preview views and constrained hosts retain the dated fallback.
-                            if (preview == null) timerFormat = launcherTimerFormat(::fits)
-                            if (timerFormat != null) {
-                                launcherClock = time.countdownBase(nextStart)
+                            if (preview == null) {
+                                timerFormat = when {
+                                    ongoing -> "End timer · %s".takeIf { fits(it.replace("%s", "−00:00:00")) }
+                                    splitLabel != null -> "Next block · %s".takeIf { fits(it.replace("%s", "−00:00:00")) }
+                                    else -> launcherTimerFormat(::fits)
+                                }
                             }
-                            nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
+                            if (timerFormat != null) {
+                                launcherClock = if (ongoing) time.endCountdownBase(nextEnd) else time.countdownBase(nextStart)
+                            }
+                            if (ongoing) "Scheduled interval"
+                            else nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
                         }
                     } else {
                         context.resources.getQuantityString(
@@ -892,7 +940,12 @@ internal object ScheduleWidgetViews {
                     "deadline" -> context.getString(R.string.schedule_widget_deadline) to widgetCategoryColor("deadline", onLightSurface)
                     else -> context.getString(R.string.schedule_widget_event) to widgetCategoryColor("event", onLightSurface)
                 }
-                views.setTextViewText(R.id.widget_category, category)
+                val status = when {
+                    ongoing -> widgetOngoingLabel(next.optString("kind"), selected?.actualWork)
+                    splitLabel != null -> splitLabel
+                    else -> null
+                }
+                views.setTextViewText(R.id.widget_category, status?.let { "$category · $it" } ?: category)
                 views.setTextColor(R.id.widget_category, categoryOverrideColor ?: categoryColor)
                 views.setViewVisibility(R.id.widget_category, View.VISIBLE)
                 val startTime = Instant.ofEpochMilli(nextStart).atZone(zone)
@@ -910,9 +963,9 @@ internal object ScheduleWidgetViews {
                 ) {
                     context.getString(R.string.schedule_widget_due_on, startTime.format(dateFormatter))
                 } else if (ongoing) {
-                    val endsAt = Instant.ofEpochMilli(nextEnd)
-                        .atZone(zone)
-                        .format(timeFormatter(context))
+                    val endsAt = if (endTime.toLocalDate() != today) {
+                        "${endTime.format(dateFormatter)} ${endTime.format(timeFormatter(context))}"
+                    } else endTime.format(timeFormatter(context))
                     val end = context.getString(R.string.schedule_widget_ends_at, endsAt)
                     if (widgetType == ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT) {
                         end
@@ -1033,14 +1086,18 @@ internal object ScheduleWidgetViews {
         views.setInt(R.id.widget_second_detail, "setMaxLines", 1)
         views.setInt(R.id.widget_third_heading, "setMaxLines", 1)
         views.setInt(R.id.widget_third_detail, "setMaxLines", 1)
-        // FLAG_UPDATE_CURRENT changes an existing widget's destination. Never
-        // bind it in a draft preview or a render superseded before submission.
-        if (preview != null) return { views }
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        if (launch == null) return { views }
+        // Never bind a draft preview or a render superseded before submission.
+        val launch = if (preview == null) {
+            context.packageManager.getLaunchIntentForPackage(context.packageName)
+        } else null
+        if (launch == null) return {
+            weekRows.forEach { (row, _) -> views.addView(R.id.widget_week_agenda, row) }
+            views
+        }
         val destination = when {
             widgetType == ScheduleWidgetConfigureActivity.TYPE_MONTH -> "week"
             widgetType == ScheduleWidgetConfigureActivity.TYPE_WORK_SUMMARY -> "work"
+            contentFilter == ScheduleWidgetConfigureActivity.CONTENT_PLANS -> "plans"
             contentFilter == ScheduleWidgetConfigureActivity.CONTENT_WORK -> "work"
             contentFilter in setOf(
                 ScheduleWidgetConfigureActivity.CONTENT_STUDY,
@@ -1050,19 +1107,35 @@ internal object ScheduleWidgetViews {
             widgetType == ScheduleWidgetConfigureActivity.TYPE_WEEK -> "week"
             else -> "today"
         }
-        launch.putExtra(MainActivity.EXTRA_SCHEDULE_DESTINATION, destination)
         // Keep the Flutter task and its editor stack alive on a warm tap.
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun pending(target: String): PendingIntent {
+            val intent = Intent(launch)
+                .addCategory(widgetTapIdentity(target))
+                .putExtra(MainActivity.EXTRA_SCHEDULE_DESTINATION, target)
+            return PendingIntent.getActivity(context, widgetId, intent, PendingIntent.FLAG_IMMUTABLE)
+        }
         return {
-            views.setOnClickPendingIntent(
-                R.id.widget_root,
-                PendingIntent.getActivity(
-                    context,
-                    widgetId,
-                    launch,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
+            val general = pending(destination)
+            views.setOnClickPendingIntent(R.id.widget_root, general)
+            // Rebind every field even on empty, redacted and aggregate views.
+            // Hosts reapply RemoteViews and can otherwise retain old actions.
+            listOf(
+                intArrayOf(R.id.widget_category, R.id.widget_heading, R.id.widget_detail),
+                intArrayOf(R.id.widget_second_category, R.id.widget_second_heading, R.id.widget_second_detail),
+                intArrayOf(R.id.widget_third_category, R.id.widget_third_heading, R.id.widget_third_detail),
+            ).forEachIndexed { index, ids ->
+                val target = widgetTapDestination(destination, clickRows.getOrNull(index), privacy)
+                val action = if (target == destination) general else pending(target)
+                ids.forEach { views.setOnClickPendingIntent(it, action) }
+            }
+            for ((row, event) in weekRows) {
+                if (event != null) {
+                    val target = widgetTapDestination(destination, event, privacy)
+                    row.setOnClickPendingIntent(R.id.week_agenda_summary, pending(target))
+                }
+                views.addView(R.id.widget_week_agenda, row)
+            }
             views
         }
     }
@@ -1089,6 +1162,7 @@ internal object ScheduleWidgetViews {
         nowMillis: Long,
         contentFilter: Int,
         expanded: Boolean,
+        weekRows: MutableList<Pair<RemoteViews, Pair<String, String>?>>,
         primaryColor: Int?,
         secondaryColor: Int?,
     ) {
@@ -1138,11 +1212,14 @@ internal object ScheduleWidgetViews {
                     else "${day.date.format(dayFormatter)} ${day.date.dayOfMonth}"
                 row.setTextViewText(R.id.week_agenda_day, label)
                 row.setTextViewText(R.id.week_agenda_summary, weekWidgetDaySummary(day))
+                val target = day.events.singleOrNull()?.event
+                    ?.takeIf { it.hasKnownDate && it.actualWork?.unscheduled != true }
+                    ?.let { it.id to it.localDate.toString() }
                 (if (day.date == today) primaryColor else secondaryColor)?.let {
                     row.setTextColor(R.id.week_agenda_day, it)
                 }
                 primaryColor?.let { row.setTextColor(R.id.week_agenda_summary, it) }
-                views.addView(R.id.widget_week_agenda, row)
+                weekRows.add(row to target)
             }
         } else {
             views.removeAllViews(R.id.widget_week_strip)
@@ -1221,6 +1298,7 @@ internal object ScheduleWidgetViews {
                             "work" to eventCounts.optInt("work", 0),
                             "classSession" to eventCounts.optInt("classSession", 0),
                             "deadline" to eventCounts.optInt("deadline", 0),
+                            "personal" to eventCounts.optInt("personal", 0),
                         ),
                         contentFilter,
                     )
@@ -1281,6 +1359,25 @@ internal object ScheduleWidgetViews {
         val workedShiftCount = summary.optInt("workedShiftCount", 0).coerceAtLeast(0)
         val actualTrackedMinutes = summary.optInt("actualTrackedMinutes", 0).coerceAtLeast(0)
         val unscheduledActualMinutes = summary.optInt("unscheduledActualMinutes", 0).coerceAtLeast(0)
+        if (summary.has("scheduledMinutes")) {
+            val labels = workWidgetHourLabels(
+                // Legacy recordedMinutes includes roster estimates for untracked completions.
+                scheduled = summary.optInt("scheduledMinutes", -1),
+                recorded = summary.optInt("actualTrackedMinutes", -1),
+                overtime = summary.optInt("premiumEligibleMinutes", -1),
+                estimated = summary.optInt("recordedMinutes", -1),
+            )
+            views.setTextViewText(R.id.widget_date, context.getString(R.string.schedule_widget_work_week))
+            views.setTextViewText(R.id.widget_today_count, labels.scheduled)
+            views.setTextViewText(R.id.widget_heading, labels.recorded)
+            views.setTextViewText(R.id.widget_detail, labels.overtime)
+            views.setViewVisibility(R.id.widget_today_count, View.VISIBLE)
+            if (layout == ScheduleWidgetLayout.TALL_EXPANDED) {
+                views.setTextViewText(R.id.widget_second_detail, labels.estimated)
+                views.setViewVisibility(R.id.widget_second_detail, View.VISIBLE)
+            }
+            return
+        }
         if (workedShiftCount == 0 && actualTrackedMinutes == 0) {
             views.setTextViewText(R.id.widget_date, context.getString(R.string.schedule_widget_work_week))
             views.setTextViewText(R.id.widget_today_count, context.getString(R.string.schedule_widget_work_summary_empty_count))
@@ -1390,6 +1487,9 @@ internal object ScheduleWidgetViews {
             title = event.optString("title"),
             localDate = localDate,
             isDayOff = event.optBoolean("isDayOff"),
+            isUntimed = intervals.length() == 0 && rawIntervals != null &&
+                (event.optJSONArray("timeIssues")?.length() ?: 0) == 0 &&
+                (event.optString("kind") == "personal" || event.optString("workCategory") in setOf("leave", "restDay")),
             isCompleted = event.optBoolean("isCompleted"),
             actualWork = parseActualWork(event.optJSONObject("actualWork")),
             hasTimeIssues = rawIntervals == null || (event.optJSONArray("timeIssues")?.length() ?: 0) > 0,
@@ -1447,7 +1547,10 @@ internal object ScheduleWidgetViews {
             "deadline" -> context.getString(R.string.schedule_widget_deadline) to widgetCategoryColor("deadline", onLightSurface)
             else -> context.getString(R.string.schedule_widget_event) to widgetCategoryColor("event", onLightSurface)
         }
-        views.setTextViewText(categoryId, widgetTodayLineCategory(line, category))
+        val finished = line.event.weekCompleted
+        val label = widgetTodayLineCategory(line, category)
+        views.setTextViewText(categoryId, if (finished) "Completed · $label" else label)
+        views.setFloat(headingId, "setAlpha", if (finished) 0.8f else 1f)
         views.setTextColor(categoryId, categoryOverrideColor ?: color)
         views.setViewVisibility(categoryId, View.VISIBLE)
         views.setTextViewText(
@@ -1455,7 +1558,10 @@ internal object ScheduleWidgetViews {
             widgetTodayLineTitle(line).ifBlank { context.getString(R.string.schedule_widget_event) },
         )
         views.setViewVisibility(headingId, View.VISIBLE)
-        val scheduleDetail = if (line.event.actualWork != null && line.startMillis == null) {
+        val splitTimes = widgetSplitTimes(line.event, zone, timeFormatter(context))
+        val scheduleDetail = if (splitTimes != null) {
+            splitTimes
+        } else if (line.event.actualWork != null && line.startMillis == null) {
             null
         } else if (line.event.isDateOnlyDeadline) {
             context.getString(R.string.schedule_widget_due_on, line.event.localDate.format(dateFormatter))
@@ -1477,7 +1583,7 @@ internal object ScheduleWidgetViews {
                 "${start.format(timeFormatter(context))} – ${end.format(dateFormatter)} ${end.format(timeFormatter(context))}"
             }
         }
-        val detail = widgetTodayLineDetail(scheduleDetail, line.event.actualWork, line.ongoing, snapshotTime)
+        val detail = widgetTodayLineDetail(scheduleDetail, line.event.actualWork, line.ongoing && splitTimes == null, snapshotTime)
         views.setTextViewText(detailId, detail)
         views.setViewVisibility(detailId, View.VISIBLE)
     }

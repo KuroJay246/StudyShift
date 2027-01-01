@@ -14,6 +14,7 @@ internal data class WidgetConfigurationProfile(
     val appearance: Int,
     val background: Int,
     val opacity: Int,
+    val privacy: Boolean = false,
 ) {
     fun toMap(): Map<String, Any> = mapOf(
         "provider" to provider,
@@ -22,6 +23,7 @@ internal data class WidgetConfigurationProfile(
         "appearance" to appearance,
         "background" to background,
         "opacity" to opacity,
+        "privacy" to privacy,
     )
 
     fun label(): String {
@@ -38,9 +40,10 @@ internal data class WidgetConfigurationProfile(
             ScheduleWidgetConfigureActivity.CONTENT_STUDY -> "Study schedule"
             ScheduleWidgetConfigureActivity.CONTENT_CLASSES -> "Classes"
             ScheduleWidgetConfigureActivity.CONTENT_DEADLINES -> "Deadlines"
+            ScheduleWidgetConfigureActivity.CONTENT_PLANS -> "Plans"
             else -> "All schedules"
         }
-        return "$layout · $scope"
+        return "$layout · $scope" + if (privacy) " · Private" else ""
     }
 
     companion object {
@@ -53,10 +56,12 @@ internal data class WidgetConfigurationProfile(
             val appearance = value["appearance"] as? Int ?: return null
             val background = value["background"] as? Int ?: return null
             val opacity = value["opacity"] as? Int ?: return null
-            if (provider !in providers || type !in 0..ScheduleWidgetConfigureActivity.TYPE_LAST || content !in 0..4 ||
+            val privacy = if (value.containsKey("privacy")) value["privacy"] as? Boolean ?: return null else false
+            if (provider !in providers || type !in 0..ScheduleWidgetConfigureActivity.TYPE_LAST ||
+                content !in 0..ScheduleWidgetConfigureActivity.CONTENT_PLANS ||
                 appearance !in 0..4 || background !in 0..6 || opacity !in 50..100
             ) return null
-            return WidgetConfigurationProfile(provider, type, content, appearance, background, opacity)
+            return WidgetConfigurationProfile(provider, type, content, appearance, background, opacity, privacy)
         }
     }
 }
@@ -67,6 +72,7 @@ internal data class WidgetConfigurationSelection(
     val appearance: Int,
     val background: Int,
     val opacity: Int,
+    val privacy: Boolean = false,
 )
 
 internal object WidgetConfigurationProfileStore {
@@ -98,7 +104,8 @@ internal object WidgetConfigurationProfileStore {
                     content = settings.getInt(
                         ScheduleWidgetConfigureActivity.contentKey(id),
                         ScheduleWidgetProvider.defaultContent(providerName),
-                    ).coerceIn(0, 4),
+                    ).coerceIn(0, ScheduleWidgetConfigureActivity.CONTENT_PLANS),
+                    privacy = settings.getBoolean(ScheduleWidgetConfigureActivity.privacyKey(id), false),
                     appearance = settings.getInt(
                         ScheduleWidgetConfigureActivity.appearanceKey(id),
                         ScheduleWidgetConfigureActivity.APPEARANCE_SYSTEM,
@@ -192,6 +199,7 @@ internal object WidgetConfigurationProfileStore {
     ) = WidgetConfigurationSelection(
         type = fixedType ?: profile.type,
         content = fixedContent ?: profile.content,
+        privacy = profile.privacy,
         appearance = profile.appearance,
         background = profile.background,
         opacity = clampWidgetBackgroundOpacity(profile.opacity),

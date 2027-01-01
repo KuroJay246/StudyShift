@@ -8,6 +8,24 @@ import org.junit.Test
 
 class WidgetConfigurationProfileStoreTest {
     @Test
+    fun privatePlansRoundTripWithoutChangingExistingWidgetIdsOrLegacyDefaults() {
+        val profile = WidgetConfigurationProfile("today", 1, 5, 2, 0, 100, privacy = true)
+        assertEquals(profile, WidgetConfigurationProfile.fromMap(profile.toMap()))
+        assertEquals(false, WidgetConfigurationProfile.fromMap(profile.toMap() - "privacy")?.privacy)
+        assertNull(WidgetConfigurationProfile.fromMap(profile.toMap() + ("privacy" to "yes")))
+        assertNull(WidgetConfigurationProfile.fromMap(profile.toMap() + ("content" to 6)))
+        val chosen = WidgetConfigurationProfileStore.applyToNewWidget(profile, null, null)
+        assertTrue(chosen.privacy)
+        assertEquals(ScheduleWidgetConfigureActivity.CONTENT_PLANS, chosen.content)
+        assertEquals("personal", nextProjectionKey(chosen.content))
+        assertTrue(matchesWidgetContentFilter(chosen.content, "personal"))
+        assertFalse(matchesWidgetContentFilter(chosen.content, "work"))
+        val counts = mapOf("personal" to 2, "work" to 3)
+        assertEquals(2, monthWidgetEventCount(counts, chosen.content))
+        assertEquals(5, monthWidgetEventCount(counts, ScheduleWidgetConfigureActivity.CONTENT_ALL))
+    }
+
+    @Test
     fun profileSerializationNeverContainsLauncherWidgetId() {
         val profile = WidgetConfigurationProfile("today", 1, 3, 3, 4, 78)
 

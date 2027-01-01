@@ -28,7 +28,8 @@ class WidgetRefreshScheduleTest {
         val end = now + 600_000L
         slots.add(now + 900_000L, now + 1_800_000L, completed = false, dayOff = false)
         slots.add(now - 60_000L, end, completed = false, dayOff = false)
-        assertEquals(end, slots.next(now, true, ZoneId.of("UTC")))
+        assertEquals(end - 60_000L, slots.next(now, true, ZoneId.of("UTC")))
+        assertEquals(end, slots.next(end - 60_000L, true, ZoneId.of("UTC")))
         assertEquals(end + 60_000L, slots.next(end, true, ZoneId.of("UTC")))
     }
 

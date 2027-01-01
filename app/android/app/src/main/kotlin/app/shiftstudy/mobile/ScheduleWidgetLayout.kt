@@ -120,6 +120,16 @@ internal fun widgetTodayLineDetail(
 
 internal fun widgetUnscheduledWorkTitle() = "Unscheduled work"
 
+internal data class WorkWidgetHours(val scheduled: String, val recorded: String, val overtime: String, val estimated: String)
+
+internal fun workWidgetHourLabels(scheduled: Int, recorded: Int, overtime: Int, estimated: Int): WorkWidgetHours {
+    fun label(minutes: Int) = if (minutes < 0) "Unknown" else formatWidgetTrackedDuration(minutes)
+    return WorkWidgetHours(
+        "Scheduled · ${label(scheduled)}", "Recorded · ${label(recorded)}",
+        "Est. overtime · ${label(overtime)}", "Est. total · ${label(estimated)}",
+    )
+}
+
 internal data class ScheduleWidgetPreviewBounds(val widthDp: Float, val heightDp: Float)
 
 /** Prefer the launcher's current allocation so configuration and saved widgets choose the same layout. */
@@ -206,6 +216,7 @@ internal data class ScheduleWidgetEvent(
     val actualWork: WidgetActualWork? = null,
     val hasTimeIssues: Boolean = false,
     val hasKnownDate: Boolean = true,
+    val isUntimed: Boolean = false,
 ) {
     val isDateOnlyDeadline: Boolean
         get() = kind == "deadline" && intervals.isEmpty() && !hasTimeIssues
@@ -304,7 +315,7 @@ internal fun weekWidgetDays(
     }
 }
 
-private val ScheduleWidgetEvent.weekCompleted: Boolean
+internal val ScheduleWidgetEvent.weekCompleted: Boolean
     get() = isCompleted || actualWork?.state == "completed"
 
 internal fun weekWidgetDaySummary(day: WeekWidgetDay): String {
@@ -473,7 +484,7 @@ internal fun todayWidgetEvents(
                     event, null, null, false,
                     separateSession = !event.hasKnownDate || event.localDate != today,
                 )
-            } else if (event.isDayOff || event.isDateOnlyDeadline) {
+            } else if (event.isDayOff || event.isDateOnlyDeadline || event.isUntimed) {
                 if (event.localDate == today) ScheduleWidgetEventLine(event, null, null, false)
                 else null
             } else {
@@ -507,6 +518,43 @@ internal fun todayWidgetEvents(
         )
         .take(limit.coerceAtLeast(0))
         .toList()
+}
+
+/** Completed rows follow live ones. Future plans and untracked time remain independent. */
+internal fun withCompletedToday(
+    remaining: List<ScheduleWidgetEventLine>,
+    events: List<ScheduleWidgetEvent>,
+    today: LocalDate,
+    contentFilter: Int,
+): List<ScheduleWidgetEventLine> = remaining + events.asSequence()
+    .filter { it.weekCompleted && it.localDate == today && it.actualWork?.unscheduled != true }
+    .filter { matchesWidgetContentFilter(contentFilter, it.kind) }
+    .distinctBy { it.id }
+    .map { event ->
+        val slot = event.intervals.firstOrNull()
+        ScheduleWidgetEventLine(event, slot?.startMillis, slot?.endMillis, false)
+    }.toList()
+
+internal fun widgetSplitLabel(event: ScheduleWidgetEvent, nowMillis: Long): String? {
+    if (event.intervals.none { it.endMillis <= nowMillis } ||
+        event.intervals.none { it.startMillis > nowMillis } ||
+        event.intervals.any { it.startMillis <= nowMillis && nowMillis < it.endMillis }
+    ) return null
+    return when (event.actualWork?.state) {
+        "paused" -> "On break"
+        "active" -> "Working"
+        else -> "Roster gap"
+    }
+}
+
+internal fun widgetSplitTimes(event: ScheduleWidgetEvent, zone: java.time.ZoneId, clock: DateTimeFormatter): String? {
+    if (event.intervals.size < 2) return null
+    return event.intervals.joinToString(" / ") { slot ->
+        val start = java.time.Instant.ofEpochMilli(slot.startMillis).atZone(zone)
+        val end = java.time.Instant.ofEpochMilli(slot.endMillis).atZone(zone)
+        val days = end.toLocalDate().toEpochDay() - start.toLocalDate().toEpochDay()
+        "${start.format(clock)}–${end.format(clock)}" + if (days > 0) " +$days" else ""
+    }
 }
 
 /** A day off is useful Next Event content even though it has no timed interval. */
@@ -605,6 +653,8 @@ internal fun scheduleWidgetEmptyResources(contentFilter: Int, compact: Boolean):
             if (compact) R.string.schedule_widget_empty_classes_compact else R.string.schedule_widget_empty_classes
         ScheduleWidgetConfigureActivity.CONTENT_DEADLINES ->
             if (compact) R.string.schedule_widget_empty_deadlines_compact else R.string.schedule_widget_empty_deadlines
+        ScheduleWidgetConfigureActivity.CONTENT_PLANS ->
+            if (compact) R.string.schedule_widget_empty_plans_compact else R.string.schedule_widget_empty_plans
         else -> if (compact) R.string.schedule_widget_empty_compact else R.string.schedule_widget_no_events
     }
     val detail = when {
@@ -619,6 +669,8 @@ internal fun scheduleWidgetEmptyResources(contentFilter: Int, compact: Boolean):
             R.string.schedule_widget_empty_hint_classes
         contentFilter == ScheduleWidgetConfigureActivity.CONTENT_DEADLINES ->
             R.string.schedule_widget_empty_hint_deadlines
+        contentFilter == ScheduleWidgetConfigureActivity.CONTENT_PLANS ->
+            R.string.schedule_widget_empty_hint_plans
         else -> R.string.schedule_widget_empty_hint_all
     }
     return title to detail

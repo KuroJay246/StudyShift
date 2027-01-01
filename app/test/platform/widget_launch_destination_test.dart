@@ -14,10 +14,36 @@ void main() {
     expect(parse(['dark', 'blue']), isNull);
     expect(parse(['dark', 'blue', 'settings']), isNull);
     expect(parse(['dark', 'blue', '']), isNull);
-    for (final value in ['today', 'week', 'work', 'study']) {
+    for (final value in ['today', 'week', 'work', 'study', 'plans']) {
       expect(parse(['dark', 'blue', value]), value);
     }
   });
+
+  test(
+    'widget row passes an opaque ID and exact civil date through launch',
+    () {
+      const raw = 'event/work/2032-02-29/team/a|b';
+      expect(
+        WidgetLaunchDestinationBridge.fromEntrypointArgs(['', '', raw]),
+        raw,
+      );
+      final target = WidgetDestinationTap.parse(raw)!;
+      expect(target.destination, 'work');
+      expect(target.occurrence!.itemId, 'team/a|b');
+      expect(target.occurrence!.occurrenceDate.toString(), '2032-02-29');
+      for (final value in [
+        'event/work/2031-02-29/a',
+        'event/settings/2032-02-29/a',
+        'event/work/2032-02-29/',
+        'event/study/2032-02-29/ ',
+      ]) {
+        expect(
+          WidgetLaunchDestinationBridge.fromEntrypointArgs(['', '', value]),
+          isNull,
+        );
+      }
+    },
+  );
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;

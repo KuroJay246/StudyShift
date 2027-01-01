@@ -26,8 +26,16 @@ import 'package:shift_study/presentation/widgets/schedule_details_sheet.dart';
 
 void main() {
   const widgetSnapshotChannel = MethodChannel('app.shiftstudy/widget_snapshot');
+  const zoneChannel = MethodChannel('app.shiftstudy/time_zone');
 
   setUp(() {
+    // The committed widget refresh reads the native civil zone before
+    // fetching the snapshot. Keep both Android channels deterministic.
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(zoneChannel, (call) async {
+          expect(call.method, 'localIanaTimeZone');
+          return 'UTC';
+        });
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(widgetSnapshotChannel, (call) async {
           expect(call.method, 'saveSnapshot');
@@ -36,6 +44,8 @@ void main() {
   });
 
   tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(zoneChannel, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(widgetSnapshotChannel, null);
   });
@@ -3704,6 +3714,7 @@ void main() {
           expect(call.method, 'saveSnapshot');
           final snapshot = call.arguments as String;
           expect(snapshot, contains('"id":"synthetic-widget-finish"'));
+          expect(snapshot, contains('"deviceTimeZoneId":"UTC"'));
           expect(snapshot, contains('"isCompleted":true'));
           if (!writeStarted.isCompleted) writeStarted.complete();
           return finishSnapshotWrite.future;

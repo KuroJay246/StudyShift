@@ -189,11 +189,31 @@ void main() {
     });
   }
 
+  setUp(() {
+    const channel = MethodChannel('app.shiftstudy/time_zone');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'localIanaTimeZone');
+      return 'UTC';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  });
+
   testWidgets('late manual widget reads cannot erase a newer saved shift', (
     tester,
   ) async {
     const channel = MethodChannel('app.shiftstudy/widget_snapshot');
     final messenger = tester.binding.defaultBinaryMessenger;
+    // Delay before the Drift read transaction. A write on the same
+    // connection cannot commit while that transaction is open.
+    final zone = Completer<String>();
+    var requests = 0;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('app.shiftstudy/time_zone'), (call) async {
+        requests++;
+        return zone.future;
+      },
+    );
     final writes = <List<dynamic>>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       writes.add(jsonDecode(call.arguments as String)['today'] as List);
@@ -220,7 +240,8 @@ void main() {
     await tester.ensureVisible(refresh);
     await tester.tap(refresh);
     await tester.pumpAndSettle();
-    expect(schedule.reads, 1);
+    expect(requests, 1);
+    expect(schedule.reads, 0);
 
     // Leave the old lookup in flight while the passive sync publishes
     // a later, committed edit through the same Android bridge.
@@ -236,7 +257,9 @@ void main() {
     await container.read(widgetSnapshotPublisherProvider).publish([shift], now);
     expect(writes.single.single['id'], shift.id);
     schedule.release.complete();
+    zone.complete('UTC');
     await tester.pumpAndSettle();
+    expect(schedule.reads, 0, reason: 'Stale generation must retire before reading.');
     expect(writes.last.single['id'], shift.id);
     expect(writes, hasLength(1));
   });

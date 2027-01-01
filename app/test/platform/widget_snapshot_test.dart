@@ -20,6 +20,37 @@ void main() {
         .setMockMethodCallHandler(channel, null),
   );
 
+  test('Plans stay distinct from future split roster and tracked time', () {
+    final day = CivilDate(2030, 1, 2);
+    final snapshot = WidgetSnapshot.forSchedule(
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2030, 1, 2, 7),
+      items: [
+        ScheduleItem(
+          id: 'split', title: 'Shift', kind: ScheduleKind.work,
+          workCategory: WorkCategory.shift, startDate: day, timeZoneId: 'UTC',
+          intervals: [
+            EventInterval.sameDay(startMinute: 480, endMinute: 600),
+            EventInterval.sameDay(startMinute: 720, endMinute: 780),
+          ],
+        ),
+        ScheduleItem(
+          id: 'plan', title: 'Plan', kind: ScheduleKind.personal,
+          startDate: day, timeZoneId: 'UTC',
+          intervals: [EventInterval.sameDay(startMinute: 840, endMinute: 900)],
+        ),
+      ],
+    );
+    final payload = jsonDecode(snapshot.encode());
+    expect(payload['nextByFilter']['personal']['id'], 'plan');
+    expect(payload['nextByFilter']['all']['id'], 'split');
+    expect(snapshot.monthDays.whereType<WidgetMonthDay>()
+        .singleWhere((cell) => cell.date == day).countForFilter('personal'), 1);
+    expect(payload['workSummary']['scheduledMinutes'], 180);
+    expect(payload['workSummary']['actualTrackedMinutes'], 0);
+    expect(payload['workSummary']['recordedMinutes'], 0);
+  });
+
   test('snapshot preserves overnight interval dates and upcoming identity', () {
     final day = CivilDate(2026, 11, 5);
     final shift = ScheduleItem(

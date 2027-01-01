@@ -8,6 +8,7 @@ class WidgetConfigurationProfile {
     required this.appearance,
     required this.background,
     required this.opacity,
+    this.privacy = false,
   });
 
   final String provider;
@@ -16,6 +17,7 @@ class WidgetConfigurationProfile {
   final int appearance;
   final int background;
   final int opacity;
+  final bool privacy;
 
   Map<String, Object> toJson() => {
     'provider': provider,
@@ -24,6 +26,7 @@ class WidgetConfigurationProfile {
     'appearance': appearance,
     'background': background,
     'opacity': opacity,
+    'privacy': privacy,
   };
 
   static WidgetConfigurationProfile? tryParse(Object? value) {
@@ -34,6 +37,7 @@ class WidgetConfigurationProfile {
     final appearance = value['appearance'];
     final background = value['background'];
     final opacity = value['opacity'];
+    if (value.containsKey('privacy') && value['privacy'] is! bool) return null;
     if (provider is! String ||
         !const {
           'schedule',
@@ -50,7 +54,7 @@ class WidgetConfigurationProfile {
         type > 5 ||
         content is! int ||
         content < 0 ||
-        content > 4 ||
+        content > 5 ||
         appearance is! int ||
         appearance < 0 ||
         appearance > 4 ||
@@ -69,6 +73,7 @@ class WidgetConfigurationProfile {
       appearance: appearance,
       background: background,
       opacity: opacity,
+      privacy: value['privacy'] == true,
     );
   }
 
@@ -80,9 +85,10 @@ class WidgetConfigurationProfile {
       content == other.content &&
       appearance == other.appearance &&
       background == other.background &&
-      opacity == other.opacity;
+      opacity == other.opacity &&
+      privacy == other.privacy;
 
   @override
   int get hashCode =>
-      Object.hash(provider, type, content, appearance, background, opacity);
+      Object.hash(provider, type, content, appearance, background, opacity, privacy);
 }

@@ -20,6 +20,11 @@ internal class WidgetRenderTime(val instant: Instant, private val elapsedMillis:
 
     fun countdownBase(startMillis: Long) =
         launcherCountdownBase(nowMillis, elapsedMillis, startMillis, zone)
+
+    // Active blocks can end after midnight. Their target is an instant
+    // on the saved timeline, never the end of the entire split shift.
+    fun endCountdownBase(endMillis: Long): Long? =
+        if (endMillis - nowMillis > 60_000L) elapsedMillis + (endMillis - nowMillis) else null
 }
 
 // Rendering and alarms must agree on which interval is visible. An ongoing
@@ -83,7 +88,14 @@ internal class WidgetRefreshIntervals(
             }
             selected
         }
-        return nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, visible + uncertain)
+        val timers = visible + uncertain
+        val edge = nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, timers)
+        if (!refreshCountdown) return edge
+        // Ask for a static end label before a launcher clock reaches zero.
+        // One transition only, with no minute polling during the block.
+        val handoff = timers.asSequence().filter { it.first <= nowMillis }
+            .map { it.second - 60_000L }.filter { it > nowMillis }.minOrNull()
+        return minOf(edge, handoff ?: edge)
     }
 }
 

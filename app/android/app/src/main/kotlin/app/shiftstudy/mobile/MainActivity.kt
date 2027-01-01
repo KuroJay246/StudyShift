@@ -723,6 +723,9 @@ class MainActivity : FlutterActivity() {
                                             ScheduleWidgetProvider.defaultType(provider.name),
                                         ),
                                     ),
+                                    "privacy" to preferences.getBoolean(
+                                        ScheduleWidgetConfigureActivity.privacyKey(widgetId), false,
+                                    ),
                                     "content" to widgetContentForProvider(
                                         provider.name,
                                         preferences.getInt(

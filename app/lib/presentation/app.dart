@@ -8,6 +8,7 @@ import '../application/dependencies.dart';
 import '../data/preferences_repository.dart';
 import '../domain/schedule.dart';
 import '../platform/local_reminders.dart';
+import '../platform/widget_launch_destination.dart';
 import 'motion.dart';
 import 'screens/schedule_pages.dart';
 import 'screens/settings_page.dart';
@@ -285,7 +286,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   late CivilDate _selectedDay;
   bool _followingToday = true;
   ReminderDestination? _pendingReminderDestination;
-  _Destination? _pendingWidgetDestination;
+  WidgetDestinationTap? _pendingWidgetDestination;
   String? _lastOpenedReminder;
   double _destinationSwipeDistance = 0;
   late final ValueNotifier<double> _pagePosition;
@@ -299,6 +300,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     'week' => _Destination.week,
     'work' => _Destination.work,
     'study' => _Destination.school,
+    'plans' => _Destination.plans,
     'more' => _Destination.more,
     _ => _Destination.today,
   };
@@ -306,12 +308,17 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   @override
   void initState() {
     super.initState();
-    _selected = _destinationFor(widget.initialDestination);
+    final tap = WidgetDestinationTap.parse(widget.initialDestination);
+    _selected = _destinationFor(tap?.destination ?? widget.initialDestination);
+    _pendingReminderDestination = tap?.occurrence;
     final initialIndex = _items.indexWhere(
       (item) => item.destination == _selected,
     );
     // Launcher widgets can outlive a change of planner mode.
-    if (initialIndex < 0) _selected = _Destination.today;
+    if (initialIndex < 0) {
+      _selected = _Destination.today;
+      _pendingReminderDestination = null;
+    }
     _pagePosition = ValueNotifier<double>(
       (initialIndex < 0 ? 0 : initialIndex).toDouble(),
     );
@@ -593,13 +600,19 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     if (_guideStep != null || route?.isCurrent == false) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || _guideStep != null || route?.isCurrent == false) return;
-      final tab = _pendingWidgetDestination;
-      if (tab != null) {
+      final tap = _pendingWidgetDestination;
+      if (tap != null) {
         _pendingWidgetDestination = null;
+        if (tap.isCancelled) return;
+        final tab = _destinationFor(tap.destination);
         final items = _items;
         final index = items.indexWhere((item) => item.destination == tab);
         _navigateToIndex(index < 0 ? 0 : index, items);
-        return;
+        if (index < 0) {
+          _pendingReminderDestination = null;
+          return;
+        }
+        _pendingReminderDestination = tap.occurrence;
       }
       final destination = _pendingReminderDestination;
       if (destination == null) return;
@@ -906,12 +919,18 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   @override
   Widget build(BuildContext context) {
     ref.listen(warmWidgetDestinationsProvider, (previous, next) {
-      next.whenData(
-        (tap) => setState(() {
+      next.whenData((tap) {
+        final target = tap.occurrence;
+        if (target != null &&
+            _lastOpenedReminder ==
+                '${target.itemId}|${target.occurrenceDate}') {
+          return;
+        }
+        setState(() {
           _pendingReminderDestination = null;
-          _pendingWidgetDestination = _destinationFor(tap.destination);
-        }),
-      );
+          _pendingWidgetDestination = tap;
+        });
+      });
     });
     ref.listen(reminderDestinationsProvider, (previous, next) {
       next.whenData((destination) {

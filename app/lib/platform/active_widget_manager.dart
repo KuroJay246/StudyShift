@@ -8,6 +8,7 @@ class ActiveWidgetInstance {
     required this.content,
     required this.appearance,
     required this.opacity,
+    this.privacy = false,
   });
 
   final int id;
@@ -16,6 +17,7 @@ class ActiveWidgetInstance {
   final int content;
   final int appearance;
   final int opacity;
+  final bool privacy;
 
   String get family => provider != 'schedule'
       ? provider
@@ -45,6 +47,7 @@ class ActiveWidgetInstance {
       2 => 'Study schedule',
       3 => 'Classes',
       4 => 'Deadlines',
+      5 => 'Plans',
       _ => 'All schedules',
     };
     final style = switch (appearance) {
@@ -54,8 +57,9 @@ class ActiveWidgetInstance {
       4 => 'Transparent',
       _ => 'Match device',
     };
-    if (appearance == 4) return '$scope · $style';
-    return '$scope · $style · $opacity% opacity';
+    final visibility = privacy ? ' · Private' : '';
+    if (appearance == 4) return '$scope · $style$visibility';
+    return '$scope · $style · $opacity% opacity$visibility';
   }
 
   static ActiveWidgetInstance? tryParse(Object? value) {
@@ -66,6 +70,7 @@ class ActiveWidgetInstance {
     final content = value['content'];
     final appearance = value['appearance'];
     final opacity = value['opacity'];
+    if (value.containsKey('privacy') && value['privacy'] is! bool) return null;
     if (id is! int ||
         id < 0 ||
         provider is! String ||
@@ -86,7 +91,7 @@ class ActiveWidgetInstance {
         type < 0 ||
         type > 5 ||
         content < 0 ||
-        content > 4 ||
+        content > 5 ||
         appearance < 0 ||
         appearance > 4 ||
         opacity < 50 ||
@@ -100,6 +105,7 @@ class ActiveWidgetInstance {
       content: content,
       appearance: appearance,
       opacity: opacity,
+      privacy: value['privacy'] == true,
     );
   }
 }

@@ -27,6 +27,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
     private var selectedType = TYPE_NEXT_EVENT
     private var fixedType: Int? = null
     private var selectedContent = CONTENT_ALL
+    private var selectedPrivacy = false
     private var fixedContent: Int? = null
     private var selectedAppearance = APPEARANCE_SYSTEM
     private var selectedBackground = WidgetBackgroundPreset.THEME
@@ -45,6 +46,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
         outState.putInt("draftWidgetId", widgetId)
         outState.putInt("draftType", selectedType)
         outState.putInt("draftContent", selectedContent)
+        outState.putBoolean("draftPrivacy", selectedPrivacy)
         outState.putInt("previousAppearance", previousAppearance)
         outState.putInt("draftAppearance", selectedAppearance)
         outState.putInt("draftBackground", selectedBackground)
@@ -93,7 +95,8 @@ class ScheduleWidgetConfigureActivity : Activity() {
             typeKey(widgetId), ScheduleWidgetProvider.defaultType(providerInfo.provider.className),
         ).coerceIn(TYPE_NEXT_EVENT..TYPE_LAST)
         selectedContent = fixedContent ?: prefs.getInt(contentKey(widgetId), CONTENT_ALL)
-            .coerceIn(CONTENT_ALL..CONTENT_DEADLINES)
+            .coerceIn(CONTENT_ALL..CONTENT_PLANS)
+        selectedPrivacy = prefs.getBoolean(privacyKey(widgetId), false)
         selectedAppearance = prefs.getInt(appearanceKey(widgetId), APPEARANCE_SYSTEM).coerceIn(APPEARANCE_SYSTEM..APPEARANCE_TRANSPARENT)
         selectedBackground = prefs.getInt(backgroundKey(widgetId), WidgetBackgroundPreset.THEME)
             .coerceIn(WidgetBackgroundPreset.THEME..WidgetBackgroundPreset.LAST)
@@ -103,6 +106,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
         if (savedInstanceState != null && savedInstanceState.getInt("draftWidgetId", -1) == widgetId) {
             selectedType = fixedType ?: savedInstanceState.getInt("draftType", selectedType)
             selectedContent = fixedContent ?: savedInstanceState.getInt("draftContent", selectedContent)
+            selectedPrivacy = savedInstanceState.getBoolean("draftPrivacy", selectedPrivacy)
             previousAppearance = savedInstanceState.getInt("previousAppearance", APPEARANCE_SYSTEM)
             selectedAppearance = savedInstanceState.getInt("draftAppearance", selectedAppearance)
             selectedBackground = savedInstanceState.getInt("draftBackground", selectedBackground)
@@ -171,6 +175,22 @@ class ScheduleWidgetConfigureActivity : Activity() {
         val filters = resources.getStringArray(R.array.schedule_widget_content_options)
         choiceRow(schedule, "Schedules to show", filters.indices.toList(),
             { selectedContent }, { filters[it] }, { selectedContent = it }, enabled = { fixedContent == null })
+        val privacySwitch = android.widget.Switch(this).apply {
+            text = "Hide schedule details"
+            textSize = 17f
+            setTextColor(palette.text)
+            minimumHeight = dp(56)
+            switchPadding = dp(12)
+            isChecked = selectedPrivacy
+            setOnCheckedChangeListener { _, checked ->
+                if (checked != selectedPrivacy) {
+                    selectedPrivacy = checked
+                    updatePreview()
+                }
+            }
+        }
+        schedule.addView(privacySwitch, topMargin(0))
+        refreshRows.add { privacySwitch.isChecked = selectedPrivacy }
         val backgroundGroup = group()
         val backgroundSwitch = android.widget.Switch(this).apply {
             text = "Background"
@@ -300,6 +320,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
                     )
                     selectedType = settings.type
                     selectedContent = settings.content
+                    selectedPrivacy = settings.privacy
                     selectedAppearance = settings.appearance
                     selectedBackground = settings.background
                     selectedBackgroundOpacity = settings.opacity
@@ -407,6 +428,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
                 getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
                     .putInt(typeKey(widgetId), selectedType)
                     .putInt(contentKey(widgetId), selectedContent)
+                    .putBoolean(privacyKey(widgetId), selectedPrivacy)
                     .putInt(appearanceKey(widgetId), selectedAppearance)
                     .putInt(backgroundKey(widgetId), selectedBackground)
                     .putInt(backgroundOpacityKey(widgetId), selectedBackgroundOpacity)
@@ -473,6 +495,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
         val draft = WidgetConfigurationPreview(
             type = selectedType,
             content = selectedContent,
+            privacy = selectedPrivacy,
             appearance = selectedAppearance,
             background = selectedBackground,
             opacity = selectedBackgroundOpacity,
@@ -603,6 +626,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
         const val CONTENT_STUDY = 2
         const val CONTENT_CLASSES = 3
         const val CONTENT_DEADLINES = 4
+        const val CONTENT_PLANS = 5
         const val APPEARANCE_SYSTEM = 0
         const val APPEARANCE_LIGHT = 1
         const val APPEARANCE_DARK = 2
@@ -620,6 +644,7 @@ class ScheduleWidgetConfigureActivity : Activity() {
 
         fun typeKey(widgetId: Int) = "type_$widgetId"
         fun contentKey(widgetId: Int) = "content_$widgetId"
+        fun privacyKey(widgetId: Int) = "privacy_$widgetId"
         fun appearanceKey(widgetId: Int) = "appearance_$widgetId"
         fun backgroundKey(widgetId: Int) = "background_$widgetId"
         fun backgroundOpacityKey(widgetId: Int) = "background_opacity_$widgetId"

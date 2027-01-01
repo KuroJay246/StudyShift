@@ -23,6 +23,9 @@
     <string name="schedule_widget_empty_study">No upcoming classes or deadlines</string>
     <string name="schedule_widget_empty_classes">No upcoming classes</string>
     <string name="schedule_widget_empty_deadlines">No upcoming deadlines</string>
+    <string name="schedule_widget_empty_plans">No upcoming plans</string>
+    <string name="schedule_widget_empty_plans_compact">No plans</string>
+    <string name="schedule_widget_empty_hint_plans">Add a plan</string>
     <string name="schedule_widget_empty_work_compact">No shifts</string>
     <string name="schedule_widget_empty_study_compact">No study plans</string>
     <string name="schedule_widget_empty_classes_compact">No classes yet</string>
@@ -78,6 +81,7 @@
         <item>Study schedule</item>
         <item>Classes</item>
         <item>Deadlines</item>
+        <item>Plans</item>
     </string-array>
     <string-array name="schedule_widget_type_options">
         <item>Next event · 2 × 2</item>
