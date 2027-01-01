@@ -53,6 +53,11 @@ void main() {
     }
 
     Future<void> tap(Finder target) async {
+      if (target.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          target, -180, scrollable: find.byType(Scrollable).first,
+        );
+      }
       await tester.ensureVisible(target);
       await tester.tap(target);
       await tester.pumpAndSettle();
