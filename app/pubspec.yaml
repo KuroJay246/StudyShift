@@ -1,7 +1,7 @@
 name: shift_study
 description: "Private, offline-first personal scheduling for work, study and everyday life."
 publish_to: 'none'
-version: 0.5.4+62281
+version: 0.5.5+62282
 
 environment:
   sdk: ^3.13.7
