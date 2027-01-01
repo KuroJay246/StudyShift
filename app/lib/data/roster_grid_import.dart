@@ -602,6 +602,7 @@ class RosterGridCell {
     this.observations = const [],
     this.alternatives = const [],
     this.confirmedReading,
+    this.peerReviewKey,
     this.visualFills = const [],
     this.visualMeaning,
     this.requiresVisualReview = false,
@@ -615,9 +616,25 @@ class RosterGridCell {
   final List<OcrTextToken> observations;
   final List<RosterReadingAlternative> alternatives;
   final String? confirmedReading;
+  final String? peerReviewKey;
   final List<OcrVisualRegion> visualFills;
   final String? visualMeaning;
   final bool requiresVisualReview;
+
+  RosterGridCell withPeerReview(String? key) => RosterGridCell(
+    text: text,
+    isAmbiguous: isAmbiguous,
+    hasEmbeddedStaffLabel: hasEmbeddedStaffLabel,
+    hasMultipleCodeText: hasMultipleCodeText,
+    hasUncertainColumn: hasUncertainColumn,
+    observations: observations,
+    alternatives: alternatives,
+    visualFills: visualFills,
+    visualMeaning: visualMeaning,
+    requiresVisualReview: requiresVisualReview,
+    confirmedReading: confirmedReading,
+    peerReviewKey: key,
+  );
 
   String? get resolvedReading {
     if (hasEmbeddedStaffLabel || hasUncertainColumn || requiresVisualReview) {
@@ -694,6 +711,22 @@ class RosterGridRow {
   final String? detectedLabel;
   final String? confirmedName;
   final String? confirmedNameEvidenceRevision;
+
+  RosterGridRow withCells(List<RosterGridCell> next) => RosterGridRow(
+    label: label,
+    cells: List.unmodifiable(next),
+    rowId: rowId,
+    staffId: staffId,
+    staffIdReadings: staffIdReadings,
+    markers: markers,
+    labelNeedsReview: labelNeedsReview,
+    nameObservations: nameObservations,
+    nameConflicts: nameConflicts,
+    nameEvidenceRevision: nameEvidenceRevision,
+    detectedLabel: detectedLabel,
+    confirmedName: confirmedName,
+    confirmedNameEvidenceRevision: confirmedNameEvidenceRevision,
+  );
 
   bool get hasCurrentNameConfirmation =>
       confirmedName != null &&
@@ -1830,6 +1863,24 @@ class RosterGridImportParser {
     );
   }
 
+  // Bind the decision to both people, date, employer and observed cells.
+  // A coworker confirmation never confirms a personal schedule cell.
+  String peerReviewKey(
+    RosterGridCandidate table,
+    int owner,
+    int peer,
+    int column,
+    CivilDate date,
+    String? employer,
+  ) => sha256.convert(utf8.encode(jsonEncode([
+    table.page, table.headerTop, column, date.toString(), employer?.trim(),
+    for (final i in [owner, peer]) [
+      i, table.rows[i].staffId, table.rows[i].rowId, table.rows[i].label,
+      table.rows[i].nameEvidenceRevision,
+      for (final t in table.rows[i].cells[column].observations) t.toJson(),
+    ],
+  ]))).toString();
+
   List<String> coworkersForCell(
     RosterGridCandidate table, {
     required int selectedRow,
@@ -1894,6 +1945,19 @@ class RosterGridImportParser {
         RegExp(r'\s+'),
         ' ',
       );
+      if (coworkerScope == RosterCoworkerScope.sameRosterCode &&
+          !cell.requiresVisualReview &&
+          date != null &&
+          cell.peerReviewKey != null &&
+          cell.peerReviewKey == peerReviewKey(
+            table, selectedRow, index, columnIndex, date, employer,
+          ) &&
+          rosterPdfCodeForReview(selectedCell) == target &&
+          rosterPdfCodeForReview(cell) == target &&
+          name.isNotEmpty) {
+        addName(name);
+        continue;
+      }
       final normalized = cell.text.trim().toUpperCase();
       if (cell.isAmbiguous ||
           cell.requiresVisualReview ||
@@ -3049,7 +3113,9 @@ class RosterGridImportParser {
       if (value == '|' ||
           (t.source == RecognitionSource.regionOcr &&
               t.left < bounds.$1 && t.right > bounds.$2 &&
-              value.contains('=') && value.contains(' '))) {
+              value.contains('=') &&
+              (value.contains(' ') ||
+                  t.right - t.left >= 3 * (bounds.$2 - bounds.$1)))) {
         continue;
       }
       if (!contained(t) ||

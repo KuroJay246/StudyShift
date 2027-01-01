@@ -5533,6 +5533,11 @@ Taylor Reed
                 'top': .20, 'bottom': .22, 'page': 0,
                 'source': 'regionOcr', 'geometryOrigin': 'ocrElementBounds',
               },
+              if (includePeer) {
+                'text': 'Q9', 'left': .46, 'right': .50,
+                'top': .24, 'bottom': .26, 'page': 0,
+                'source': 'regionOcr', 'geometryOrigin': 'ocrElementBounds',
+              },
             ] : tokens),
           };
         });
@@ -5568,6 +5573,18 @@ Taylor Reed
     await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
     await tester.pumpAndSettle();
     await selectRosterStaffRow(tester, 'Synthetic employee');
+    if (hybrid && includePeer) {
+      final peers = find.text('Review PDF coworkers');
+      await tester.ensureVisible(peers);
+      await tester.tap(peers);
+      await tester.pumpAndSettle();
+      final peer = find.widgetWithText(CheckboxListTile, 'Synthetic peer');
+      expect(tester.widget<CheckboxListTile>(peer).value, isFalse);
+      await tester.tap(peer);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply choices'));
+      await tester.pumpAndSettle();
+    }
     await showBuildRosterReview(tester);
     return database;
   }
@@ -5867,7 +5884,7 @@ Taylor Reed
     tester,
   ) async {
     final database = await reviewQ7Roster(
-      tester, conflict: false, firstDayOff: true, hybrid: true,
+      tester, conflict: false, firstDayOff: true, hybrid: true, includePeer: true,
     );
     await openImportSection(tester, 'smart-import-group-issues');
     final confirm = find.textContaining('Confirm PDF shift Q7');
@@ -5884,6 +5901,7 @@ Taylor Reed
     final saved = (await ScheduleRepository(database).getItems())
         .singleWhere((item) => item.code == 'Q7');
     expect(saved.intervals, hasLength(2));
+    expect(saved.coworkers, ['Synthetic peer']);
     expect(saved.intervals.first.startMinute, 390);
     expect(saved.intervals.last.endMinute, 960);
   });

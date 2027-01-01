@@ -4229,6 +4229,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     columnIndex: columnIndex,
                     code: normalizedCell,
                     date: day,
+                    employer: _savedWorkplace,
                     legends: legendsForDrafts
                         .where(
                           (entry) => entry.matchesWorkplace(_savedWorkplace),
@@ -4920,6 +4921,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           code: code,
           selectedCodeConfirmed: true,
           date: day,
+          employer: _savedWorkplace,
           legends: available,
           coworkerScope: _rosterCoworkerScope,
         );
@@ -7375,6 +7377,132 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
   }
 
+  Future<void> _reviewPrintedPeers(RosterGridDetection detection) async {
+    final index = _selectedRosterTable;
+    final table = detection.candidates[index];
+    final owner = _selectedRosterRow;
+    final first = _rosterFirstDate;
+    if (owner == null || first == null || !_rosterDatesConfirmed) return;
+    final selection = const RosterGridSelectionResolver().resolve(
+      detection: detection,
+      candidateIndex: index,
+      selectedRowIndex: owner,
+      firstDate: first,
+      dateOverrides: _rosterDateOverrides,
+    );
+    final options = <({int row, int column, String code, DateTime date})>[];
+    final checked = <(int, int)>{};
+    String keyFor(int row, int column) =>
+        const RosterGridImportParser().peerReviewKey(
+          table, owner, row, column,
+          CivilDate.fromDateTime(selection.cells[column].date),
+          _savedWorkplace,
+        );
+    final counts = <String, int>{};
+    for (final row in table.rows) {
+      counts.update(_normalizeStaffName(row.label), (n) => n + 1, ifAbsent: () => 1);
+    }
+    final selected = table.rows[owner];
+    for (final (column, cell) in selected.cells.indexed) {
+      final code = rosterPdfCodeForReview(cell);
+      if (code == null || _isOffMarker(code) ||
+          column >= selection.cells.length || _printedShift(code) == null) {
+        continue;
+      }
+      for (final (i, row) in table.rows.indexed) {
+        if (i == owner || row.labelNeedsReview || column >= row.cells.length ||
+            counts[_normalizeStaffName(row.label)] != 1 ||
+            (row.staffId != null && row.staffId == selected.staffId)) {
+          continue;
+        }
+        final peer = row.cells[column];
+        if (!peer.isAmbiguous || peer.requiresVisualReview ||
+            rosterPdfCodeForReview(peer) != code) {
+          continue;
+        }
+        options.add((row: i, column: column, code: code, date: selection.cells[column].date));
+        if (peer.peerReviewKey != null && peer.peerReviewKey == keyFor(i, column)) {
+          checked.add((i, column));
+        }
+      }
+    }
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          title: const Text('Review PDF coworkers'),
+          content: SizedBox(
+            width: 440,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: options.length + 1,
+              itemBuilder: (context, i) {
+                if (i == 0) {
+                  return Text(options.isEmpty
+                      ? 'No disputed PDF matches with verified names. Check names and colour markings first.'
+                      : 'The scan disagrees with the printed roster. Select only the names and codes you verified for each date.');
+                }
+                final entry = options[i - 1];
+                final key = (entry.row, entry.column);
+                return CheckboxListTile(
+                  value: checked.contains(key),
+                  title: Text(table.rows[entry.row].label),
+                  subtitle: Text([
+                    MaterialLocalizations.of(context).formatMediumDate(entry.date),
+                    entry.code,
+                  ].join(' · ')),
+                  onChanged: (value) => refresh(() {
+                    if (value == true) {
+                      checked.add(key);
+                    } else {
+                      checked.remove(key);
+                    }
+                  }),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+            if (options.isNotEmpty)
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Apply choices'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || approved != true || detection != _rosterDetection) return;
+    final rows = [...table.rows];
+    for (final entry in options) {
+      final row = rows[entry.row];
+      final cells = [...row.cells];
+      cells[entry.column] = cells[entry.column].withPeerReview(
+        checked.contains((entry.row, entry.column))
+            ? keyFor(entry.row, entry.column)
+            : null,
+      );
+      rows[entry.row] = row.withCells(cells);
+    }
+    final candidates = [...detection.candidates];
+    candidates[index] = RosterGridCandidate(
+      page: table.page,
+      headerTop: table.headerTop,
+      columns: table.columns,
+      rows: rows,
+      headerText: table.headerText,
+      isManualRecovery: table.isManualRecovery,
+      unmatchedTextRows: table.unmatchedTextRows,
+    );
+    setState(() => _rosterDetection = RosterGridDetection(
+      candidates,
+      sourceMatrix: detection.sourceMatrix,
+      sourceText: detection.sourceText,
+      sourceTokens: detection.sourceTokens,
+    ));
+  }
+
   Widget _buildRosterStaffPage(RosterGridDetection detection) {
     final table = detection.candidates[_selectedRosterTable];
     final visible = _visibleRosterStaffRows(table);
@@ -7552,6 +7680,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   : 'Shows people whose listed work times overlap yours, even if their roster code is different.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (selectionVisible && !selectedRowNeedsReview &&
+                _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode &&
+                (_rosterLegendDetection?.printedDefinitions.isNotEmpty ?? false))
+              TextButton(
+                onPressed: _loading || _saving ? null : () => _reviewPrintedPeers(detection),
+                child: const Text('Review PDF coworkers'),
+              ),
             const SizedBox(height: 4),
             Text(
               'Coworkers link to your shifts; they never create extra shifts.',
@@ -9804,6 +9939,7 @@ Map<String, Object?> _encodeRosterDetection(RosterGridDetection detection) => {
                         .map((alternative) => alternative.toJson())
                         .toList(),
                     'confirmedReading': cell.confirmedReading,
+                    if (cell.peerReviewKey != null) 'peerReviewKey': cell.peerReviewKey,
                   },
               ],
             },
@@ -9986,6 +10122,7 @@ RosterGridCell _decodeRosterCell(
         ?RosterReadingAlternative.fromJson(value),
     ],
     confirmedReading: _draftString(map['confirmedReading']),
+    peerReviewKey: _draftString(map['peerReviewKey']),
   );
 }
 

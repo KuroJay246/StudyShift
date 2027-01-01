@@ -3306,18 +3306,64 @@ void main() {
               ? RecognitionGeometryOrigin.pdfCharacterBounds
               : RecognitionGeometryOrigin.ocrElementBounds,
         );
-    RosterGridCell read(String scan) => parser.detect([
+    RosterGridCell read(String scan, {String region = '= mixed fields ='}) => parser.detect([
       for (final t in _sampleGrid())
         if (t.text != 'A1' || t.top != .20) t,
       token('A1', .18, .22),
       token(scan, .18, .22, RecognitionSource.fullPageOcr),
       token('|', .23, .235, RecognitionSource.fullPageOcr),
-      token('= mixed fields =', .005, .395, RecognitionSource.regionOcr),
+      token(region, .005, .395, RecognitionSource.regionOcr),
     ]).candidates.single.rows.first.cells.first;
     final agreed = read('a1');
     expect(agreed.observations, hasLength(4));
     expect(agreed.resolvedReading, 'A1');
+    expect(read('A1', region: 'mixed=columns').resolvedReading, 'A1');
     expect(read('A2').resolvedReading, isNull);
+  });
+
+  test('PDF coworker confirmation stays with the reviewed people and day', () {
+    final grid = parser.detect(_sampleGrid()).candidates.single;
+    const date = CivilDate(2035, 3, 5);
+    RosterGridCandidate table({String? review, String other = 'Peer',
+        bool colour = false, String scan = 'A2'}) {
+      RosterGridCell cell(double y) => RosterGridCell(
+        text: 'A1 / $scan',
+        isAmbiguous: true,
+        requiresVisualReview: colour,
+        observations: [
+          for (final value in ['A1', scan])
+            OcrTextToken(
+              text: value, left: .18, top: y, right: .22, bottom: y + .02,
+              source: value == 'A1'
+                  ? RecognitionSource.pdfText
+                  : RecognitionSource.regionOcr,
+            ),
+        ],
+      );
+      return RosterGridCandidate(
+        page: grid.page,
+        headerTop: grid.headerTop,
+        columns: grid.columns,
+        rows: [
+          RosterGridRow(label: 'Employee', cells: [cell(.2)]),
+          RosterGridRow(label: other, cells: [cell(.3).withPeerReview(review)]),
+        ],
+      );
+    }
+    final key = parser.peerReviewKey(table(), 0, 1, 0, date, 'North');
+    List<String> links(RosterGridCandidate input,
+        {CivilDate on = date, String employer = 'North'}) =>
+        parser.coworkersForCell(input, selectedRow: 0, columnIndex: 0,
+            code: 'A1', date: on, employer: employer, selectedCodeConfirmed: true);
+    expect(links(table()), isEmpty);
+    final confirmed = table(review: key);
+    expect(links(confirmed), ['Peer']);
+    expect(confirmed.rows.last.cells.single.resolvedReading, isNull);
+    expect(links(confirmed, on: date.addDays(1)), isEmpty);
+    expect(links(confirmed, employer: 'South'), isEmpty);
+    expect(links(table(review: key, other: 'Different')), isEmpty);
+    expect(links(table(review: key, colour: true)), isEmpty);
+    expect(links(table(review: key, scan: 'A3')), isEmpty);
   });
 
   test('PDF code review keeps distinct printed readings unresolved', () {
