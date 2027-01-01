@@ -110,7 +110,12 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
         } catch (_: IllegalArgumentException) {
             false
         }
-        if (enabled) unavailable()
+        if (!enabled) return
+        // The initial provider is still waiting. If the network disappears
+        // between checking and registering, keep that initial request alive.
+        val next = fallback ?: return
+        fallback = null
+        attempt(next, anotherPending = true)
     }
 
     // Both attempts share the same timeout and foreground cancellation.
@@ -121,13 +126,13 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
         if (next == null) fail() else attempt(next)
     }
 
-    private fun attempt(register: () -> Unit) {
+    private fun attempt(register: () -> Unit, anotherPending: Boolean = false) {
         try {
             register()
         } catch (_: SecurityException) {
             fail("location_permission_denied")
         } catch (_: IllegalArgumentException) {
-            unavailable()
+            unavailable(anotherPending)
         }
     }
 

@@ -135,6 +135,17 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun staticFinalMinuteWaitsForStartBoundary() {
+        val now = epoch("2031-04-10T12:00:45Z")
+        val start = now + 50_000L
+        val zone = ZoneId.of("UTC")
+        assertNull(launcherCountdownBase(now, 0L, start, zone))
+        assertEquals(start, nextWidgetProjectionRefreshAt(
+            listOf(start to start + 1_800_000L), now, true, zone,
+        ))
+    }
+
+    @Test
     fun finalMinuteUsesTheScheduledRangeRatherThanRunningThroughZero() {
         val now = epoch("2031-04-10T12:00:00Z")
         val zone = ZoneId.of("UTC")

@@ -61,7 +61,9 @@ internal fun nextWidgetProjectionRefreshAt(
     // Only same-day future starts can show a minute countdown. Check every
     // block because another installed widget may use a different filter.
     val needsTicks = refreshCountdown && countdownIntervals.any { (start, _) ->
-        start > nowMillis && start < midnight
+        // Both the compact "<1m" fallback and the normal "Scheduled"
+        // label stay static until the start. Other visible timers still tick.
+        start >= nowMillis + 60_000L && start < midnight
     }
     val timed = nextWidgetRefreshAt(intervals, nowMillis, needsTicks)
     return minOf(midnight, timed ?: midnight)

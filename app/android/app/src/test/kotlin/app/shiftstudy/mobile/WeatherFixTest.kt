@@ -264,6 +264,22 @@ class WeatherFixTest {
     }
 
     @Test
+    fun networkDisappearsDuringSlowFallbackWithoutCancellingFused() {
+        val results = mutableListOf<String>()
+        val request = WeatherFixRequest { results.add(it) }
+        var stops = 0
+        request.start(stop = { stops++ }, fallback = {
+            throw IllegalArgumentException("Provider removed after availability check")
+        }) {}
+        request.onSlowFix { true }
+        assertEquals(0, stops)
+        assertTrue(request.takeFix())
+        request.finish { results.add("fused") }
+        assertEquals(1, stops)
+        assertEquals(listOf("fused"), results)
+    }
+
+    @Test
     fun unavailableAlternativeKeepsWaitingForTheOriginalFix() {
         val results = mutableListOf<String>()
         val request = WeatherFixRequest { results.add(it) }
