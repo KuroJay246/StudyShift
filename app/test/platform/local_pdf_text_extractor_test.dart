@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/data/roster_grid_import.dart';
@@ -499,6 +500,55 @@ void main() {
     }
     expect(printed.reads, lessThan(count * 8));
   });
+
+  test(
+    'roster source preview keeps a non-text PDF upright and bounded',
+    () async {
+      final png = await renderRosterPreview(_singlePageTextPdf(text: false), 0);
+      expect(png, isNotNull);
+      expect(png!.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
+      final codec = await ui.instantiateImageCodec(png);
+      addTearDown(codec.dispose);
+      final image = (await codec.getNextFrame()).image;
+      addTearDown(image.dispose);
+      expect(image.width / image.height, closeTo(612 / 792, .001));
+      expect(image.height, lessThanOrEqualTo(2048));
+      expect(image.width * image.height, lessThanOrEqualTo(3000000));
+      final pixels = (await image.toByteData())!;
+      // The synthetic document contains one black square in the lower left.
+      int red(int x, int y) => pixels.getUint8((image.width * y + x) * 4);
+      expect(red(5, image.height - 5), 0);
+      expect(red(5, 5), 255);
+      expect(red(image.width - 5, image.height - 5), 255);
+    },
+  );
+
+  test(
+    'roster source preview declines invalid pages and unsafe sizes',
+    () async {
+      final page = _singlePageTextPdf();
+      expect(await renderRosterPreview(page, -1), isNull);
+      expect(await renderRosterPreview(page, 1), isNull);
+      expect(await renderRosterPreview(Uint8List(15), 0), isNull);
+      expect(
+        await renderRosterPreview(Uint8List(10 * 1024 * 1024 + 1), 0),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'roster source preview shares PDFium with selectable extraction',
+    () async {
+      final page = _singlePageTextPdf();
+      final results = await Future.wait<Object?>([
+        renderRosterPreview(page, 0),
+        extractPdfTextLayer(page),
+      ]);
+      expect(results.first, isA<Uint8List>());
+      expect((results.last as PdfTextLayerDocument).text, contains('Staff 01'));
+    },
+  );
 
   test('extracts selectable PDF text with positioned tokens locally', () async {
     final result = await extractPdfTextLayer(_singlePageTextPdf());

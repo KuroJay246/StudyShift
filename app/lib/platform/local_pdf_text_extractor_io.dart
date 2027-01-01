@@ -1,6 +1,8 @@
 import 'dart:ffi' as ffi;
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
 import 'package:pdfium_flutter/pdfium_flutter.dart';
@@ -264,34 +266,34 @@ bool _hasValidNormalizedBounds(OcrTextToken token) =>
     token.left < token.right &&
     token.top < token.bottom;
 
-bool _pdfiumInitialized = false;
+// Keep the importer's PDFium calls serial: one worker must never tear down
+// the native library while another worker is reading the next page.
+Future<void> _pdfReady = Future.value();
 
-/// Reads selectable PDF text and character geometry on device without OCR or
-/// network access. Returns null when the document has no usable text layer.
-Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
-    Isolate.run(
-      () => _extractPdfTextLayer(
-        bytes,
-        extractionId: DateTime.now().microsecondsSinceEpoch.toString(),
-      ),
-    );
-
-PdfTextLayerDocument? _extractPdfTextLayer(
-  Uint8List bytes, {
-  required String extractionId,
-}) {
+Future<T?> _readPdf<T>(
+  Uint8List bytes,
+  T? Function(PDFium, FPDF_DOCUMENT, int) read,
+) {
   if (bytes.length < 8 || bytes.length > _maxPdfBytes) {
-    throw const FormatException('This PDF is outside the supported file size.');
+    return Future.error(
+      const FormatException('This PDF is outside the supported file size.'),
+    );
   }
+  final result = _pdfReady.then(
+    (_) => Isolate.run(() => _readDocument(bytes, read)),
+  );
+  _pdfReady = result.then<void>((_) {}, onError: (Object _) {});
+  return result;
+}
 
+T? _readDocument<T>(
+  Uint8List bytes,
+  T? Function(PDFium, FPDF_DOCUMENT, int) read,
+) {
   final pdfium = pdfiumBindings;
-  if (!_pdfiumInitialized) {
-    pdfium.FPDF_InitLibrary();
-    _pdfiumInitialized = true;
-  }
-
   final buffer = calloc<ffi.Uint8>(bytes.length);
   try {
+    pdfium.FPDF_InitLibrary();
     buffer.asTypedList(bytes.length).setAll(0, bytes);
     final document = pdfium.FPDF_LoadMemDocument64(
       buffer.cast<ffi.Void>(),
@@ -306,6 +308,127 @@ PdfTextLayerDocument? _extractPdfTextLayer(
           'This PDF has too many pages or no readable pages.',
         );
       }
+      return read(pdfium, document, pageCount);
+    } finally {
+      pdfium.FPDF_CloseDocument(document);
+    }
+  } on FormatException {
+    rethrow;
+  } catch (_) {
+    return null;
+  } finally {
+    calloc.free(buffer);
+    pdfium.FPDF_DestroyLibrary();
+  }
+}
+
+/// Renders the zero-based source page in memory for review. Never crop or
+/// stretch it: annotations use normalized coordinates on the original page.
+Future<Uint8List?> renderRosterPreview(Uint8List bytes, int page) async {
+  if (page < 0 || page >= _maxPdfPages) return null;
+  try {
+    final pixels = await _readPdf(bytes, (pdfium, document, count) {
+      if (page >= count) return null;
+      final handle = pdfium.FPDF_LoadPage(document, page);
+      if (handle == ffi.nullptr) return null;
+      try {
+        final w = pdfium.FPDF_GetPageWidthF(handle);
+        final h = pdfium.FPDF_GetPageHeightF(handle);
+        if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) return null;
+        final scale = math.min(
+          2048 / math.max(w, h),
+          math.sqrt(3000000 / (w * h)),
+        );
+        final width = (w * scale).floor();
+        final height = (h * scale).floor();
+        if (width < 1 || height < 1) return null;
+        final data = Uint8List(width * height * 4);
+        final buffer = calloc<ffi.Uint8>(data.length);
+        try {
+          final bitmap = pdfium.FPDFBitmap_CreateEx(
+            width,
+            height,
+            FPDFBitmap_BGRA,
+            buffer.cast(),
+            width * 4,
+          );
+          if (bitmap == ffi.nullptr) return null;
+          try {
+            if (pdfium.FPDFBitmap_FillRect(
+                  bitmap,
+                  0,
+                  0,
+                  width,
+                  height,
+                  0xffffffff,
+                ) ==
+                0) {
+              return null;
+            }
+            pdfium.FPDF_RenderPageBitmap(
+              bitmap,
+              handle,
+              0,
+              0,
+              width,
+              height,
+              0,
+              0,
+            );
+            data.setAll(0, buffer.asTypedList(data.length));
+            return (data, width, height);
+          } finally {
+            pdfium.FPDFBitmap_Destroy(bitmap);
+          }
+        } finally {
+          calloc.free(buffer);
+        }
+      } finally {
+        pdfium.FPDF_ClosePage(handle);
+      }
+    });
+    if (pixels == null) return null;
+    final (data, width, height) = pixels;
+    final buffer = await ui.ImmutableBuffer.fromUint8List(data);
+    try {
+      final descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: width,
+        height: height,
+        pixelFormat: ui.PixelFormat.bgra8888,
+      );
+      try {
+        final codec = await descriptor.instantiateCodec();
+        try {
+          final frame = await codec.getNextFrame();
+          try {
+            final encoded = await frame.image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            return encoded == null ? null : Uint8List.sublistView(encoded);
+          } finally {
+            frame.image.dispose();
+          }
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+  } catch (_) {
+    // A source preview is optional; the original review must remain usable.
+    return null;
+  }
+}
+
+/// Reads selectable PDF text and character geometry on device without OCR or
+/// network access. Returns null when the document has no usable text layer.
+Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) =>
+    _readPdf(bytes, (pdfium, document, pageCount) {
+      final extractionId = DateTime.now().microsecondsSinceEpoch.toString();
       final text = StringBuffer();
       final tokens = <OcrTextToken>[];
       var textOnlyPageObjects = true;
@@ -397,21 +520,7 @@ PdfTextLayerDocument? _extractPdfTextLayer(
         pageCount: pageCount,
         textOnlyPageObjects: textOnlyPageObjects,
       );
-    } finally {
-      pdfium.FPDF_CloseDocument(document);
-    }
-  } on FormatException {
-    rethrow;
-  } catch (_) {
-    // Malformed/unsupported PDFs fall through to the existing local PDF and
-    // image recognition flow. Never return partial text as a complete read.
-    return null;
-  } finally {
-    calloc.free(buffer);
-    pdfium.FPDF_DestroyLibrary();
-    _pdfiumInitialized = false;
-  }
-}
+    });
 
 String _characterFromCodePoint(int value) {
   if (value <= 0xffff) return String.fromCharCode(value);

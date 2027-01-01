@@ -114,3 +114,6 @@ Future<PdfTextLayerDocument?> extractPdfTextLayer(Uint8List bytes) async {
   // Android's OCR channel. The browser import picker excludes PDFs as well.
   throw const PdfTextExtractionUnavailable();
 }
+
+/// Browser builds have no native PDFium renderer.
+Future<Uint8List?> renderRosterPreview(Uint8List bytes, int page) async => null;
