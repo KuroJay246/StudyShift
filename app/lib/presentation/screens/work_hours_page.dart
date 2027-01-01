@@ -171,6 +171,10 @@ class _TrackedCredit extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = row.profile;
+    final theme = Theme.of(context);
+    final noteStyle = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -183,7 +187,8 @@ class _TrackedCredit extends StatelessWidget {
                   : 'Pay estimate for this shift',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text('${p.contract} · Revision ${p.revision}'),
+            const SizedBox(height: StudyShiftSpacing.x1),
+            Text('${p.contract} · Revision ${p.revision}', style: noteStyle),
             if (row.fact.pending)
               const Text('Work so far only. Not submitted or approved.'),
             if (row.creditedOutside case final credit?)
@@ -204,6 +209,7 @@ class _TrackedCredit extends StatelessWidget {
               const Divider(),
               for (final e in row.minutes.entries)
                 _HoursRow(label: '${e.key.label} payable', minutes: e.value),
+              const Divider(height: 20),
               _HoursRow(
                 label: 'Total payable base',
                 minutes: row.base!,
@@ -212,18 +218,28 @@ class _TrackedCredit extends StatelessWidget {
               if (row.additionalAmount case final extra?)
                 Text('Extra pay estimate · ${p.currency} $extra'),
               if (row.amount case final total?)
-                Text('Gross estimate · ${p.currency} $total'),
+                Text(
+                  'Gross estimate · ${p.currency} $total',
+                  style: theme.textTheme.titleMedium,
+                ),
             ],
             if (p.creditScope == CreditScope.perBlock ||
-                p.creditScope == CreditScope.combined)
+                p.creditScope == CreditScope.combined) ...[
+              const SizedBox(height: StudyShiftSpacing.x2),
               Text(
                 '${p.confidence(PayRule.rounding).label} · ${p.creditScope.label}. A remainder of ${p.remainderMinutes} min or more earns another hour in this estimate.',
+                style: noteStyle,
               ),
+            ],
             if (row.fact.extraMinutes > 0)
               const Text(
                 'Logged extra is kept separately and is not added again.',
               ),
-            for (final issue in row.issues) Text(issue),
+            for (final issue in row.issues)
+              Padding(
+                padding: const EdgeInsets.only(top: StudyShiftSpacing.x2),
+                child: Text(issue),
+              ),
           ],
         ),
       ),
@@ -309,7 +325,7 @@ class WorkHoursPage extends StatelessWidget {
           Card(
             child: ListTile(
               leading: Icon(Icons.work_outline_rounded, color: colors.primary),
-              title: Text(shiftTitle),
+              title: Semantics(header: true, child: Text(shiftTitle)),
               subtitle: Text(dateLabel),
             ),
           ),
@@ -529,31 +545,39 @@ class _HoursRow extends StatelessWidget {
         ? Theme.of(context).textTheme.titleMedium
               ?.copyWith(fontWeight: FontWeight.w700)
         : null;
-    final caption = Text(label, style: style);
-    final value = Text(_formatHours(minutes), style: style);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x2),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth <
-              MediaQuery.textScalerOf(context).scale(240)) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    final caption = Text(
+      label,
+      style: style ?? Theme.of(context).textTheme.bodyMedium,
+    );
+    final value = Text(
+      _formatHours(minutes),
+      style: style ?? Theme.of(context).textTheme.labelLarge,
+    );
+    return MergeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x2),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth <
+                MediaQuery.textScalerOf(context).scale(240)) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  caption,
+                  const SizedBox(height: StudyShiftSpacing.x1),
+                  value,
+                ],
+              );
+            }
+            return Row(
               children: [
-                caption,
-                const SizedBox(height: StudyShiftSpacing.x1),
+                Expanded(child: caption),
+                const SizedBox(width: StudyShiftSpacing.x2),
                 value,
               ],
             );
-          }
-          return Row(
-            children: [
-              Expanded(child: caption),
-              const SizedBox(width: StudyShiftSpacing.x2),
-              value,
-            ],
-          );
-        },
+          },
+        ),
       ),
     );
   }

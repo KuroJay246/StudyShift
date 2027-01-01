@@ -1135,6 +1135,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Set up reminders'), findsNothing);
     expect(find.byTooltip('Add event'), findsNothing);
+    final add = find.text('Add event');
+    expect(add, findsOneWidget);
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
     expect(requests, 0);
   });
   testWidgets('short landscape layout adapts navigation to a compact rail', (

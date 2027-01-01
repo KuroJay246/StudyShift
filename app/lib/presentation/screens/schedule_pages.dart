@@ -61,12 +61,16 @@ class TodayPage extends ConsumerStatefulWidget {
     super.key,
     required this.selectedDay,
     required this.onSelectedDateChanged,
+    this.mode = ScheduleMode.workAndSchool,
+    this.onAdd,
     this.onClockTick,
     this.clock,
   });
 
   final CivilDate selectedDay;
   final ValueChanged<CivilDate> onSelectedDateChanged;
+  final ScheduleMode mode;
+  final VoidCallback? onAdd;
   final VoidCallback? onClockTick;
   final DateTime Function()? clock;
 
@@ -755,11 +759,11 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     children: [
                       if (later == null)
                         _TodayEmptyState(
-                          icon: Icons.calendar_today_outlined,
+                          mode: widget.mode,
+                          onAdd: widget.onAdd,
                           title: isToday
                               ? 'Nothing scheduled today.'
                               : 'Nothing scheduled for this date.',
-                          detail: 'Add a shift, class, or plan when you’re ready.',
                         )
                       else ...[
                         Text(
@@ -4187,8 +4191,8 @@ class _ScheduleCollectionPageState
                           backgroundColor: Theme.of(context)
                               .colorScheme
                               .surfaceContainerLow,
-                          labelPadding: const EdgeInsets.symmetric(
-                            horizontal: 6,
+                          labelPadding: EdgeInsets.symmetric(
+                            horizontal: widget.kind == ScheduleKind.work ? 3 : 6,
                           ),
                           materialTapTargetSize: MaterialTapTargetSize.padded,
                           selected: activeFilter == filters[index],
@@ -4858,34 +4862,74 @@ class _EmptyPanel extends StatelessWidget {
 
 class _TodayEmptyState extends StatelessWidget {
   const _TodayEmptyState({
-    required this.icon,
+    required this.mode,
+    required this.onAdd,
     required this.title,
-    required this.detail,
   });
 
-  final IconData icon;
+  final ScheduleMode mode;
+  final VoidCallback? onAdd;
   final String title;
-  final String detail;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 36, color: Theme.of(context).colorScheme.primary),
-        const SizedBox(height: 12),
-        Text(
-          title,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleMedium
-              ?.copyWith(fontWeight: FontWeight.w700),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (detail, action) = switch (mode) {
+      ScheduleMode.workOnly => (
+        'Schedule a shift, call-out, or overtime.',
+        'Add work entry',
+      ),
+      ScheduleMode.schoolOnly => (
+        'Add a class to your timetable.',
+        'Add class',
+      ),
+      ScheduleMode.personalPlanner => ('Make a plan for this day.', 'Add plan'),
+      ScheduleMode.workAndSchool => (
+        'Add a shift, class, or plan when you’re ready.',
+        'Add event',
+      ),
+    };
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.calendar_today_outlined,
+              size: 36,
+              color: theme.colorScheme.primary,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              detail,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (onAdd != null) ...[
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: onAdd,
+                icon: const Icon(Icons.add_rounded),
+                label: Text(action),
+              ),
+            ],
+          ],
         ),
-        const SizedBox(height: 6),
-        Text(detail, textAlign: TextAlign.center),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class _AvailablePeriodsPanel extends StatelessWidget {

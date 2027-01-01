@@ -453,6 +453,8 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   Widget _page(_Destination destination) => switch (destination) {
     _Destination.today => TodayPage(
       selectedDay: _selectedDay,
+      mode: widget.mode,
+      onAdd: _canAdd ? () => _add(initialDate: _selectedDay) : null,
       clock: _now,
       onSelectedDateChanged: _focusDay,
       onClockTick: _followLocalDate,

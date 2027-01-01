@@ -104,27 +104,45 @@ class _WidgetAppearancePageState extends State<WidgetAppearancePage>
         }
         final widgets = snapshot.data ?? const <ActiveWidgetInstance>[];
         if (widgets.isEmpty) {
+          final theme = Theme.of(context);
           return SettingsList(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 20, 4, 12),
-                child: Text(
-                  'No StudyShift widgets are on your Home screen yet.',
-                ),
-              ),
-              GuideHighlight(
-                hint: 'Choose a widget layout',
-                child: SettingsActionRow(
-                  icon: Icons.add_box_outlined,
-                  title: 'Add a widget',
-                  subtitle: 'Choose a schedule view for your Home screen',
-                  onTap: () => showAddWidgetDialog(context),
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(4, 8, 4, 12),
-                child: Text(
-                  'Each widget keeps its own content and appearance choices.',
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Icon(
+                        Icons.widgets_outlined,
+                        size: 36,
+                        color: theme.colorScheme.primary,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'No StudyShift widgets are on your Home screen yet.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Choose a schedule view. Each widget keeps its own content and appearance choices.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      GuideHighlight(
+                        hint: 'Choose a widget layout',
+                        child: FilledButton.icon(
+                          onPressed: () => showAddWidgetDialog(context),
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Add a widget'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],

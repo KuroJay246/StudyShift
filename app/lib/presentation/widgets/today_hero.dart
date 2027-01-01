@@ -230,7 +230,9 @@ class _TodayHeroState extends State<TodayHero>
     final dark = Theme.of(context).brightness == Brightness.dark;
     final night = TodayHero.isNightForHour(widget.hour);
     final rtl = Directionality.of(context) == TextDirection.rtl;
-    const skyBleed = 22.0;
+    // The first sliver starts one page margin below the viewport. Keep the
+    // fade inside it so even a pure black theme meets the app bar smoothly.
+    const skyBleed = 16.0;
     final scheme = Theme.of(context).colorScheme;
     final palette = Theme.of(context).extension<SchedulePalette>();
     final illustration = AnimatedBuilder(
@@ -326,8 +328,13 @@ class _TodayHeroState extends State<TodayHero>
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [surface, zenith, middle, surface],
-                  stops: const [0, .24, .66, 1],
+                  colors: [
+                    surface,
+                    Color.lerp(surface, zenith, .62)!,
+                    Color.lerp(surface, middle, .48)!,
+                    surface,
+                  ],
+                  stops: const [0, .36, .58, 1],
                 ),
               ),
               child: DecoratedBox(
@@ -335,12 +342,12 @@ class _TodayHeroState extends State<TodayHero>
                   gradient: RadialGradient(
                     // Fade to the page surface before either horizontal edge.
                     // Keep the light behind the trailing sky at every text scale.
-                    center: const AlignmentDirectional(.68, 0),
+                    center: const AlignmentDirectional(.64, 0),
                     radius: .49,
                     // A continuous fade avoids a bright ring at the midpoint
                     // on Android while keeping the sky clear behind the text.
                     colors: [
-                      light.withValues(alpha: dark ? .18 : .32),
+                      light.withValues(alpha: dark ? .14 : .28),
                       light.withValues(alpha: 0),
                     ],
                   ),

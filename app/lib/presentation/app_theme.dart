@@ -114,11 +114,11 @@ class AppTheme {
   static const _border = Color(0xFFDCE5F3);
   static const _darkBackground = Color(0xFF000000);
   static const _darkSurface = Color(0xFF000000);
-  static const _darkSurfaceAlt = Color(0xFF121212);
-  static const _darkSurfaceRaised = Color(0xFF1E1E1E);
+  static const _darkSurfaceAlt = Color(0xFF131821);
+  static const _darkSurfaceRaised = Color(0xFF202838);
   static const _darkTextPrimary = Color(0xFFF5F5F5);
-  static const _darkTextSecondary = Color(0xFFB3B3B3);
-  static const _darkBorder = Color(0xFF303030);
+  static const _darkTextSecondary = Color(0xFFBEC6D4);
+  static const _darkBorder = Color(0xFF354154);
 
   static _AccentColors _accentColors(AccentTheme theme) => switch (theme) {
     AccentTheme.studyShiftBlue => const _AccentColors(
@@ -292,10 +292,10 @@ class AppTheme {
             _darkSurfaceAlt,
           ),
           surfaceContainer: Color.alphaBlend(
-            tint.withValues(alpha: .20),
+            tint.withValues(alpha: .12),
             _darkSurfaceRaised,
           ),
-          surfaceContainerHigh: const Color(0xFF292929),
+          surfaceContainerHigh: const Color(0xFF2A3344),
           onSurface: _darkTextPrimary,
           onSurfaceVariant: _darkTextSecondary,
           outlineVariant: _darkBorder,
@@ -408,7 +408,9 @@ class AppTheme {
         toolbarHeight: StudyShiftSpacing.appBarHeight,
         backgroundColor: scheme.surface,
         foregroundColor: scheme.onSurface,
-        scrolledUnderElevation: 0,
+        scrolledUnderElevation: 1,
+        surfaceTintColor: scheme.primary,
+        shadowColor: Colors.transparent,
         centerTitle: false,
         systemOverlayStyle: systemOverlayStyle(scheme),
         titleTextStyle: base.textTheme.headlineMedium?.copyWith(
@@ -440,6 +442,7 @@ class AppTheme {
         ),
       ),
       listTileTheme: ListTileThemeData(
+        minVerticalPadding: StudyShiftSpacing.x2,
         titleTextStyle: base.textTheme.titleMedium?.copyWith(
           color: scheme.onSurface,
         ),

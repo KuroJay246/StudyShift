@@ -1268,7 +1268,10 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
         side: BorderSide.none,
       ),
       child: Padding(
-        padding: const EdgeInsets.all(StudyShiftSpacing.x2),
+        // The shift page already supplies page gutters and section spacing.
+        padding: showShiftActionBar
+            ? EdgeInsets.zero
+            : const EdgeInsets.all(StudyShiftSpacing.x2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1689,11 +1692,11 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
         child: CustomScrollView(
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
+              padding: EdgeInsets.fromLTRB(
                 StudyShiftSpacing.pageMargin,
                 4,
                 StudyShiftSpacing.pageMargin,
-                StudyShiftSpacing.x3,
+                showShiftActionBar ? 0 : StudyShiftSpacing.x3,
               ),
               sliver: SliverToBoxAdapter(
                 child: Column(
@@ -2246,6 +2249,7 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                                                 .scale(14) >
                                             17) {
                                       return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
                                         children: [
                                           for (
                                             var i = 0;
@@ -2268,7 +2272,20 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                                           i < metrics.length;
                                           i++
                                         ) ...[
-                                          Expanded(child: metrics[i]),
+                                          Expanded(
+                                            child: Padding(
+                                              padding:
+                                                  EdgeInsetsDirectional.only(
+                                                    start: i == 0
+                                                        ? 0
+                                                        : StudyShiftSpacing.x2,
+                                                    end: i == metrics.length - 1
+                                                        ? 0
+                                                        : StudyShiftSpacing.x2,
+                                                  ),
+                                              child: metrics[i],
+                                            ),
+                                          ),
                                           if (i < metrics.length - 1)
                                             Container(
                                               width: 1,
@@ -2940,7 +2957,11 @@ class _DetailInfoRow extends StatelessWidget {
       return InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(StudyShiftSpacing.x2),
-        child: Padding(
+        child: Container(
+          constraints: onTap == null
+              ? null
+              : const BoxConstraints(minHeight: 48),
+          alignment: AlignmentDirectional.centerStart,
           padding: const EdgeInsets.symmetric(vertical: StudyShiftSpacing.x2),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2969,8 +2990,6 @@ class _DetailInfoRow extends StatelessWidget {
                           Expanded(
                             child: Text(
                               title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodyMedium,
                             ),
                           ),
@@ -2978,8 +2997,6 @@ class _DetailInfoRow extends StatelessWidget {
                           Flexible(
                             child: Text(
                               value,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.end,
                               style: valueStyle,
                             ),
@@ -3070,8 +3087,6 @@ class _DetailActionButton extends StatelessWidget {
             Expanded(
               child: Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.start,
                 style: theme.textTheme.labelMedium,
               ),
