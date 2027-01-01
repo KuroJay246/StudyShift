@@ -1,8 +1,8 @@
-param()
+param([ValidateSet('Replace','Merge')][string]$Mode = 'Replace')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$qa = Join-Path $root 'app\build\qa\backup-process-death'
+$qa = Join-Path $root "app\build\qa\backup-process-death-$Mode"
 New-Item -ItemType Directory -Force -Path $qa | Out-Null
 $database = Join-Path $qa 'synthetic-restore.sqlite'
 $barrier = Join-Path $qa 'restore-active.txt'
@@ -21,7 +21,7 @@ try {
   & $flutter test --no-pub $worker
   if ($LASTEXITCODE -ne 0) { throw 'Synthetic seed failed.' }
 
-  $env:STUDYSHIFT_RESTORE_PROCESS_MODE = 'interrupt'
+  $env:STUDYSHIFT_RESTORE_PROCESS_MODE = if ($Mode -eq 'Merge') { 'interrupt-merge' } else { 'interrupt' }
   $log = Join-Path $qa 'interrupt.stdout.txt'
   $err = Join-Path $qa 'interrupt.stderr.txt'
   $process = Start-Process -FilePath $flutter -ArgumentList @('test', '--no-pub', $worker) -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err
@@ -58,7 +58,7 @@ try {
   $env:STUDYSHIFT_RESTORE_PROCESS_MODE = 'verify'
   & $flutter test --no-pub $worker
   if ($LASTEXITCODE -ne 0) { throw 'Original records were not intact after process death.' }
-  Write-Output 'PASS: the interrupted Replace transaction rolled back and all original synthetic records passed integrity checks.'
+  Write-Output "PASS: the interrupted $Mode transaction rolled back and all original synthetic records passed integrity checks."
 } finally {
   Pop-Location
   Remove-Item Env:STUDYSHIFT_RESTORE_PROCESS_MODE -ErrorAction SilentlyContinue

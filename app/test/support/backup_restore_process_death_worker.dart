@@ -33,10 +33,10 @@ void main() {
       'seed isolated original restore state',
       () => seedOriginalState(_databaseFile()),
     );
-  } else if (mode == 'interrupt') {
+  } else if (mode == 'interrupt' || mode == 'interrupt-merge') {
     test(
-      'pause replace restore inside its transaction for process termination',
-      _pauseReplaceRestore,
+      'pause selected restore inside its transaction for process termination',
+      () => _pauseRestore(replace: mode == 'interrupt'),
       timeout: const Timeout(Duration(minutes: 5)),
     );
   } else if (mode == 'verify') {
@@ -134,15 +134,15 @@ Future<void> seedOriginalState(File file) async {
   }
 }
 
-Future<void> _pauseReplaceRestore() async {
+Future<void> _pauseRestore({required bool replace}) async {
   final barrierPath = Platform.environment[_barrierEnvironmentKey];
   if (barrierPath == null || barrierPath.isEmpty) {
     throw StateError('The process-death test barrier path is missing.');
   }
-  await pauseReplaceRestore(_databaseFile(), File(barrierPath));
+  await pauseRestore(_databaseFile(), File(barrierPath), replace: replace);
 }
 
-Future<void> pauseReplaceRestore(File file, File barrier) async {
+Future<void> pauseRestore(File file, File barrier, {required bool replace}) async {
   final database = ScheduleDatabase.forTesting(
     NativeDatabase(file, setup: (db) => _registerBarrier(db, barrier)),
   );
@@ -243,7 +243,7 @@ Future<void> pauseReplaceRestore(File file, File barrier) async {
           ),
         ],
       ),
-      replaceExisting: true,
+      replaceExisting: replace,
     );
     fail('Restore unexpectedly committed; crash barrier was missed.');
   } finally {
@@ -353,7 +353,7 @@ void _registerBarrier(CommonDatabase database, File barrier) {
     functionName: _barrierFunction,
     directOnly: false,
     function: (_) {
-      barrier.writeAsStringSync('replace-transaction-active', flush: true);
+      barrier.writeAsStringSync('restore-transaction-active', flush: true);
       while (true) {
         sleep(const Duration(milliseconds: 50));
       }
