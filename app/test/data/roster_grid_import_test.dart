@@ -88,6 +88,29 @@ class _MeasuredFill extends OcrVisualRegion {
 }
 
 void main() {
+  test('printed axis recovery keeps conflicting scan in its original cell', () {
+    final printed = _gridWithMissedHeaders({}).map((t) => OcrTextToken(
+      text: t.text, left: t.left, right: t.right,
+      top: t.left == .01 ? t.top + .008 : t.top,
+      bottom: t.left == .01 ? t.bottom + .008 : t.bottom,
+      source: RecognitionSource.pdfText,
+      geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds,
+    )).toList();
+    final result = const RosterGridImportParser().detectPrintedAxis(printed, [
+      ...printed,
+      const OcrTextToken(
+        text: 'Q77', left: .145, right: .155, top: .14, bottom: .155,
+        source: RecognitionSource.fullPageOcr,
+      ),
+    ]).candidates.single;
+    expect(result.columns, hasLength(15));
+    expect(result.isManualRecovery, isTrue);
+    expect(result.rows.first.cells.first.observations.map((t) => t.text),
+        containsAll(['D01', 'Q77']));
+    expect(result.rows.first.cells[1].text, 'D02');
+  });
+
+
   group('positioned staff ID', () {
     List<RosterGridRow> scan({
       String heading = 'ID',
@@ -3401,6 +3424,95 @@ void main() {
     expect(agreed.resolvedReading, 'A1');
     expect(read('A1', region: 'mixed=columns').resolvedReading, 'A1');
     expect(read('A2').resolvedReading, isNull);
+  });
+
+  test('printed bands retain blank dates and quarantine a scan across people', () {
+    final tokens = [
+      for (final t in _gridWithMissedHeaders({}))
+        if (!(t.top == .14 && t.text == 'D02'))
+          OcrTextToken(text: t.text, top: t.top, bottom: t.bottom,
+              left: t.left, right: t.right, source: RecognitionSource.pdfText,
+              geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds),
+      const OcrTextToken(text: 'B7', left: .145, right: .155, top: .10,
+          bottom: .19, source: RecognitionSource.regionOcr,
+          geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds),
+    ];
+    final table = parser.detect(tokens.reversed.toList()).candidates.single;
+    expect(table.rows, hasLength(2));
+    final first = table.rows.first.cells;
+    expect(first, hasLength(15));
+    expect(first.first.resolvedReading, isNull);
+    expect(first.first.observations.map((t) => t.text), contains('B7'));
+    expect(first[1].observations, isEmpty);
+    expect(first[2].resolvedReading, 'D03');
+    expect(table.rows.last.cells[1].resolvedReading, 'D02');
+  });
+
+  test('a separate scanned grid divider does not dispute a printed name', () {
+    RosterGridRow row(String mark, double left) {
+      final tokens = _gridWithMissedHeaders({})
+        ..removeWhere((t) => t.text == 'Synthetic Staff 1')
+        ..addAll([
+          const OcrTextToken(text: 'River Sample', left: .01, right: .09,
+              top: .14, bottom: .155, source: RecognitionSource.pdfText,
+              geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds),
+          OcrTextToken(text: mark, left: left, right: .13, top: .14,
+              bottom: .155, confidence: .23, source: RecognitionSource.fullPageOcr,
+              geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds),
+        ]);
+      return parser.detect(tokens).candidates.single.rows.first;
+    }
+    final clean = row('|', .112);
+    expect(clean.label, 'River Sample');
+    expect(clean.labelNeedsReview, isFalse);
+    expect(clean.nameObservations, hasLength(2));
+    expect(row('|', .07).labelNeedsReview, isTrue);
+    expect(row('I', .112).labelNeedsReview, isTrue);
+  });
+
+  test('a flagged PDF name can be reviewed for one coworker date only', () {
+    final grid = parser.detect(_sampleGrid()).candidates.single;
+    const date = CivilDate(2035, 3, 5);
+    const name = 'River Sample';
+    final evidence = [
+      const OcrTextToken(text: name, left: .01, right: .12, top: .3, bottom: .32,
+          source: RecognitionSource.pdfText,
+          geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds),
+      const OcrTextToken(text: 'Rivcr', left: .01, right: .05, top: .3,
+          bottom: .32, source: RecognitionSource.regionOcr, confidence: .3),
+    ];
+    RosterGridCell cell(double top) => RosterGridCell(
+      text: 'R1', isAmbiguous: false,
+      observations: [OcrTextToken(text: 'R1', left: .2, right: .25,
+          top: top, bottom: top + .02, source: RecognitionSource.pdfText,
+          geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds)],
+    );
+    RosterGridCandidate table({String? key, bool duplicate = false,
+        bool disputedId = false, double y = .3}) => RosterGridCandidate(
+      page: grid.page, headerTop: grid.headerTop, columns: grid.columns,
+      rows: [
+        RosterGridRow(label: 'Owner', cells: [cell(.2)]),
+        RosterGridRow(label: name, labelNeedsReview: true,
+          nameObservations: evidence,
+          nameEvidenceRevision: rosterNameEvidenceRevision(evidence),
+          staffIdReadings: disputedId ? ['001', '003'] : [],
+          cells: [cell(y).withPeerReview(key)]),
+        if (duplicate) const RosterGridRow(label: name, cells: []),
+      ],
+    );
+    List<String> links(RosterGridCandidate t, {CivilDate day = date}) =>
+        parser.coworkersForCell(t, selectedRow: 0, columnIndex: 0,
+            code: 'R1', date: day, employer: 'North');
+    String review(RosterGridCandidate t) =>
+        parser.peerReviewKey(t, 0, 1, 0, date, 'North');
+    expect(links(table()), isEmpty);
+    final confirmed = table(key: review(table()));
+    expect(links(confirmed), [name]);
+    expect(confirmed.rows.last.labelNeedsReview, isTrue);
+    expect(links(confirmed, day: date.addDays(1)), isEmpty);
+    expect(links(table(key: review(table()), duplicate: true)), isEmpty);
+    expect(links(table(key: review(table(disputedId: true)), disputedId: true)), isEmpty);
+    expect(links(table(key: review(table(y: .4)), y: .4)), isEmpty);
   });
 
   test('PDF coworker confirmation stays with the reviewed people and day', () {

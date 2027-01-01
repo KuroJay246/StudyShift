@@ -134,6 +134,22 @@ void main() {
           'RX014 RX132 Shared Desk');
     });
 
+    test('interleaved scan text cannot replace a printed directory entry', () {
+      final pdf = [...common, cell('RX014', .40, .2), cell('RX132', .72, .2)];
+      final result = parser.detectWithSelectableFallback(
+        selectableTokens: pdf,
+        mergedTokens: [
+          ...pdf,
+          const OcrTextToken(text: '|', left: .036, right: .041, top: .2,
+              bottom: .22, source: RecognitionSource.regionOcr),
+          cell('ew-', .32, .2, scan),
+          cell('nwa', .55, .2, scan),
+        ],
+      );
+      expect(result.definitions.single.assignmentDetails, 'RX014 RX132');
+      expect(result.scanDescriptions['M6'], ['ew- RX014 nwa RX132']);
+    });
+
     test('a noisy visual pass still exposes reference and role conflicts', () {
       final pdf = [...common, cell('RX014', .36, .2), cell('Lead', .55, .2)];
       final result = parser.detectWithSelectableFallback(

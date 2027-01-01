@@ -10,11 +10,14 @@ class RosterLegendDetection {
     required this.hasLegendHeading,
     required this.ignoredRows,
     this.printedDefinitions = const [],
+    this.scanDescriptions = const {},
   });
 
   final List<WorkCodeLegend> definitions;
   /// Independent selectable-text candidates for review, never extra writes.
   final List<WorkCodeLegend> printedDefinitions;
+  /// Alternate visual text for a unique printed row. Review only.
+  final Map<String, List<String>> scanDescriptions;
   final bool hasLegendHeading;
 
   /// Rows that contain time ranges but could not be tied to a legend code.
@@ -64,9 +67,36 @@ class RosterLegendImportParser {
     for (final entry in combined.definitions) {
       (byCode[entry.code] ??= []).add(entry);
     }
+    // Keep a single text row when a scan interleaves stray words through
+    // an intact PDF description. Retain other readings for explicit review.
+    // Never fold different positions, times, roles or identifiers together.
+    final printedCounts = <String, int>{};
+    for (final entry in printed.definitions) {
+      printedCounts.update(entry.code, (n) => n + 1, ifAbsent: () => 1);
+    }
+    final scans = <String, List<String>>{};
+    final canonical = <String, WorkCodeLegend>{};
     final recovered = <WorkCodeLegend>[];
     for (final entry in printed.definitions) {
-      final present = byCode[entry.code]?.any((candidate) {
+      final variants = byCode[entry.code];
+      if (variants != null && printedCounts[entry.code] == 1 &&
+          entry.timeWindows.isNotEmpty &&
+          entry.assignmentDetails.trim().isNotEmpty &&
+          variants.every((candidate) =>
+              _sameField(anchors[entry]!, anchors[candidate]!) &&
+              _samePrintedRow(entry, candidate))) {
+        final alternatives = {
+          for (final variant in variants)
+            if (variant.assignmentDetails != entry.assignmentDetails)
+              variant.assignmentDetails,
+        };
+        if (alternatives.isNotEmpty) {
+          scans[entry.code] = List.unmodifiable(alternatives);
+          canonical[entry.code] = entry;
+          continue;
+        }
+      }
+      final present = variants?.any((candidate) {
         // Row indexes shift when a scan finds an extra line. A second
         // interval can supplement a printed one only at the same position.
         if (!_sameField(anchors[entry]!, anchors[candidate]!)) {
@@ -93,11 +123,45 @@ class RosterLegendImportParser {
     }
 
     return RosterLegendDetection(
-      definitions: List.unmodifiable([...combined.definitions, ...recovered]),
+      definitions: List.unmodifiable([
+        for (final candidate in combined.definitions)
+          if (!canonical.containsKey(candidate.code))
+            candidate
+          else if (identical(candidate, byCode[candidate.code]!.first))
+            canonical[candidate.code]!,
+        ...recovered,
+      ]),
+      scanDescriptions: Map.unmodifiable(scans),
       printedDefinitions: printed.definitions,
       hasLegendHeading: true,
       ignoredRows: combined.ignoredRows,
     );
+  }
+
+  bool _samePrintedRow(WorkCodeLegend pdf, WorkCodeLegend scan) {
+    if (pdf.employer != scan.employer ||
+        pdf.assignmentRole != scan.assignmentRole ||
+        pdf.timeWindows.length != scan.timeWindows.length ||
+        pdf.flightIds.length != scan.flightIds.length) {
+      return false;
+    }
+    for (final (i, window) in pdf.timeWindows.indexed) {
+      if (scan.timeWindows[i] != window) return false;
+    }
+    for (final (i, reference) in pdf.flightIds.indexed) {
+      if (scan.flightIds[i] != reference) return false;
+    }
+    if (pdf.assignmentDetails == scan.assignmentDetails) return true;
+    final words = pdf.assignmentDetails.split(' ');
+    final observed = scan.assignmentDetails.split(' ');
+    var next = 0;
+    for (final word in words) {
+      final found = observed.indexOf(word, next);
+      if (found < 0) return false;
+      next = found + 1;
+    }
+    // A separate field after the text may contribute a genuine new column.
+    return next > words.length;
   }
 
   static const _otherSectionHeadings = {
@@ -230,7 +294,13 @@ class RosterLegendImportParser {
                 if (_containsTimeRange(reading)) ignoredRows++;
                 continue;
               }
-              anchors?[parsed] = row.first;
+              // A scanned rule before the code is not the row's identity.
+              // Anchor to the actual printed code when available.
+              anchors?[parsed] = reading.firstWhere(
+                (t) => t.source == RecognitionSource.pdfText &&
+                    t.text.trim().toUpperCase() == parsed.code,
+                orElse: () => row.first,
+              );
               definitions.add(parsed);
             }
           }

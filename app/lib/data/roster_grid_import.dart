@@ -1066,6 +1066,18 @@ class RosterGridImportParser {
   RosterGridDetection detect(List<OcrTextToken> tokens) =>
       _detect(tokens, minimumDateHeaders: 3, isManualRecovery: false);
 
+  /// Recover the table axis independently when overlaid OCR fragmented it.
+  /// Keep the full scan for staff rows, blanks, conflicts and colour evidence.
+  RosterGridDetection detectPrintedAxis(
+    List<OcrTextToken> printed,
+    List<OcrTextToken> combined,
+  ) => _detect(
+    printed,
+    minimumDateHeaders: 3,
+    isManualRecovery: false,
+    visualBody: combined,
+  );
+
   /// Finds plausible sparse date rows for an explicit user review when normal
   /// table recognition cannot confidently align a roster.
   RosterGridDetection detectManualRecovery(List<OcrTextToken> tokens) =>
@@ -1076,6 +1088,7 @@ class RosterGridImportParser {
     required int minimumDateHeaders,
     required bool isManualRecovery,
     bool allowStructuredTwoDateColumns = false,
+    List<OcrTextToken>? visualBody,
   }) {
     if (tokens.length > 50000) {
       throw const FormatException(
@@ -1088,12 +1101,20 @@ class RosterGridImportParser {
     for (final token in tokens) {
       (byPage[token.page] ??= []).add(token);
     }
+    final visualByPage = <int, List<OcrTextToken>>{};
+    for (final token in visualBody ?? const <OcrTextToken>[]) {
+      if (token.source != RecognitionSource.pdfText) {
+        (visualByPage[token.page] ??= []).add(token);
+      }
+    }
     final pages = <(int, List<List<OcrTextToken>>, List<OcrVisualRegion>)>[];
     final documentVisualLegendMappings = <int, String>{};
     for (final entry in byPage.entries) {
       final visualRegions = <String, OcrVisualRegion>{};
       final legendRegions = <String, OcrVisualRegion>{};
-      for (final token in entry.value) {
+      for (final token in entry.value.followedBy(
+        visualByPage[entry.key] ?? const <OcrTextToken>[],
+      )) {
         for (final region in [
           ...token.visualRegions,
           for (final observation in token.corroboratingObservations)
@@ -1292,8 +1313,16 @@ class RosterGridImportParser {
           continue;
         }
         final unmatchedTextRows = <String>[];
+        final scan = visualByPage[page];
+        final headerBottom = rows[index].map((t) => t.centerY).reduce(math.max);
         final tableRows = _dataRows(
-          rows,
+          scan == null ? rows : [
+            ...rows.take(index + 1),
+            ..._groupRows([
+              ...rows.skip(index + 1).expand((line) => line),
+              ...scan.where((t) => t.centerY > headerBottom),
+            ]),
+          ],
           index,
           centers,
           visualRegions: visualRegions,
@@ -1313,7 +1342,7 @@ class RosterGridImportParser {
             columns: List.unmodifiable(columns),
             rows: List.unmodifiable(tableRows),
             headerText: rows[index].map((token) => token.text).join(' · '),
-            isManualRecovery: isManualRecovery,
+            isManualRecovery: isManualRecovery || visualBody != null,
             unmatchedTextRows: List.unmodifiable(unmatchedTextRows),
           ),
         );
@@ -1904,6 +1933,54 @@ class RosterGridImportParser {
 
   // Bind the decision to both people, date, employer and observed cells.
   // A coworker confirmation never confirms a personal schedule cell.
+  // Allow a person to verify a disputed spelling and code for this date
+  // together. Never clear the row's identity warning for other operations.
+  bool canReviewPrintedPeer(RosterGridCandidate table, int index, int column) {
+    final row = table.rows[index];
+    if (!row.labelNeedsReview) return true;
+    if (row.staffIdReadings.isNotEmpty || row.nameEvidenceRevision.isEmpty ||
+        column < 0 || column >= row.cells.length) {
+      return false;
+    }
+    final cell = row.cells[column];
+    if (cell.hasEmbeddedStaffLabel ||
+        cell.requiresVisualReview) {
+      return false;
+    }
+    bool printed(OcrTextToken t) =>
+        t.source == RecognitionSource.pdfText &&
+        t.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds;
+    final codes = cell.observations.where(printed);
+    if (codes.length != 1) return false;
+    final code = codes.single;
+    // A scan can straddle a divider even when the PDF is aligned. Require
+    // the printed date above this cell, never an inferred missing header.
+    if (cell.hasUncertainColumn) {
+      if (column >= table.columns.length ||
+          table.columns[column].needsDateConfirmation) {
+        return false;
+      }
+      final aligned = table.columns.indexed.where((entry) =>
+          entry.$2.observations.any((t) => printed(t) &&
+              t.page == code.page && t.bottom <= code.top &&
+              t.centerX >= code.left && t.centerX <= code.right));
+      if (aligned.length != 1 || aligned.single.$1 != column) return false;
+    }
+    final names = row.nameObservations.where(printed).toList();
+    if (names.isEmpty ||
+        names.any((t) => t.page != code.page || t.right > code.left ||
+            t.bottom <= code.top || t.top >= code.bottom) ||
+        _hasRepeatedNameComponent(names) || _hasAmbiguousNameReading(names)) {
+      return false;
+    }
+    final label = _rowLabel(names);
+    return label.length >= 2 && label == row.label &&
+        !_isStaffColumnHeading(label) && !_isRosterReferenceSection(label);
+  }
+
+  String _peerNameKey(String label) => label.toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim();
+
   String peerReviewKey(
     RosterGridCandidate table,
     int owner,
@@ -1916,6 +1993,7 @@ class RosterGridImportParser {
     for (final i in [owner, peer]) [
       i, table.rows[i].staffId, table.rows[i].rowId, table.rows[i].label,
       table.rows[i].nameEvidenceRevision,
+      if (table.rows[i].labelNeedsReview) 'review-printed-name',
       for (final t in table.rows[i].cells[column].observations) t.toJson(),
     ],
   ]))).toString();
@@ -1975,8 +2053,7 @@ class RosterGridImportParser {
       if (index == selectedRow ||
           table.rows[index].staffId != null &&
               table.rows[index].staffId == table.rows[selectedRow].staffId ||
-          columnIndex >= table.rows[index].cells.length ||
-          table.rows[index].labelNeedsReview) {
+          columnIndex >= table.rows[index].cells.length) {
         continue;
       }
       final cell = table.rows[index].cells[columnIndex];
@@ -1993,10 +2070,14 @@ class RosterGridImportParser {
           ) &&
           rosterPdfCodeForReview(selectedCell) == target &&
           rosterPdfCodeForReview(cell) == target &&
-          name.isNotEmpty) {
+          canReviewPrintedPeer(table, index, columnIndex) &&
+          name.isNotEmpty &&
+          table.rows.where((row) =>
+              _peerNameKey(row.label) == _peerNameKey(name)).length == 1) {
         addName(name);
         continue;
       }
+      if (table.rows[index].labelNeedsReview) continue;
       final normalized = cell.text.trim().toUpperCase();
       if (cell.isAmbiguous ||
           cell.requiresVisualReview ||
@@ -2666,6 +2747,90 @@ class RosterGridImportParser {
     return sources.length >= 2;
   }
 
+  // Establish the printed baselines before bringing visual evidence back.
+  // An OCR box must never determine the baseline of the next employee.
+  // Return null for scans, sparse headers or pages with no positioned grid.
+  List<List<OcrTextToken>>? _printedStaffBands(
+    Iterable<List<OcrTextToken>> body,
+    double nameEnd,
+    double gridEnd,
+    Set<OcrTextToken> spanning,
+  ) {
+    final printed = <OcrTextToken>[];
+    final visual = <OcrTextToken>[];
+    for (final row in body) {
+      for (final t in row) {
+        if (t.source == RecognitionSource.pdfText &&
+            t.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds) {
+          printed.add(t);
+        } else {
+          visual.add(t);
+        }
+      }
+    }
+    if (printed.isEmpty || visual.isEmpty) return null;
+    final lines = _groupRows(printed);
+    final anchors = <({double y, double top, double bottom, List<OcrTextToken> line})>[];
+    for (final line in lines) {
+      final names = line.where((t) => t.centerX <= nameEnd);
+      final codes = line.where((t) => t.centerX > nameEnd &&
+          t.centerX < gridEnd && _isCompactCellReading(t.text));
+      if (names.isEmpty || codes.length < 2) continue;
+      final ys = codes.map((t) => t.centerY).toList()..sort();
+      final y = ys[ys.length ~/ 2];
+      // Names and codes can use different fonts and vertical alignment.
+      // Require actual glyph overlap within this printed baseline, without
+      // assuming that the centre of one font lies inside the other.
+      final top = codes.map((t) => t.top).reduce(math.min);
+      final bottom = codes.map((t) => t.bottom).reduce(math.max);
+      final aligned = names.where((t) => t.top < bottom && t.bottom > top);
+      if (aligned.isEmpty) continue;
+      anchors.add((
+        y: y,
+        top: math.min(top, aligned.map((t) => t.top).reduce(math.min)),
+        bottom: math.max(bottom, aligned.map((t) => t.bottom).reduce(math.max)),
+        line: line,
+      ));
+    }
+    if (anchors.length < 2) return null;
+    final remaining = <OcrTextToken>[];
+    for (final token in visual) {
+      var low = 0;
+      var high = anchors.length;
+      while (low < high) {
+        final mid = (low + high) ~/ 2;
+        if (anchors[mid].y < token.centerY) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      if (low > 0 && (low == anchors.length ||
+          token.centerY - anchors[low - 1].y < anchors[low].y - token.centerY)) {
+        low--;
+      }
+      final band = anchors[low];
+      if (token.bottom <= band.top || token.top >= band.bottom ||
+          token.centerY < band.top || token.centerY > band.bottom) {
+        remaining.add(token);
+        continue;
+      }
+      if ((low > 0 && token.top <= anchors[low - 1].y) ||
+          (low + 1 < anchors.length && token.bottom >= anchors[low + 1].y)) {
+        spanning.add(token);
+      }
+      band.line.add(token);
+    }
+    // Retain OCR-only rows and uncaptioned sections for the normal review
+    // path. No empty date cell is filled by walking a list of codes.
+    lines.addAll(_groupRows(remaining));
+    for (final line in lines) {
+      line.sort((a, b) => a.centerX.compareTo(b.centerX));
+    }
+    lines.sort((a, b) => a.first.centerY.compareTo(b.first.centerY));
+    return lines;
+  }
+
   List<RosterGridRow> _dataRows(
     List<List<OcrTextToken>> rows,
     int headerIndex,
@@ -2706,8 +2871,12 @@ class RosterGridImportParser {
                 .where((token) => token.centerX <= cells.last.$2),
           )
         : body;
+    final spanning = <OcrTextToken>{};
+    final bands = _printedStaffBands(
+      staffRows, firstDateBoundary, cells.last.$2, spanning,
+    );
     final physicalRows = _associateUnlabelledCellRows(
-      _associateShiftedCellRows(staffRows, cells),
+      _associateShiftedCellRows(bands ?? staffRows, cells),
       cells,
       firstDateBoundary,
     );
@@ -2772,12 +2941,25 @@ class RosterGridImportParser {
       if (_isStaffColumnHeading(label)) continue;
       final looksLikeHeaderLabel =
           label.length < 2 || _hasRepeatedNameComponent(nameTokens);
-      final hasLowConfidenceOcrName = nameTokens.any(
-        (token) => token.hasUncertainOcrEvidence,
-      );
+      // A vertical grid rule outside the printed name is not a letter.
+      // Preserve it in the evidence and never suppress overlapping readings.
+      final printedNames = nameTokens.where((t) =>
+          t.source == RecognitionSource.pdfText &&
+          t.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds);
+      final hasLowConfidenceOcrName = nameTokens.any((token) {
+        if (!token.hasUncertainOcrEvidence) return false;
+        return token.text.trim() != '|' ||
+            token.geometryOrigin != RecognitionGeometryOrigin.ocrElementBounds ||
+            token.hasUndecodableCorroboratingEvidence ||
+            token.corroboratingObservations.isNotEmpty ||
+            printedNames.isEmpty ||
+            !printedNames.every((t) => t.page == token.page &&
+                t.right < token.left && t.top < token.bottom &&
+                token.top < t.bottom);
+      });
       final labelNeedsReview =
           looksLikeHeaderLabel ||
-          hasLowConfidenceOcrName ||
+          hasLowConfidenceOcrName || nameTokens.any(spanning.contains) ||
           _hasAmbiguousNameReading(nameTokens);
       // ML Kit groups a whole horizontal line together. A name-like token
       // inside date columns can be a second side-by-side staff row, so keep
@@ -2812,6 +2994,7 @@ class RosterGridImportParser {
         final hasMultipleCodeText =
             resolution.hasConflict || _separatorsPattern.hasMatch(text);
         final hasUncertainColumn =
+            observations.any(spanning.contains) ||
             uncertainGapIndexes.contains(rowCells.length) ||
             uncertainGapIndexes.contains(rowCells.length - 1) ||
             readings.any(

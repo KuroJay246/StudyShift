@@ -3,6 +3,39 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/presentation/widgets/import_code_row.dart';
 
 void main() {
+  testWidgets('checking alternate scan text leaves the printed choice alone',
+      (tester) async {
+    var actions = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: SizedBox(
+            width: 320,
+            child: ListView(children: [
+              ImportCodeRow(
+                code: 'Q7',
+                value: false,
+                windows: const ['09:00-13:00'],
+                details: const ['Dispatch'],
+                scanDescriptions: const ['Dispatch alternate'],
+                onChanged: (_) => actions++,
+                onEdit: () => actions++,
+              ),
+            ]),
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Dispatch alternate'), findsNothing);
+    await tester.tap(find.text('Compare with scan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dispatch alternate'), findsOneWidget);
+    expect(find.text('Dispatch'), findsOneWidget);
+    expect(actions, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('compact roster codes separate selection, editing and times', (
     tester,
   ) async {

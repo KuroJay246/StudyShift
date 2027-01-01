@@ -35,6 +35,7 @@ import '../../platform/local_pdf_text_extractor.dart';
 import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
 import '../widgets/import_code_row.dart';
+import '../widgets/roster_source_preview.dart';
 import 'schedule_import_history_page.dart';
 import 'work_code_legend_page.dart';
 
@@ -667,6 +668,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   bool _addShiftReminders = true;
   List<ScheduleImportNotice> _notices = const [];
   bool _visualVerificationIncomplete = false;
+  bool _visualLayoutLimited = false;
+
+  String get _visualCheckNotice => _visualLayoutLimited
+      ? 'The scan exceeded the layout limit. Check the PDF text and colour markings before selecting shifts or codes.'
+      : 'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.';
   String? _sourceName;
   final _documents = <String, ({
     String name, ScheduleImportSourceType type, String? digest, String parserVersion,
@@ -715,6 +721,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   List<WorkCodeLegend> _rosterLegendProposals = const [];
   List<WorkCodeLegend> _savedRosterLegends = const [];
   final _staleDirectoryChoices = <String>{};
+  final _alternateScans = <String, List<String>>{};
   List<WorkCodeLegend> _rosterLegendConflicts = const [];
   Set<String> _selectedRosterLegendIds = const {};
   final Map<String, List<WorkCodeLegend>> _rosterLegendProposalsBySource = {};
@@ -749,6 +756,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   int? _selectedRosterRow;
   // In-memory only. This identifies the already open, fully scanned roster.
   String? _openRosterPdfDigest;
+  // Memory only. Draft recovery keeps coordinates but never the file.
+  Uint8List? _previewPdf;
   String? _earlierParserVersion;
   String? _pendingTableOriginalName;
 
@@ -1091,12 +1100,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _preparedPartial = false;
     _continuingReview = false;
     _legacyDraft = false;
+    _previewPdf = null;
     _openRosterPdfDigest = null;
     _step = _SmartImportStep.chooseFile;
     _rows = const [];
     _addShiftReminders = true;
     _notices = const [];
     _visualVerificationIncomplete = false;
+    _visualLayoutLimited = false;
     _sourceName = null;
     _recognizedText = null;
     _sourceType = null;
@@ -1105,6 +1116,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _supplementalTimetablePreview = null;
     _rosterLegendDetection = null;
     _rosterLegendProposals = const [];
+    _alternateScans.clear();
     _savedRosterLegends = const [];
     _staleDirectoryChoices.clear();
     _rosterLegendConflicts = const [];
@@ -1321,6 +1333,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     );
     if (!mounted || corrected == null) return;
     setState(() {
+      _alternateScans.remove(definition.id);
       _rosterLegendProposalsBySource[source.key] = [
         for (final proposal in source.value)
           if (proposal.id == definition.id) corrected else proposal,
@@ -1568,9 +1581,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       originalName = selected.name;
       digest = selected.bytes == null ? null : sha256.convert(selected.bytes!).toString();
       String? pdfDigest;
+      int? textLayerPages;
+      final previewBytes = selected.name.toLowerCase().endsWith('.pdf')
+          ? selected.bytes
+          : null;
       PositionedRosterInspection? inspection;
       List<OcrTextToken> selectablePdfTokens = const [];
       var forceVisualVerification = false;
+      var layoutLimited = false;
       if (selected.name.toLowerCase().endsWith('.pdf') &&
           selected.bytes != null) {
         // Returning to the picker and choosing the very same PDF should
@@ -1584,7 +1602,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               pdfDigest == _openRosterPdfDigest) {
             await _fileBridge.discardSelectedOcr();
             if (!mounted || _processingCancelRequested) return;
-            setState(() => _step = _SmartImportStep.confirmDates);
+            setState(() {
+              _previewPdf = previewBytes;
+              _step = _SmartImportStep.confirmDates;
+            });
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text('Same PDF selected. Continuing the open review.'),
@@ -1599,6 +1620,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           await _fileBridge.discardSelectedOcr();
           return;
         }
+        textLayerPages = textLayer?.pageCount;
         selectablePdfTokens = textLayer?.tokens ?? const [];
         if (textLayer != null && textLayer.textOnlyPageObjects) {
           inspection = await inspectPositionedRoster(
@@ -1647,8 +1669,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           final hasUsableSelectableText =
               selected.extractedText?.trim().isNotEmpty == true &&
               selected.ocrTokens.isNotEmpty;
-          if (error.code != 'visual_verification_timeout' ||
-              !hasUsableSelectableText) {
+          if (!hasUsableSelectableText) rethrow;
+          if (error.code == 'ocr_layout_limit' && textLayerPages != null) {
+            // Never relax the native transport or document limits. Recover
+            // only when every page has its own positioned roster table.
+            final native = await inspectPositionedRoster(selectablePdfTokens);
+            if (!mounted || _processingCancelRequested) return;
+            final candidates = native?.matrix.candidates ?? const [];
+            if (candidates.length != textLayerPages ||
+                candidates.map((t) => t.page).toSet().length != textLayerPages ||
+                candidates.any((t) => t.isManualRecovery || t.rows.isEmpty ||
+                    t.columns.any((column) => column.needsDateConfirmation))) {
+              rethrow;
+            }
+            inspection = native;
+            layoutLimited = true;
+          } else if (error.code != 'visual_verification_timeout') {
             rethrow;
           }
           selected = ImportedCalendarFile(
@@ -1728,6 +1764,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             if (!append) _clearStagedImportFields();
             _rosterStaffSearch = '';
             _showAllRosterStaffRows = false;
+            _previewPdf = previewBytes;
             _openRosterPdfDigest = pdfDigest;
             _step = _SmartImportStep.confirmDates;
             _sourceName = sourceName;
@@ -1735,6 +1772,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _recognizedText = extractedText;
             _rosterDetection = detection;
             _rosterLegendDetection = legendDetection;
+            _visualLayoutLimited = layoutLimited;
             _stageSupervisorProfiles(supervisorProposals);
             _selectedRosterTable = 0;
             _selectedRosterRow = null;
@@ -1752,9 +1790,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _notices = [
               if (append) ..._notices,
               if (_visualVerificationIncomplete)
-                const ScheduleImportNotice(
-                  'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.',
-                ),
+                ScheduleImportNotice(_visualCheckNotice),
             ];
           });
           return;
@@ -1825,9 +1861,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _mergeBatchRows(incoming, [
           if (!rosterGridMissing) ...preview.notices,
           if (selected.visualVerificationIncomplete)
-            const ScheduleImportNotice(
-              'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.',
-            ),
+            ScheduleImportNotice(_visualCheckNotice),
         ]);
         if (mounted) {
           setState(() {
@@ -2441,7 +2475,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final previous = _supervisorProposals.map((profile) => profile.id).toSet();
     _selectedSupervisorIds = {
       for (final profile in profiles)
-        if ((!previous.contains(profile.id) && !_needsIdentityDecision(profile)) ||
+        if ((!_visualLayoutLimited && !previous.contains(profile.id) &&
+                !_needsIdentityDecision(profile)) ||
             _selectedSupervisorIds.contains(profile.id))
           profile.id,
     };
@@ -2791,6 +2826,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       _sourceName = sourceName;
       _sourceType = append ? ScheduleImportSourceType.batch : sourceType;
       _recognizedText = null;
+      _previewPdf = null;
       _openRosterPdfDigest = null;
       _rosterDetection = detection;
       _supplementalTimetablePreview = supplementalPreview;
@@ -3971,10 +4007,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             printed.single.assignmentRole == entry.assignmentRole &&
             setEquals(_legendReferences(printed.single), _legendReferences(entry));
       }
+      final alternateScans = <String, List<String>>{
+        for (final entry in proposedDefinitions)
+          entry.id: ?_rosterLegendDetection?.scanDescriptions[entry.code],
+      };
       final uncertainDefinitionIds = {
         for (final entry in proposedDefinitions)
           if (!_rosterLegendParser.isSafeToPreselect(entry) ||
-              !printedAgrees(entry))
+              alternateScans.containsKey(entry.id) || !printedAgrees(entry))
             entry.id,
       };
       final legendsForDrafts = [
@@ -4444,6 +4484,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         );
         final priorApprovals = _reviewedReplacements();
         _savedRosterLegends = legends;
+        _alternateScans.removeWhere((id, _) => previousSourceIds.contains(id));
+        _alternateScans.addAll(alternateScans);
         _rosterLegendProposalsBySource[sourceKey] = proposedDefinitions;
         _rosterLegendConflictsBySource[sourceKey] = definitionConflicts;
         _rosterLegendConflictPeersBySource[sourceKey] = definitionConflictPeers;
@@ -4465,7 +4507,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _selectedRosterLegendIds = {
           ...retainedSelections,
           ...proposedDefinitions
-              .where((entry) => !excludedDefinitions.contains(entry.id))
+              .where((entry) => !_visualLayoutLimited && !excludedDefinitions.contains(entry.id))
               .where((entry) => !uncertainDefinitionIds.contains(entry.id))
               .where((entry) => _changedSavedAssignment(entry, legends) == null)
               .map((entry) => entry.id),
@@ -4473,9 +4515,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         _notices = [
           ...?supplementalPreview?.notices,
           if (_visualVerificationIncomplete)
-            const ScheduleImportNotice(
-              'The visual cross-check timed out. Selectable PDF text was kept, but every drafted shift starts unchecked. Compare the dates, names and cells with the document before selecting shifts to save.',
-            ),
+            ScheduleImportNotice(_visualCheckNotice),
           if (duplicates.isNotEmpty)
             ScheduleImportNotice(
               'Matching date and code entries from multiple roster files start unchecked, even if the times differ. Review the row details and select only the correct version.',
@@ -6242,7 +6282,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             },
             reviewedOccurrenceNames: {
               for (final row in selected)
-                if (row.coworkerOnly && row.rosterOccurrenceDate != null)
+                if (row.rosterOccurrenceDate != null &&
+                    (row.coworkerOnly ||
+                        (row.existing != null &&
+                         row.rosterOccurrenceDate == row.proposal.item.startDate &&
+                         row.reviewedCoworkers != null)))
                   (row.proposal.item.id, row.rosterOccurrenceDate!):
                       row.reviewedCoworkers,
             },
@@ -6756,6 +6800,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 subtitle: Text('${_detectedImportType()} detected'),
               ),
             ),
+            if (_visualLayoutLimited) ...[
+              const SizedBox(height: 12),
+              Text(_visualCheckNotice),
+            ],
             if (correctionDates.isNotEmpty) ...[
               const SizedBox(height: 8),
               Card(
@@ -7413,13 +7461,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         continue;
       }
       for (final (i, row) in table.rows.indexed) {
-        if (i == owner || row.labelNeedsReview || column >= row.cells.length ||
+        if (i == owner || column >= row.cells.length ||
             counts[_normalizeStaffName(row.label)] != 1 ||
             (row.staffId != null && row.staffId == selected.staffId)) {
           continue;
         }
         final peer = row.cells[column];
-        if (!peer.isAmbiguous || peer.requiresVisualReview ||
+        if ((!peer.isAmbiguous && !row.labelNeedsReview) ||
+            peer.requiresVisualReview ||
+            !const RosterGridImportParser().canReviewPrintedPeer(table, i, column) ||
             rosterPdfCodeForReview(peer) != code) {
           continue;
         }
@@ -7429,6 +7479,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
       }
     }
+    FocusScope.of(context).unfocus();
     final approved = await showDialog<bool>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -7442,8 +7493,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               itemBuilder: (context, i) {
                 if (i == 0) {
                   return Text(options.isEmpty
-                      ? 'No disputed PDF matches with verified names. Check names and colour markings first.'
-                      : 'The scan disagrees with the printed roster. Select only the names and codes you verified for each date.');
+                      ? 'No eligible PDF matches. Check names, staff IDs and colour markings first.'
+                      : 'Check each name and code against the PDF. Your choices apply only to the listed dates.');
                 }
                 final entry = options[i - 1];
                 final key = (entry.row, entry.column);
@@ -7453,6 +7504,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   subtitle: Text([
                     MaterialLocalizations.of(context).formatMediumDate(entry.date),
                     entry.code,
+                    if (table.rows[entry.row].labelNeedsReview)
+                      'Verify spelling and code',
                   ].join(' · ')),
                   onChanged: (value) => refresh(() {
                     if (value == true) {
@@ -7513,6 +7566,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final selectionVisible = visible.rows.any(
       (entry) => entry.$1 == _selectedRosterRow,
     );
+    final canReviewPeers = selectionVisible &&
+        _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode &&
+        (_rosterLegendDetection?.printedDefinitions.isNotEmpty ?? false);
     final unreviewedPeers = table.rows.indexed.where((entry) =>
         entry.$1 != _selectedRosterRow && entry.$2.labelNeedsReview).length;
     final selectedRowNeedsReview =
@@ -7593,6 +7649,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   ),
                 ),
               ),
+            if (selectionVisible && _rosterFirstDate != null)
+              RosterSourcePreview(
+                key: ObjectKey(table.rows[_selectedRosterRow!]),
+                table: table,
+                row: table.rows[_selectedRosterRow!],
+                firstDate: _rosterFirstDate!,
+                overrides: _rosterDateOverrides,
+                pdf: _previewPdf,
+                definitions: _rosterLegendDetection?.printedDefinitions ?? const [],
+              ),
             if (selectionVisible && unreviewedPeers > 0)
               Semantics(
                 liveRegion: true,
@@ -7600,8 +7666,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Text(
                     '$unreviewedPeers unreviewed ${unreviewedPeers == 1 ? 'row' : 'rows'} '
-                    'excluded from coworker matching. Use the pencil beside '
-                    'each coworker to review them. Keep your own row selected.',
+                    'excluded from automatic coworker matching. '
+                    '${canReviewPeers ? "Use Review PDF coworkers for dated matches. " : ""}'
+                    'Use the pencil to correct a name without changing your selection.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                 ),
@@ -7683,9 +7750,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   : 'Shows people whose listed work times overlap yours, even if their roster code is different.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            if (selectionVisible && !selectedRowNeedsReview &&
-                _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode &&
-                (_rosterLegendDetection?.printedDefinitions.isNotEmpty ?? false))
+            if (canReviewPeers && !selectedRowNeedsReview)
               TextButton(
                 onPressed: _loading || _saving ? null : () => _reviewPrintedPeers(detection),
                 child: const Text('Review PDF coworkers'),
@@ -8360,6 +8425,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   for (final definition in _rosterLegendProposals)
                     ImportCodeRow(
                       key: ValueKey('roster-legend-${definition.id}'),
+                      scanDescriptions: _alternateScans[definition.id] ?? const [],
                       value: _selectedRosterLegendIds.contains(definition.id),
                       onChanged: _saving || _loading
                           ? null
@@ -8723,8 +8789,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     const SizedBox(height: 4),
                     if (review.excluded ||
                         review.correctedCode == null ||
-                        review.rawCode.trim().toUpperCase() !=
-                            review.correctedCode!.trim().toUpperCase())
+                        (review.correctedCode != pdfCode &&
+                            review.rawCode.trim().toUpperCase() !=
+                                review.correctedCode!.trim().toUpperCase()))
                       if (printedShift != null && !review.isResolved) ...[
                         Text(
                           printedShift.timeWindows
@@ -8750,7 +8817,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     ],
                     if (review.clockConflict && !review.isResolved)
                       const Text('Clock change: a shift time is missing or occurs twice. Check the code and time zone.'),
-                    if (stateLabel != null) Text(stateLabel),
+                    if (stateLabel != null)
+                      if (!review.excluded && review.correctedCode == pdfCode &&
+                          review.rawCode.trim().toUpperCase() != pdfCode)
+                        Tooltip(message: rawLabel, child: Text(stateLabel))
+                      else
+                        Text(stateLabel),
                   ],
                 ),
               ),
@@ -9262,7 +9334,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'step': _step.name,
     'addShiftReminders': _addShiftReminders,
     'visualVerificationIncomplete': _visualVerificationIncomplete,
+    'visualLayoutLimited': _visualLayoutLimited,
     'checkedLegendDependencies': true,
+    if (_alternateScans.isNotEmpty) 'alternateScans': _alternateScans,
     'sourceName': _sourceName,
     'recognizedText': _recognizedText,
     'sourceType': _sourceType?.name,
@@ -9381,6 +9455,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     }
     _step = step;
     _addShiftReminders = state['addShiftReminders'] != false;
+    _visualLayoutLimited = state['visualLayoutLimited'] == true;
     _visualVerificationIncomplete =
         state['visualVerificationIncomplete'] == true;
     _sourceName = _draftString(state['sourceName']);
@@ -9581,6 +9656,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         else if (value is String)
           _RosterCellReview(date: null, rawCode: value),
     ];
+    _alternateScans
+      ..clear()
+      ..addAll(_decodeScanDescriptions(state['alternateScans']));
     _selectedRosterLegendIds = _draftList(state['selectedRosterLegendIds'])
         .whereType<String>()
         .toSet();
@@ -10189,12 +10267,18 @@ Map<String, Object?> _encodeRosterLegendDetection(
   'definitions': value.definitions.map(encodeReviewedLegend).toList(),
   if (value.printedDefinitions.isNotEmpty)
     'printedDefinitions': value.printedDefinitions.map(encodeReviewedLegend).toList(),
+  if (value.scanDescriptions.isNotEmpty) 'scanDescriptions': value.scanDescriptions,
   'hasHeading': value.hasLegendHeading,
   'ignoredRows': value.ignoredRows,
 };
 
+Map<String, List<String>> _decodeScanDescriptions(Object? value) =>
+    value == null ? {} : _draftMap(value).map((id, readings) =>
+        MapEntry(id, _draftList(readings).whereType<String>().toList()));
+
 RosterLegendDetection _decodeRosterLegendDetection(Map<String, Object?> map) =>
     RosterLegendDetection(
+      scanDescriptions: _decodeScanDescriptions(map['scanDescriptions']),
       printedDefinitions: _draftList(map['printedDefinitions'])
           .map((value) => _decodeLegend(_draftMap(value)))
           .toList(),
@@ -11172,4 +11256,8 @@ String _decodeCsv(List<int> bytes) {
 
 String _friendlyError(Object error) => error is FormatException
     ? error.message.toString()
-    : 'Could not prepare the calendar import. Check the file and try again.';
+    : error is PlatformException && error.code == 'ocr_layout_limit'
+    ? 'Too much layout information to verify. Choose a smaller file or export the table as XLSX.'
+    : error is PlatformException && error.code == 'ocr_failed'
+    ? 'Could not read the document on this device. Try the original PDF or spreadsheet.'
+    : 'Could not prepare the import. Check the file and try again.';

@@ -13,12 +13,14 @@ class ImportCodeRow extends StatelessWidget {
     required this.details,
     required this.onChanged,
     required this.onEdit,
+    this.scanDescriptions = const [],
   });
 
   final String code;
   final bool value;
   final List<String> windows;
   final List<String> details;
+  final List<String> scanDescriptions;
   final ValueChanged<bool?>? onChanged;
   final VoidCallback? onEdit;
 
@@ -56,6 +58,20 @@ class ImportCodeRow extends StatelessWidget {
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
+            ),
+          if (scanDescriptions.isNotEmpty)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Compare with scan'),
+              subtitle: const Text('Check the PDF text above before selecting this code.'),
+              children: [
+                for (final scan in scanDescriptions)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Scan only - excluded from saved details'),
+                    subtitle: Text(scan),
+                  ),
+              ],
             ),
         ],
       ),

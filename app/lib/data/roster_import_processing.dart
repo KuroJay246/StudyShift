@@ -50,7 +50,12 @@ PositionedRosterInspection? _positioned(
   if (input.pages case final pages?) {
     if (!isCompleteRosterGrid(matrix, pages)) return null;
   } else if (matrix.candidates.isEmpty && input.tokens.isNotEmpty) {
-    matrix = parser.detectManualRecovery(input.tokens);
+    if (input.selectable.isNotEmpty) {
+      matrix = parser.detectPrintedAxis(input.selectable, input.tokens);
+    }
+    if (matrix.candidates.isEmpty) {
+      matrix = parser.detectManualRecovery(input.tokens);
+    }
   }
   return (
     matrix: matrix,
