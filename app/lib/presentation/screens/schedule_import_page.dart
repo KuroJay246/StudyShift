@@ -5541,7 +5541,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           occurrenceCoworkersByKey['${existing.id}|$occurrenceDate'];
       final priorLinks = savedOccurrence?.associations ?? const <RosterAssociation>[];
       final conflicts = _linkConflicts(associationReview, priorLinks, evidence);
-      if (evidence.isNotEmpty || conflicts > 0) {
+      // A printed cell and a manually corrected cell refer to the same
+      // occurrence. Keep both representations of its reviewed peers in sync.
+      final datedCell = !isRecurring &&
+          _isImportedRosterCell(proposal.item) &&
+          proposal.item.workCategory == WorkCategory.shift &&
+          proposal.item.coworkers.isNotEmpty;
+      if (evidence.isNotEmpty || conflicts > 0 || datedCell) {
         reviewed = priorLinks;
         if (existing.timeZoneId != proposal.item.timeZoneId ||
             _rosterEmployerKey(existing.employerName) !=
@@ -5571,7 +5577,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             rosterOccurrenceDate: occurrenceDate,
           );
         }
-        evidence = _mergeEvidence(reviewed, evidence);
+        // A plain same-code review must not turn saved rich associations
+        // into a replacement for the incoming list. _writeOccurrence retains
+        // existing evidence when no new association was proposed.
+        if (evidence.isNotEmpty) evidence = _mergeEvidence(reviewed, evidence);
       }
       final priorCoworkers = isRecurring
           ? savedOccurrence?.coworkers ?? const <String>[]
@@ -5580,7 +5589,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final datedCallOut =
           coworkerDate != null && existing.workCategory == WorkCategory.callOut;
       for (final name in [
-        if ((datedCallOut || evidence.isNotEmpty) &&
+        if ((datedCallOut || datedCell || evidence.isNotEmpty) &&
             !isRecurring &&
             savedOccurrence != null)
           ...savedOccurrence.coworkers,
@@ -5601,17 +5610,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         rosterOccurrenceDate = occurrenceDate;
       } else if (datedCallOut) {
         rosterOccurrenceDate = occurrenceDate;
-      } else if (proposal.item.importProvenance?.uid.startsWith(
-                'roster-correction-',
-              ) ==
-              true &&
-          proposal.item.coworkers.isNotEmpty &&
-          (savedOccurrence == null ||
-              mergedCoworkers.length != savedOccurrence.coworkers.length)) {
-        // A source-identified roster row can repair a missing dated link even
-        // when the older schedule row already contains the same names.
-        coworkerOnly = true;
+      } else if (datedCell) {
+        // Set membership matters even when the two lists have equal length.
+        // Preserve independently recorded peers and guard the reviewed date
+        // against an intervening edit when saving the union.
         rosterOccurrenceDate = occurrenceDate;
+        final datedNames = savedOccurrence?.coworkers
+            .map((name) => name.trim().toLowerCase())
+            .toSet() ?? const <String>{};
+        coworkerOnly = coworkerOnly || mergedCoworkers.any(
+          (name) => !datedNames.contains(name.trim().toLowerCase()),
+        );
       }
       if (evidence.isNotEmpty) {
         rosterOccurrenceDate = occurrenceDate;
