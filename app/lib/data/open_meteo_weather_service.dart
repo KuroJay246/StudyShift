@@ -227,12 +227,14 @@ class OpenMeteoWeatherService {
     final apparent = _number(current['apparent_temperature']);
     final wind = _number(current['wind_speed_10m']);
     final weatherCode = _integer(current['weather_code']);
+    final day = _integer(current['is_day']);
     if (observedAt == null ||
         temperature == null ||
         apparent == null ||
         wind == null ||
         weatherCode == null ||
-        current['is_day'] is! num) {
+        wind < 0 ||
+        (day != 0 && day != 1)) {
       throw const FormatException('Weather provider returned incomplete data.');
     }
     final hourly = body['hourly'];
@@ -253,7 +255,7 @@ class OpenMeteoWeatherService {
       windSpeedKmh: wind,
       precipitationProbability: rainChance,
       weatherCode: weatherCode,
-      isDay: (current['is_day'] as num).toInt() == 1,
+      isDay: day == 1,
       sunrise: sunrise,
       sunset: sunset,
       utcOffsetSeconds: (body['utc_offset_seconds'] as num?)?.toInt() ?? 0,
@@ -317,7 +319,7 @@ class OpenMeteoWeatherService {
       (value) => value is String && value.startsWith(expectedHour),
     );
     if (index < 0 || index >= probabilities.length) return null;
-    return _integer(probabilities[index])?.clamp(0, 100);
+    return _rainChance(probabilities[index]);
   }
 
   List<HourlyWeatherForecast> _nextHours(
@@ -356,13 +358,14 @@ class OpenMeteoWeatherService {
       final code = _integer(codes[index]);
       final isDay = _integer(dayFlags[index]);
       final wind = _number(winds[index]);
-      final rain = _integer(rainChances[index]);
+      final rain = _rainChance(rainChances[index]);
       if (localTime == null ||
           !localTime.isAfter(observedAt) ||
           temperature == null ||
           code == null ||
-          isDay == null ||
+          (isDay != 0 && isDay != 1) ||
           wind == null ||
+          wind < 0 ||
           rain == null) {
         continue;
       }
@@ -373,7 +376,7 @@ class OpenMeteoWeatherService {
           weatherCode: code,
           isDay: isDay == 1,
           windSpeedKmh: wind,
-          precipitationProbability: rain.clamp(0, 100),
+          precipitationProbability: rain,
         ),
       );
       if (forecasts.length == 6) break;
@@ -389,5 +392,14 @@ class OpenMeteoWeatherService {
   double? _number(Object? value) =>
       value is num && value.toDouble().isFinite ? value.toDouble() : null;
 
-  int? _integer(Object? value) => value is num ? value.toInt() : null;
+  // Invalid readings must not turn into a different condition or a 100% alert.
+  int? _integer(Object? value) =>
+      value is num && value.isFinite && value == value.toInt()
+      ? value.toInt()
+      : null;
+
+  int? _rainChance(Object? value) {
+    final chance = _integer(value);
+    return chance != null && chance >= 0 && chance <= 100 ? chance : null;
+  }
 }

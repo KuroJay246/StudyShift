@@ -7,10 +7,20 @@ import 'package:shift_study/data/open_meteo_weather_service.dart';
 void main() {
   late HttpServer server;
   late OpenMeteoWeatherService service;
+  const syntheticPlace = WeatherPlace(
+    name: 'Test',
+    label: 'Test',
+    latitude: 1,
+    longitude: 2,
+  );
+  final currentOverrides = <String, Object?>{};
+  final hourlyOverrides = <String, Object?>{};
   final requests = <HttpRequest>[];
 
   setUp(() async {
     requests.clear();
+    currentOverrides.clear();
+    hourlyOverrides.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
       requests.add(request);
@@ -47,6 +57,7 @@ void main() {
               'wind_speed_10m': 18.2,
               'weather_code': 2,
               'is_day': 1,
+              ...currentOverrides,
             },
             'hourly': {
               'time': [
@@ -59,6 +70,7 @@ void main() {
               'weather_code': [2, 3, 61],
               'is_day': [1, 1, 1],
               'wind_speed_10m': [18.2, 22.0, 19.1],
+              ...hourlyOverrides,
             },
             'daily': {
               'sunrise': ['2026-11-14T05:52'],
@@ -133,6 +145,36 @@ void main() {
     );
     expect(requests.single.uri.queryParameters['forecast_days'], '2');
     expect(requests.single.uri.queryParameters['timezone'], 'auto');
+  });
+
+  test('malformed current conditions do not become a new forecast', () async {
+    for (final entry in [
+      ('is_day', 2),
+      ('is_day', 0.9),
+      ('weather_code', 1.8),
+      ('wind_speed_10m', -1),
+    ]) {
+      currentOverrides
+        ..clear()
+        ..[entry.$1] = entry.$2;
+      await expectLater(
+        service.currentWeather(syntheticPlace),
+        throwsFormatException,
+        reason: entry.toString(),
+      );
+    }
+  });
+
+  test('bad hourly values cannot fabricate a rain warning or night', () async {
+    hourlyOverrides['precipitation_probability'] = [900, -4, 100];
+    final result = await service.currentWeather(syntheticPlace);
+    expect(result.precipitationProbability, isNull);
+    expect(result.hourlyForecast.single.precipitationProbability, 100);
+    hourlyOverrides
+      ..clear()
+      ..['is_day'] = [1, 4, 0];
+    final next = await service.currentWeather(syntheticPlace);
+    expect(next.hourlyForecast.single.isDay, isFalse);
   });
 
   test('short search text does not send an unnecessary request', () async {
