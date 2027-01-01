@@ -79,7 +79,7 @@ internal class ScheduleOcrService : Service() {
                 lifetime = lifetime,
             )
             lifetime.ensureActive()
-            val layout = document.tokens.toJsonWithinLimit(MAX_PIPE_LAYOUT_CHARS)
+            val layout = document.tokens.toPipeLayout()
             lifetime.ensureActive()
             result.data.putString(KEY_EXTRACTION_ID, document.extractionRunId)
             result.data.putBoolean(
@@ -104,7 +104,11 @@ internal class ScheduleOcrService : Service() {
             result.data = Bundle()
             result.data.putString(
                 KEY_ERROR_CODE,
-                if (error is TimeoutException) ERROR_VISUAL_VERIFICATION_TIMEOUT else ERROR_OCR_FAILED,
+                when (error) {
+                    is TimeoutException -> ERROR_VISUAL_VERIFICATION_TIMEOUT
+                    is OversizedVisualLayout -> "ocr_layout_limit"
+                    else -> ERROR_OCR_FAILED
+                },
             )
             result.data.putString(
                 KEY_ERROR,
@@ -136,6 +140,10 @@ internal class ScheduleOcrService : Service() {
         const val ERROR_OCR_FAILED = "ocr_failed"
     }
 }
+
+internal class OversizedVisualLayout : IOException(
+    "This document has too much positioned text to verify completely. Choose fewer pages or a smaller export.",
+)
 
 private const val MAX_OCR_LAYOUT_JSON_CHARS = 300_000
 
@@ -175,29 +183,52 @@ internal fun readOcrPayload(stream: InputStream): Pair<String, String> {
     return text to layout
 }
 
+// Dense sheets can exceed the pipe budget just from repeating field names.
+// Keep every observation and the same byte/character limits. Only the token
+// envelope changes. Region objects still use the standard evidence schema.
+internal fun List<OcrTextToken>.toPipeLayout(): String = try {
+    toJsonWithinLimit(MAX_PIPE_LAYOUT_CHARS)
+} catch (_: OversizedVisualLayout) {
+    toJsonWithinLimit(MAX_PIPE_LAYOUT_CHARS, compact = true)
+}
+
 internal fun List<OcrTextToken>.toJsonWithinLimit(
     maxChars: Int = MAX_OCR_LAYOUT_JSON_CHARS,
+    compact: Boolean = false,
 ): String = buildString {
+    if (compact) append("{\"layoutV1\":")
     append('[')
     var count = 0
     for (token in this@toJsonWithinLimit) {
         val value = buildString {
-            append("{\"text\":")
+            fun field(key: String) {
+                append(',')
+                if (!compact) append('"').append(key).append("\":")
+            }
+            if (compact) append('[') else append("{\"text\":")
             append(token.text.toJsonString())
-            append(",\"left\":").append(token.left.toDouble())
-            append(",\"top\":").append(token.top.toDouble())
-            append(",\"right\":").append(token.right.toDouble())
-            append(",\"bottom\":").append(token.bottom.toDouble())
-            append(",\"page\":").append(token.page)
-            append(",\"observationId\":")
+            field("left")
+            append(token.left.toDouble())
+            field("top")
+            append(token.top.toDouble())
+            field("right")
+            append(token.right.toDouble())
+            field("bottom")
+            append(token.bottom.toDouble())
+            field("page")
+            append(token.page)
+            field("observationId")
             append(token.observationId?.toJsonString() ?: "null")
-            append(",\"recognitionPassId\":")
+            field("recognitionPassId")
             append(token.recognitionPassId?.toJsonString() ?: "null")
-            append(",\"source\":").append(token.source.toJsonString())
-            append(",\"geometryOrigin\":").append(token.geometryOrigin.toJsonString())
-            append(",\"confidence\":")
+            field("source")
+            append(token.source.toJsonString())
+            field("geometryOrigin")
+            append(token.geometryOrigin.toJsonString())
+            field("confidence")
             token.confidence?.let { append(it.toDouble()) } ?: append("null")
-            append(",\"visualRegions\":[")
+            field("visualRegions")
+            append('[')
             token.visualRegions.forEachIndexed { index, region ->
                 if (index > 0) append(',')
                 append("{\"id\":").append(region.id.toJsonString())
@@ -212,19 +243,17 @@ internal fun List<OcrTextToken>.toJsonWithinLimit(
                 append('}')
             }
             append(']')
-            append('}')
+            append(if (compact) ']' else '}')
         }
         val extra = value.length + if (count == 0) 0 else 1
-        if (value.length > MAX_OCR_LAYOUT_JSON_CHARS || length + extra + 1 > maxChars) {
-            throw IOException(
-                "This document has too much positioned text to verify completely. " +
-                    "Choose fewer pages or a smaller export.",
-            )
+        if (value.length > MAX_OCR_LAYOUT_JSON_CHARS || length + extra + (if (compact) 2 else 1) > maxChars) {
+            throw OversizedVisualLayout()
         }
         if (count++ > 0) append(',')
         append(value)
     }
     append(']')
+    if (compact) append('}')
 }
 
 private fun String.toJsonString(): String = buildString(length + 2) {

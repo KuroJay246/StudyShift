@@ -240,13 +240,25 @@ class ScheduleImportFileBridge {
     required String extractionId,
   }) {
     if (encoded is! String || encoded.isEmpty) return const [];
-    final decoded = jsonDecode(encoded);
-    if (decoded is! List) {
+    final envelope = jsonDecode(encoded);
+    final compact = envelope is Map && envelope.length == 1 &&
+        envelope.containsKey('layoutV1');
+    final decoded = compact ? envelope['layoutV1'] : envelope;
+    const fields = [
+      'text', 'left', 'top', 'right', 'bottom', 'page', 'observationId',
+      'recognitionPassId', 'source', 'geometryOrigin', 'confidence',
+      'visualRegions',
+    ];
+    if (decoded is! List || decoded.length > 10000) {
       throw const FormatException('The document layout could not be reviewed.');
     }
     final result = <OcrTextToken>[];
     for (var index = 0; index < decoded.length; index++) {
-      final value = decoded[index];
+      final raw = decoded[index];
+      if (compact && (raw is! List || raw.length != fields.length)) {
+        throw const FormatException('Incomplete document position.');
+      }
+      final value = compact ? Map.fromIterables(fields, raw as List) : raw;
       if (value is! Map) {
         throw const FormatException(
           'Some document positions could not be checked. Try importing the file again.',

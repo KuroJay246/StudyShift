@@ -254,10 +254,7 @@ internal object ScheduleOcrReader {
                         text.append(document.text)
                         text.append('\n')
                         if (document.tokens.size > MAX_TOKENS - tokens.size) {
-                            throw IOException(
-                                "This PDF has too much positioned text to verify completely. " +
-                                    "Choose fewer pages or a smaller export.",
-                            )
+                            throw OversizedVisualLayout()
                         }
                         tokens.addAll(document.tokens)
                     }
@@ -556,10 +553,7 @@ internal object ScheduleOcrReader {
 
     private fun requireTokenLimit(count: Int, maximum: Int) {
         if (count > maximum) {
-            throw IOException(
-                "This document has too much positioned text to verify completely. " +
-                    "Choose fewer pages or a smaller export.",
-            )
+            throw OversizedVisualLayout()
         }
     }
 
@@ -1198,10 +1192,7 @@ private fun appendPdfTextToken(
     extractionRunId: String,
 ) {
     if (tokens.size >= 10_000) {
-        throw IOException(
-            "This PDF has too much positioned text to verify completely. " +
-                "Choose fewer pages or a smaller export.",
-        )
+        throw OversizedVisualLayout()
     }
     val identity = extractionEvidenceIdentity(
         extractionRunId = extractionRunId,

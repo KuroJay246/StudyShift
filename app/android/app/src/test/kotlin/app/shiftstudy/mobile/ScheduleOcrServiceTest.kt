@@ -10,6 +10,18 @@ import org.junit.Assert.assertEquals
 
 class ScheduleOcrServiceTest {
     @Test
+    fun denseSheetRetainsPositionsWithinPipeBudget() {
+        val tokens = List(5000) { i ->
+            OcrTextToken("Q$i", .01f, .1f, .9f, .2f, 0, observationId = "example-grid-position-$i")
+        }
+        val encoded = tokens.toPipeLayout()
+        assertTrue(encoded.startsWith("{\"layoutV1\":[[\"Q0\","))
+        assertTrue(encoded.endsWith("]]}"))
+        assertEquals(tokens.size, "example-grid-position-".toRegex().findAll(encoded).count())
+        assertTrue(encoded.length <= MAX_PIPE_LAYOUT_CHARS)
+    }
+
+    @Test
     fun `dense grid survives bounded pipe transport without losing any observations`() {
         val tokens = List(1550) { i ->
             OcrTextToken("Q$i", .01f, .1f, .9f, .2f, 0, observationId = "example-grid-position-$i")
