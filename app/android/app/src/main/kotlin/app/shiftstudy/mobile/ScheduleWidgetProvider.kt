@@ -205,6 +205,7 @@ open class ScheduleWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        ScheduleWidgetViews.discard(appWidgetIds)
         val preferences = context.getSharedPreferences(
             ScheduleWidgetConfigureActivity.PREFERENCES,
             Context.MODE_PRIVATE,
@@ -306,6 +307,8 @@ internal object ScheduleWidgetViews {
         widgetTimeFormatter(DateFormat.is24HourFormat(context))
 
     private val publications = WidgetPublicationGate()
+
+    fun discard(ids: IntArray) = publications.discard(ids)
 
     fun update(context: Context, manager: AppWidgetManager, widgetId: Int) =
         publications.publish(

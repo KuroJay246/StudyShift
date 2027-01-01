@@ -64,6 +64,7 @@ internal fun installedWidgetTypes(
     savedType: (id: Int, defaultType: Int) -> Int,
     onIncomplete: (Int) -> Unit = {},
     onNext: (String, Int) -> Unit = { _, _ -> },
+    deletedIds: IntArray = intArrayOf(),
 ): List<Int> = buildList {
     // Keep the same failure isolation as the redraw loop. A partial scan can
     // still schedule the next boundary for every readable launcher instance.
@@ -76,6 +77,9 @@ internal fun installedWidgetTypes(
             continue
         }
         for (id in ids) {
+            // Launcher inventory can lag behind onDeleted. Do not keep a
+            // removed countdown alive, even if its old settings are gone.
+            if (id in deletedIds) continue
             val type = try {
                 savedType(id, defaultType)
             } catch (_: Exception) {
@@ -148,6 +152,14 @@ internal fun refreshWidgetBatch(
 internal class WidgetPublicationGate {
     private val active = mutableMapOf<Int, Any>()
 
+    fun discard(ids: IntArray) {
+        // Invalidate only work already in flight. A later reuse of this ID
+        // must be able to publish its own layout without a tombstone.
+        synchronized(active) {
+            for (id in ids) active.remove(id)
+        }
+    }
+
     fun <T> publish(id: Int, prepare: () -> T, submit: (T) -> Unit) {
         val token = Any()
         synchronized(active) { active[id] = token }
@@ -179,17 +191,17 @@ internal object ScheduleWidgetRefreshScheduler {
     private val alarmGate = WidgetPublicationGate()
     @Volatile private var lastBoundaryMillis: Long? = null
 
-    fun reschedule(context: Context, referenceMillis: Long = System.currentTimeMillis()): Boolean {
+    private fun reschedule(context: Context, referenceMillis: Long, deletedIds: IntArray): Boolean {
         var complete = true
         alarmGate.publish(
             REQUEST_CODE,
-            prepare = { prepareAlarm(context, referenceMillis) },
+            prepare = { prepareAlarm(context, referenceMillis, deletedIds) },
             submit = { complete = it() },
         )
         return complete
     }
 
-    private fun prepareAlarm(context: Context, referenceMillis: Long): () -> Boolean {
+    private fun prepareAlarm(context: Context, referenceMillis: Long, deletedIds: IntArray): () -> Boolean {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val operation = pendingIntent(context)
         val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
@@ -209,6 +221,7 @@ internal object ScheduleWidgetRefreshScheduler {
             },
             onIncomplete = scan::missing,
             onNext = scan::foundNext,
+            deletedIds = deletedIds,
         )
         val snapshot = if (widgetTypes.isEmpty()) null else
             context.getSharedPreferences("shift_study_widget", Context.MODE_PRIVATE)
@@ -298,7 +311,7 @@ internal object ScheduleWidgetRefreshScheduler {
             deletedIds = deletedIds,
             lastBoundaryMillis = lastBoundaryMillis,
             update = { ScheduleWidgetViews.update(context, manager, it) },
-            reschedule = { alarmComplete = reschedule(context, it) },
+            reschedule = { alarmComplete = reschedule(context, it, deletedIds) },
         )
         val complete = redrawComplete && alarmComplete
         if (!complete) {

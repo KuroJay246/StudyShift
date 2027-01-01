@@ -162,6 +162,38 @@ class WidgetRefreshScheduleTest {
     }
 
     @Test
+    fun deletedNextWidgetCannotKeepAnAlarmAliveDuringLauncherRemoval() {
+        fun inventory(weekIds: IntArray): List<Int> = installedWidgetTypes(
+            idsForProvider = { provider ->
+                when (provider) {
+                    DeadlineWidgetProvider::class.java -> intArrayOf(42)
+                    WeekWidgetProvider::class.java -> weekIds
+                    else -> intArrayOf()
+                }
+            },
+            savedType = { _, defaultType -> defaultType },
+            deletedIds = intArrayOf(42),
+        )
+        assertEquals(emptyList<Int>(), inventory(intArrayOf()))
+        assertEquals(listOf(ScheduleWidgetConfigureActivity.TYPE_WEEK), inventory(intArrayOf(43)))
+    }
+
+    @Test
+    fun deletionDiscardsAnInFlightRenderButAllowsReuseAndSiblingUpdates() {
+        val gate = WidgetPublicationGate()
+        val writes = mutableListOf<String>()
+        gate.publish(1, prepare = {
+            gate.publish(2, prepare = {
+                gate.discard(intArrayOf(1))
+                "sibling"
+            }, submit = { writes.add(it) })
+            "removed"
+        }, submit = { writes.add(it) })
+        gate.publish(1, { "reused" }, { writes.add(it) })
+        assertEquals(listOf("sibling", "reused"), writes)
+    }
+
+    @Test
     fun lateBackgroundRenderCannotReplaceNewerLauncherState() {
         val gate = WidgetPublicationGate()
         val writes = mutableListOf<String>()
