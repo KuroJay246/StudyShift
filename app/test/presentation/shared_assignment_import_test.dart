@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/application/dependencies.dart';
 import 'package:shift_study/data/preferences_repository.dart';
+import 'package:shift_study/data/roster_grid_import.dart';
 import 'package:shift_study/data/schedule_database.dart';
 import 'package:shift_study/data/schedule_repository.dart';
 import 'package:shift_study/data/work_code_legend_repository.dart';
@@ -21,6 +22,57 @@ import 'schedule_import_page_test.dart'
     show openMoreItem, selectRosterStaffRow, showBuildRosterReview;
 
 void main() {
+  test('hybrid PDF exact full-name copies retain distinct coworkers', () {
+    const parser = RosterGridImportParser();
+    OcrTextToken token(String text, double left, double top, {bool ocr = false}) =>
+        OcrTextToken(
+          text: text,
+          left: left,
+          right: left + (text.contains(' ') ? .11 : .035),
+          top: top,
+          bottom: top + .012,
+          source: ocr ? RecognitionSource.fullPageOcr : RecognitionSource.pdfText,
+          geometryOrigin: ocr
+              ? RecognitionGeometryOrigin.ocrElementBounds
+              : RecognitionGeometryOrigin.pdfCharacterBounds,
+          confidence: .99,
+        );
+    final table = parser.detect([
+      token('Staff', .01, .09), token('ID', .05, .09), token('Name', .14, .09),
+      for (var i = 0; i < 5; i++) token('${i + 1}', .32 + .12 * i, .09),
+      for (var j = 0; j < 4; j++) ...[
+        token('00${j + 1}-A', .02, .14 + .03 * j),
+        token('00${j + 1}-A', .021, .14 + .03 * j, ocr: true),
+        token(j == 0 ? 'Sample Owner' : 'Sample Helper', .14, .14 + .03 * j),
+        if (j > 0)
+          token(j == 3 ? 'Sample Helpar' : 'Sample Helper', .141, .14 + .03 * j, ocr: true),
+        for (var i = 0; i < 5; i++) token('T1', .32 + .12 * i, .14 + .03 * j),
+      ],
+    ]).candidates.single;
+    expect(table.rows.map((r) => r.staffId), ['001-A','002-A','003-A','004-A']);
+    expect(table.rows.map((r) => r.labelNeedsReview), [false, false, false, true]);
+    final links = parser.sharedAssignmentsForCell(
+      table,
+      selectedRow: 0,
+      columnIndex: 0,
+      code: 'T1',
+      date: const CivilDate(2034, 5, 1),
+      employer: 'Workshop',
+      zone: 'UTC',
+      legends: [
+        WorkCodeLegend(
+          id: 'dispatch',
+          employer: 'Workshop',
+          code: 'T1',
+          flightIds: const ['Table A'],
+          timeWindows: const [WorkCodeTimeWindow(startMinute: 540, endMinute: 720)],
+        ),
+      ],
+    ).links;
+    expect(links.map((link) => link.name), ['Sample Helper', 'Sample Helper']);
+    expect(links.map((link) => link.workerKey).toSet(), hasLength(2));
+  });
+
   testWidgets('scanned peers need review before linking to selected owner', (
     tester,
   ) async {

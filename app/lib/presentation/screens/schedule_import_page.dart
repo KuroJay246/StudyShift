@@ -3954,9 +3954,28 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       };
       // A partially read time can still produce a usable first interval.
       // Review its dependent changes just like the new Directory definition.
+      // In a hybrid legend an apparently valid time does not validate a
+      // merged description. Keep OCR-only proposals available but unchecked.
+      final printedByCode = <String, List<WorkCodeLegend>>{};
+      for (final entry in _rosterLegendDetection?.printedDefinitions ??
+          const <WorkCodeLegend>[]) {
+        (printedByCode[entry.code] ??= []).add(entry);
+      }
+      bool printedAgrees(WorkCodeLegend entry) {
+        if (printedByCode.isEmpty) return true;
+        final printed = printedByCode[entry.code];
+        return printed != null &&
+            printed.length == 1 &&
+            _sameLegendWindows(printed.single.timeWindows, entry.timeWindows) &&
+            _sameLegendAssignment(printed.single, entry, structured: false) &&
+            printed.single.assignmentRole == entry.assignmentRole &&
+            setEquals(_legendReferences(printed.single), _legendReferences(entry));
+      }
       final uncertainDefinitionIds = {
         for (final entry in proposedDefinitions)
-          if (!_rosterLegendParser.isSafeToPreselect(entry)) entry.id,
+          if (!_rosterLegendParser.isSafeToPreselect(entry) ||
+              !printedAgrees(entry))
+            entry.id,
       };
       final legendsForDrafts = [
         for (final saved in legends)
@@ -4130,7 +4149,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         final legend = requiresChoice
             ? null
             : selectCurrentRosterWorkCodeDefinition(matches, day);
-        if (legend == null) {
+        if (legend == null ||
+            (!printedAgrees(legend) &&
+                _printedShift(normalizedCell) != null &&
+                columnIndex >= 0 &&
+                columnIndex < table.rows[selectedRow].cells.length &&
+                rosterPdfCodeForReview(table.rows[selectedRow].cells[columnIndex]) == normalizedCell)) {
           unresolved.add(
             _RosterCellReview(
               date: date,
@@ -4619,6 +4643,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     bool confirmCurrentCode = false,
     bool confirmDayOff = false,
     String? reviewedPdfCode,
+    WorkCodeLegend? printedShift,
     bool visualReviewConfirmed = false,
   }) async {
     if (index < 0 || index >= _unresolvedRosterCells.length) return;
@@ -4719,7 +4744,20 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final options = detectedConflicts.length > 1 ? detectedConflicts : candidates;
       // A printed cell does not validate its merged OCR legend. Let the
       // reviewer supply the times for this occurrence independently.
-      if (reviewedPdfCode != null || candidates.isEmpty) {
+      if (printedShift != null) {
+        definition = WorkCodeLegend(
+          id: manualDefinitionId,
+          code: code,
+          timeWindows: printedShift.timeWindows,
+          assignmentDetails: printedShift.assignmentDetails,
+          assignmentRole: printedShift.assignmentRole,
+          flightIds: printedShift.flightIds,
+          employer: _savedWorkplace ?? '',
+          effectiveStartDate: day,
+          effectiveEndDate: day,
+        );
+        createdDefinitionForCell = true;
+      } else if (reviewedPdfCode != null || candidates.isEmpty) {
         definition = await showDialog<WorkCodeLegend>(
           context: context,
           builder: (_) => WorkCodeLegendEditorDialog(
@@ -8483,9 +8521,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     return rosterPdfCodeForReview(cells[column]);
   }
 
+  WorkCodeLegend? _printedShift(String? code) {
+    if (code == null || _isOffMarker(code)) return null;
+    final matches = _rosterLegendDetection?.printedDefinitions
+        .where((entry) => entry.code.trim().toUpperCase() == code);
+    if (matches == null || matches.length != 1) return null;
+    final legend = matches.single;
+    return legend.timeWindows.isNotEmpty &&
+            _rosterLegendParser.isSafeToPreselect(legend)
+        ? legend
+        : null;
+  }
+
   Widget _rosterCellReviewTile(int index) {
     final review = _unresolvedRosterCells[index];
     final pdfCode = _printedCode(review);
+    final printedShift = _printedShift(pdfCode);
     final dateLabel = review.date == null
         ? 'Date needs review'
         : MaterialLocalizations.of(context).formatMediumDate(review.date!);
@@ -8557,6 +8608,27 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 alignment: WrapAlignment.end,
                 spacing: 4,
                 children: [
+                  if (printedShift != null &&
+                      review.correctedCode == null &&
+                      !review.excluded)
+                    TextButton(
+                      key: ValueKey('confirm-pdf-shift-$index'),
+                      onPressed: _loading || _saving
+                          ? null
+                          : () => _correctRosterCell(
+                              index,
+                              reviewedPdfCode: pdfCode,
+                              printedShift: printedShift,
+                            ),
+                      child: Text([
+                        'Confirm PDF shift $pdfCode',
+                        printedShift.timeWindows
+                            .map((w) => _formatLegendWindow(context, w))
+                            .join(' / '),
+                        if (printedShift.assignmentDetails.trim().isNotEmpty)
+                          printedShift.assignmentDetails.trim(),
+                      ].join(' · ')),
+                    ),
                   if (pdfCode != null &&
                       review.correctedCode == null &&
                       !review.excluded &&
@@ -9957,12 +10029,17 @@ Map<String, Object?> _encodeRosterLegendDetection(
   RosterLegendDetection value,
 ) => {
   'definitions': value.definitions.map(encodeReviewedLegend).toList(),
+  if (value.printedDefinitions.isNotEmpty)
+    'printedDefinitions': value.printedDefinitions.map(encodeReviewedLegend).toList(),
   'hasHeading': value.hasLegendHeading,
   'ignoredRows': value.ignoredRows,
 };
 
 RosterLegendDetection _decodeRosterLegendDetection(Map<String, Object?> map) =>
     RosterLegendDetection(
+      printedDefinitions: _draftList(map['printedDefinitions'])
+          .map((value) => _decodeLegend(_draftMap(value)))
+          .toList(),
       definitions: _draftList(map['definitions'])
           .map((value) => _decodeLegend(_draftMap(value)))
           .toList(),

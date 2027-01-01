@@ -68,6 +68,62 @@ void main() {
       );
     });
 
+    test('parallel five-day grid exposes 35 clean printed timed definitions', () {
+      OcrTextToken printed(String value, double x, double y, double width) =>
+          OcrTextToken(
+            text: value,
+            left: x,
+            right: x + width,
+            top: y,
+            bottom: y + .007,
+            source: RecognitionSource.pdfText,
+          );
+      final pdf = [
+        for (var i = 0; i < 5; i++) printed('${i + 1}', .15 + .032 * i, .08, .009),
+        printed('SHIFT', .325, .08, .032),
+        printed('LEGEND', .36, .08, .04),
+        for (var j = 0; j < 35; j++) ...[
+          printed('Synthetic', .03, .1 + j * .012, .08),
+          for (var i = 0; i < 5; i++)
+            printed('ZZ', .15 + .032 * i, .1 + j * .012, .012),
+          printed('K$j', .298, .1 + j * .012, .021),
+          printed(j < 3 ? '0700-1000/1200-1600' : '0900-1700',
+              .34, .1 + j * .012, .13),
+          printed('RG0$j;', .49, .1 + j * .012, .045),
+          printed('Lead', .55, .1 + j * .012, .04),
+        ],
+      ];
+      final result = parser.detectWithSelectableFallback(
+        selectableTokens: pdf,
+        mergedTokens: [
+          ...pdf,
+          cell('Support', .55, .1, scan),
+        ],
+      );
+      expect(result.printedDefinitions.map((d) => d.code),
+          unorderedEquals([for (var j = 0; j < 35; j++) 'K$j']));
+      expect(result.printedDefinitions.where((d) => d.timeWindows.length == 2),
+          hasLength(3));
+      // Existing legend rendering normalizes semicolon separators.
+      expect(result.printedDefinitions.first.assignmentDetails, 'RG00 Lead');
+      expect(result.printedDefinitions.first.flightIds, ['RG00']);
+    });
+
+    test('positioned PDF role and competing OCR word are independent', () {
+      final pdf = [...common, cell('Lead', .40, .2)];
+      final result = parser.detectWithSelectableFallback(
+        selectableTokens: pdf,
+        mergedTokens: [
+          ...pdf,
+          cell('Support', .40, .2, scan),
+          cell('Dock', .60, .2, scan),
+        ],
+      );
+      expect(result.definitions.map((d) => d.assignmentDetails),
+          unorderedEquals(['Lead Dock', 'Support Dock']));
+      expect(result.printedDefinitions.single.assignmentDetails, 'Lead');
+    });
+
     test('one combined code cannot suppress another printed code', () {
       final result = parser.detectWithSelectableFallback(
         mergedTokens: [

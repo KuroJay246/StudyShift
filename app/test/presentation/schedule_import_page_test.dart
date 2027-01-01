@@ -5360,6 +5360,7 @@ Taylor Reed
   Future<ScheduleDatabase> reviewQ7Roster(
     WidgetTester tester, {
     required bool conflict,
+    bool hybrid = false,
     bool sameTimeDepartments = false,
     String? alternateHours,
     bool savedEvening = false,
@@ -5524,7 +5525,15 @@ Taylor Reed
           return {
             'name': 'synthetic-code-conflict.pdf',
             'text': 'Synthetic roster with a shift-code conflict',
-            'tokens': jsonEncode(tokens),
+            'tokens': jsonEncode(hybrid ? [
+              for (final token in tokens)
+                {...token, 'source': 'pdfText', 'geometryOrigin': 'pdfCharacterBounds'},
+              {
+                'text': 'Q8', 'left': .46, 'right': .50,
+                'top': .20, 'bottom': .22, 'page': 0,
+                'source': 'regionOcr', 'geometryOrigin': 'ocrElementBounds',
+              },
+            ] : tokens),
           };
         });
     addTearDown(() {
@@ -5853,6 +5862,31 @@ Taylor Reed
       expect(tester.widget<CheckboxListTile>(code).value, isTrue);
     },
   );
+
+  testWidgets('conflicting scan offers exact printed split without retyping', (
+    tester,
+  ) async {
+    final database = await reviewQ7Roster(
+      tester, conflict: false, firstDayOff: true, hybrid: true,
+    );
+    await openImportSection(tester, 'smart-import-group-issues');
+    final confirm = find.textContaining('Confirm PDF shift Q7');
+    expect(confirm, findsOneWidget);
+    await ensureImportListVisible(tester, confirm);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(confirm, findsNothing);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    await ensureImportListVisible(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final saved = (await ScheduleRepository(database).getItems())
+        .singleWhere((item) => item.code == 'Q7');
+    expect(saved.intervals, hasLength(2));
+    expect(saved.intervals.first.startMinute, 390);
+    expect(saved.intervals.last.endMinute, 960);
+  });
 
   testWidgets('returning from staff review keeps directory exclusions', (
     tester,

@@ -2703,7 +2703,8 @@ class RosterGridImportParser {
                   token.centerX >= bounds.$1 && token.centerX < bounds.$2,
             )
             .toList(growable: false);
-        final resolution = _resolveCellObservations(observations);
+        final readings = _cellReadings(observations, bounds);
+        final resolution = _resolveCellObservations(readings);
         final text = resolution.text;
         populated |= text.isNotEmpty;
         final hasMultipleCodeText =
@@ -2711,7 +2712,7 @@ class RosterGridImportParser {
         final hasUncertainColumn =
             uncertainGapIndexes.contains(rowCells.length) ||
             uncertainGapIndexes.contains(rowCells.length - 1) ||
-            observations.any(
+            readings.any(
               // A decoded spreadsheet/CSV cell has an exact physical column.
               // The inferred OCR bounds can be narrower than that cell when
               // only two date columns exist; that does not make it ambiguous.
@@ -3022,6 +3023,45 @@ class RosterGridImportParser {
     return List.unmodifiable(groups);
   }
 
+  // Only suppress table furniture when two independent sources agree
+  // inside this column. Keep every observation on the cell for review.
+  List<OcrTextToken> _cellReadings(
+    List<OcrTextToken> observations,
+    (double, double) bounds,
+  ) {
+    if (observations.length < 3) return observations;
+    final printed = observations.where((t) =>
+        t.source == RecognitionSource.pdfText &&
+        t.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds);
+    if (printed.length != 1) return observations;
+    final code = printed.single;
+    bool contained(OcrTextToken t) => t.left >= bounds.$1 && t.right <= bounds.$2;
+    if (!contained(code) || !_isCompactCellReading(code.text)) return observations;
+    bool scan(OcrTextToken t) =>
+        (t.source == RecognitionSource.fullPageOcr ||
+            t.source == RecognitionSource.regionOcr) &&
+        t.geometryOrigin == RecognitionGeometryOrigin.ocrElementBounds;
+    final readings = <OcrTextToken>[];
+    for (final t in observations) {
+      if (identical(t, code)) continue;
+      if (!scan(t)) return observations;
+      final value = t.text.trim();
+      if (value == '|' ||
+          (t.source == RecognitionSource.regionOcr &&
+              t.left < bounds.$1 && t.right > bounds.$2 &&
+              value.contains('=') && value.contains(' '))) {
+        continue;
+      }
+      if (!contained(t) ||
+          !_overlappingObservationBounds(code, t) ||
+          value.toUpperCase() != code.text.trim().toUpperCase()) {
+        return observations;
+      }
+      readings.add(t);
+    }
+    return readings.isEmpty ? observations : [code];
+  }
+
   _CellTextResolution _resolveCellObservations(
     List<OcrTextToken> observations,
   ) {
@@ -3270,6 +3310,27 @@ class RosterGridImportParser {
   }
 
   bool _hasAmbiguousNameReading(List<OcrTextToken> source) {
+    // One full-name box per source. Do not compare the PDF's last name
+    // to the OCR's first name when both observed exactly the same phrase.
+    bool samePrintedPhrase(OcrTextToken a, OcrTextToken b) {
+      final pdf = a.source == RecognitionSource.pdfText ? a : b;
+      final scan = identical(pdf, a) ? b : a;
+      if (pdf.source != RecognitionSource.pdfText ||
+          pdf.geometryOrigin != RecognitionGeometryOrigin.pdfCharacterBounds ||
+          (scan.source != RecognitionSource.fullPageOcr &&
+              scan.source != RecognitionSource.regionOcr) ||
+          scan.geometryOrigin != RecognitionGeometryOrigin.ocrElementBounds ||
+          pdf.page != scan.page ||
+          pdf.text.trim() != scan.text.trim()) {
+        return false;
+      }
+      final width = math.min(pdf.right, scan.right) - math.max(pdf.left, scan.left);
+      final height = math.min(pdf.bottom, scan.bottom) - math.max(pdf.top, scan.top);
+      return width > 0 && height > 0 &&
+          width >= .8 * math.max(pdf.right - pdf.left, scan.right - scan.left) &&
+          height >= .8 * math.max(pdf.bottom - pdf.top, scan.bottom - scan.top);
+    }
+
     final words = <(String, OcrTextToken)>[];
     for (final token in source) {
       for (final rawWord in token.text.split(RegExp(r'\s+'))) {
@@ -3280,7 +3341,8 @@ class RosterGridImportParser {
         if (word.isEmpty || _looksLikeRosterMarker((word, token))) continue;
         for (final previous in words) {
           if (identical(previous.$2, token) ||
-              previous.$1.toLowerCase() == word.toLowerCase()) {
+              previous.$1.toLowerCase() == word.toLowerCase() ||
+              samePrintedPhrase(previous.$2, token)) {
             continue;
           }
           final verticallyAligned =

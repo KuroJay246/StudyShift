@@ -9,9 +9,12 @@ class RosterLegendDetection {
     required this.definitions,
     required this.hasLegendHeading,
     required this.ignoredRows,
+    this.printedDefinitions = const [],
   });
 
   final List<WorkCodeLegend> definitions;
+  /// Independent selectable-text candidates for review, never extra writes.
+  final List<WorkCodeLegend> printedDefinitions;
   final bool hasLegendHeading;
 
   /// Rows that contain time ranges but could not be tied to a legend code.
@@ -88,9 +91,10 @@ class RosterLegendImportParser {
         recovered.add(entry);
       }
     }
-    if (recovered.isEmpty) return combined;
+
     return RosterLegendDetection(
       definitions: List.unmodifiable([...combined.definitions, ...recovered]),
+      printedDefinitions: printed.definitions,
       hasLegendHeading: true,
       ignoredRows: combined.ignoredRows,
     );
@@ -242,8 +246,12 @@ class RosterLegendImportParser {
         }
       }
     }
+    final unique = List<WorkCodeLegend>.unmodifiable(_deduplicate(definitions));
     return RosterLegendDetection(
-      definitions: List.unmodifiable(_deduplicate(definitions)),
+      definitions: unique,
+      printedDefinitions: tokens.every((t) => t.source == RecognitionSource.pdfText)
+          ? unique
+          : const [],
       hasLegendHeading: hasLegendHeading,
       ignoredRows: ignoredRows,
     );
@@ -258,8 +266,17 @@ class RosterLegendImportParser {
     // When the description is OCR-only, competing passes are peers.
     final printed = row.any((token) => token.source == RecognitionSource.pdfText);
     final digit = RegExp(r'\d');
-    final fields = row.where((token) =>
-        printed ? digit.hasMatch(token.text) : token.text.trim().isNotEmpty).toList();
+    // A single printed description word can have a different OCR reading.
+    // Keep fused multi-word readings and narrow clipped prefixes in their
+    // existing handling. An overlapping fragment alone is not a whole word.
+    final letters = RegExp(r'^\p{L}+$', unicode: true);
+    final lastTime = row.lastIndexWhere((t) => _timeRangePattern.hasMatch(t.text));
+    final words = printed && lastTime >= 0
+        ? row.skip(lastTime + 1).where((t) => letters.hasMatch(t.text.trim())).toSet()
+        : const <OcrTextToken>{};
+    final fields = row.where((token) => printed
+        ? digit.hasMatch(token.text) || words.contains(token)
+        : token.text.trim().isNotEmpty).toList();
     final passes = {
       for (final token in fields) (token.source, token.recognitionPassId),
     };
@@ -277,6 +294,13 @@ class RosterLegendImportParser {
             !_sameField(a, b) ||
             _normalize(a.text) == _normalize(b.text)) {
           continue;
+        }
+        if (words.contains(a) || words.contains(b)) {
+          if (!words.contains(a) || !words.contains(b)) continue;
+          final overlap = math.min(a.right, b.right) - math.max(a.left, b.left);
+          if (overlap < math.max(a.right - a.left, b.right - b.left) * .7) {
+            continue;
+          }
         }
         disputed.addAll([a, b]);
       }

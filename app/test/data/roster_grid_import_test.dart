@@ -3292,6 +3292,34 @@ void main() {
     expect(result.candidates.single.rows.first.cells.first.isAmbiguous, isTrue);
   });
 
+  test('corroborated printed codes ignore grid rules but keep conflicting scans', () {
+    OcrTextToken token(String value, double left, double right,
+        [RecognitionSource source = RecognitionSource.pdfText]) =>
+        OcrTextToken(
+          text: value,
+          left: left,
+          right: right,
+          top: .20,
+          bottom: .22,
+          source: source,
+          geometryOrigin: source == RecognitionSource.pdfText
+              ? RecognitionGeometryOrigin.pdfCharacterBounds
+              : RecognitionGeometryOrigin.ocrElementBounds,
+        );
+    RosterGridCell read(String scan) => parser.detect([
+      for (final t in _sampleGrid())
+        if (t.text != 'A1' || t.top != .20) t,
+      token('A1', .18, .22),
+      token(scan, .18, .22, RecognitionSource.fullPageOcr),
+      token('|', .23, .235, RecognitionSource.fullPageOcr),
+      token('= mixed fields =', .005, .395, RecognitionSource.regionOcr),
+    ]).candidates.single.rows.first.cells.first;
+    final agreed = read('a1');
+    expect(agreed.observations, hasLength(4));
+    expect(agreed.resolvedReading, 'A1');
+    expect(read('A2').resolvedReading, isNull);
+  });
+
   test('PDF code review keeps distinct printed readings unresolved', () {
     RosterGridCell cell(List<String> printed) => RosterGridCell(
       text: 'BLUR',
