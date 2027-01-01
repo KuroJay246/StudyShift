@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Directory, File;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -1677,6 +1678,106 @@ date,title,category,start,end,time_zone,location
       );
     },
   );
+
+  testWidgets('leap-day roster persists and rejects a non-leap revision', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('studyshift-leap-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final file = File('${directory.path}/roster.sqlite');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var year = 2032;
+    messenger.setMockMethodCallHandler(fileChannel, (call) async {
+      final csv = [
+        'Employee ID,Employee,Feb 28 $year,Feb 29 $year,Mar 1 $year',
+        '001-A,Synthetic Owner,X,AV,X',
+        '002-B,Synthetic Peer,AV,X,AV',
+        'SHIFT LEGEND,,,,',
+        'AV,08:00-16:00,Reception,,',
+      ].join('\n');
+      return {
+        'name': 'synthetic-leap.csv',
+        'bytes': Uint8List.fromList(utf8.encode(csv)),
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+
+    Future<void> openRoster(ScheduleDatabase database) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleDatabaseProvider.overrideWithValue(database),
+            deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+          ],
+          child: const MaterialApp(
+            home: SettingsPage(mode: ScheduleMode.workAndSchool),
+          ),
+        ),
+      );
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+    }
+
+    final confirm = find.byKey(const ValueKey('confirm-roster-dates'));
+    final save = find.byKey(const ValueKey('smart-import-save-changes'));
+    late final Map<CivilDate, String> savedIds;
+    final first = ScheduleDatabase.forTesting(NativeDatabase(file));
+    try {
+      await PreferencesRepository(first).setPlannerPersonalization(
+        PlannerPersonalizationPreferences(
+          work: WorkProfilePreferences(workplace: 'Synthetic clinic'),
+        ),
+      );
+      await openRoster(first);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Staff ID 001-A'));
+      await tester.pumpAndSettle();
+      await showBuildRosterReview(tester);
+      expect(await ScheduleRepository(first).getItems(), isEmpty);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final items = await ScheduleRepository(first).getItems();
+      expect(items, hasLength(3));
+      savedIds = {for (final item in items) item.startDate: item.id};
+      expect(savedIds.keys, unorderedEquals([
+        CivilDate(2032, 2, 28),
+        CivilDate(2032, 2, 29),
+        CivilDate(2032, 3, 1),
+      ]));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await first.close();
+    }
+
+    final reopened = ScheduleDatabase.forTesting(NativeDatabase(file));
+    try {
+      final repository = ScheduleRepository(reopened);
+      final items = await repository.getItems();
+      expect(items, hasLength(3));
+      expect({for (final item in items) item.startDate: item.id}, savedIds);
+      final leap = items.singleWhere((item) => item.code == 'AV');
+      expect(leap.startDate, CivilDate(2032, 2, 29));
+      expect(leap.intervals.single.startMinute, 480);
+      expect(leap.intervals.single.endMinute, 960);
+      expect(leap.timeZoneId, 'UTC');
+
+      year = 2033;
+      await openRoster(reopened);
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      expect(save, findsNothing);
+      final unchanged = await repository.getItems();
+      expect(unchanged, hasLength(3));
+      expect({for (final item in unchanged) item.startDate: item.id}, savedIds);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await reopened.close();
+    }
+  });
 
   Future<void> exerciseRosterRevision(
     WidgetTester tester, {
