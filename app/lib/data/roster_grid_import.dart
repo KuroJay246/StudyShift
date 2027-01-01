@@ -815,6 +815,50 @@ class RosterGridCandidate {
   final List<String> unmatchedTextRows;
 }
 
+/// Offer a manual correction only. Never reinterpret an observed assignment
+/// or manufacture a second recognition result for the evidence record.
+bool suggestRosterDayOff(
+  RosterGridCandidate table,
+  RosterGridCell cell, {
+  required bool hasDoubleXDefinition,
+}) {
+  if (hasDoubleXDefinition ||
+      cell.hasEmbeddedStaffLabel ||
+      cell.hasUncertainColumn ||
+      cell.requiresVisualReview ||
+      cell.visualMeaning != null ||
+      cell.observations.isEmpty) {
+    return false;
+  }
+  var mixedOcr = false;
+  var literalX = false;
+  for (final token in cell.observations) {
+    if (token.hasUndecodableCorroboratingEvidence) return false;
+    for (final reading in [
+      RecognitionObservationEvidence.fromToken(token),
+      ...token.corroboratingObservations,
+    ]) {
+      final value = reading.text.trim();
+      if (value.toUpperCase() == 'X') {
+        literalX = true;
+      } else if (reading.isOcr && (value == 'xX' || value == 'Xx')) {
+        mixedOcr = true;
+      } else {
+        return false;
+      }
+    }
+  }
+  if (!mixedOcr) return false;
+  if (literalX) return cell.alternatives.isNotEmpty || cell.text.length == 2;
+  if (cell.isAmbiguous || cell.hasMultipleCodeText) return false;
+  return table.rows.any((row) => row.cells.any(
+    (other) => other.resolvedReading?.toUpperCase() == 'X' ||
+        (!other.hasUncertainColumn &&
+            !other.requiresVisualReview &&
+            other.alternatives.any((a) => a.text.trim().toUpperCase() == 'X')),
+  ));
+}
+
 class RosterGridDetection {
   const RosterGridDetection(
     this.candidates, {

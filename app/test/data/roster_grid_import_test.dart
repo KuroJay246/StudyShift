@@ -3292,6 +3292,56 @@ void main() {
     expect(result.candidates.single.rows.first.cells.first.isAmbiguous, isTrue);
   });
 
+  test('mixed-case OCR day off is a suggestion only with X evidence', () {
+    RosterGridCandidate scan(
+      String reading, {
+      bool second = false,
+      bool otherOff = true,
+      RecognitionSource source = RecognitionSource.fullPageOcr,
+    }) => parser.detect([
+      for (final token in _sampleGrid())
+        if (token.text == 'A1' && token.top == .20) ...[
+          OcrTextToken(
+            text: reading,
+            left: .18,
+            top: .20,
+            right: .22,
+            bottom: .22,
+            source: source,
+          ),
+          if (second)
+            const OcrTextToken(
+              text: 'X',
+              left: .181,
+              top: .20,
+              right: .221,
+              bottom: .22,
+              source: RecognitionSource.regionOcr,
+            ),
+        ] else if (otherOff || token.text != 'X')
+          token,
+    ]).candidates.single;
+
+    bool suggests(RosterGridCandidate grid, {bool known = false}) =>
+        suggestRosterDayOff(grid, grid.rows.first.cells.first,
+            hasDoubleXDefinition: known);
+    final conflict = scan('xX', second: true, otherOff: false);
+    expect(suggests(conflict), isTrue);
+    expect(conflict.rows.first.cells.first.resolvedReading, isNull);
+    expect(conflict.rows.first.cells.first.observations.map((e) => e.text),
+        ['xX', 'X']);
+    final single = scan('xX');
+    expect(suggests(single), isTrue);
+    expect(single.rows.first.cells.first.text, 'xX');
+    expect(suggests(single, known: true), isFalse);
+    expect(suggests(conflict, known: true), isFalse);
+    expect(suggests(scan('xX', otherOff: false)), isFalse);
+    expect(suggests(scan('XX')), isFalse);
+    expect(suggests(scan('xX', source: RecognitionSource.structuredSource)), isFalse);
+    expect(suggests(scan('xX', source: RecognitionSource.pdfText)), isFalse);
+    expect(suggests(scan('AX', second: true)), isFalse);
+  });
+
   test('keeps conflicting recognition readings as structured alternatives', () {
     final result = parser.detect([
       ..._sampleGrid(),

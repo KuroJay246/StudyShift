@@ -77,6 +77,7 @@ class _RosterCellReview {
     this.rowIndex,
     this.correctedCode,
     this.excluded = false,
+    this.offerDayOff = false,
     this.visualReviewRequired = false,
     this.visualReviewConfirmed = false,
     this.alternatives = const [],
@@ -89,6 +90,7 @@ class _RosterCellReview {
   final int? rowIndex;
   final String? correctedCode;
   final bool excluded;
+  final bool offerDayOff;
   final bool visualReviewRequired;
   final bool visualReviewConfirmed;
   final List<RosterReadingAlternative> alternatives;
@@ -119,6 +121,7 @@ class _RosterCellReview {
     rowIndex: rowIndex,
     correctedCode: correctedCode ?? this.correctedCode,
     excluded: excluded ?? this.excluded,
+    offerDayOff: offerDayOff,
     visualReviewRequired: visualReviewRequired,
     visualReviewConfirmed: visualReviewConfirmed ?? this.visualReviewConfirmed,
     alternatives: alternatives,
@@ -132,6 +135,7 @@ class _RosterCellReview {
     'rowIndex': rowIndex,
     'correctedCode': correctedCode,
     'excluded': excluded,
+    if (offerDayOff) 'offerDayOff': true,
     'visualReviewRequired': visualReviewRequired,
     'visualReviewConfirmed': visualReviewConfirmed,
     'alternatives': alternatives
@@ -156,6 +160,7 @@ class _RosterCellReview {
           ? value['correctedCode'] as String
           : null,
       excluded: value['excluded'] == true,
+      offerDayOff: value['offerDayOff'] == true,
       visualReviewRequired: value['visualReviewRequired'] == true,
       visualReviewConfirmed: value['visualReviewConfirmed'] == true,
       alternatives: value['alternatives'] is List
@@ -3967,11 +3972,26 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         final columnIndex = source.columnIndex;
         final cell = source.cell;
         final date = cell.date;
+        bool offerDayOff() {
+          if (columnIndex < 0 || columnIndex >= table.rows[selectedRow].cells.length) {
+            return false;
+          }
+          final on = CivilDate(date.year, date.month, date.day);
+          return suggestRosterDayOff(
+            table,
+            table.rows[selectedRow].cells[columnIndex],
+            hasDoubleXDefinition: [...legendsForDrafts, ...definitionConflicts].any(
+              (entry) => entry.code.trim().toUpperCase() == 'XX' &&
+                  entry.matchesWorkplace(_savedWorkplace) && entry.appliesOn(on),
+            ),
+          );
+        }
         if (cell.needsReview && !canAutomaticallyResolveRosterCodeCell(cell)) {
           unresolved.add(
             _RosterCellReview(
               date: date,
               rawCode: cell.rawCode,
+              offerDayOff: offerDayOff(),
               columnIndex: columnIndex,
               candidateIndex: source.candidateIndex,
               rowIndex: selectedRow,
@@ -4095,6 +4115,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             _RosterCellReview(
               date: date,
               rawCode: cell.rawCode,
+              offerDayOff: offerDayOff(),
               columnIndex: columnIndex,
               candidateIndex: source.candidateIndex,
               rowIndex: selectedRow,
@@ -4559,6 +4580,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   Future<void> _correctRosterCell(
     int index, {
     bool confirmCurrentCode = false,
+    bool confirmDayOff = false,
     bool visualReviewConfirmed = false,
   }) async {
     if (index < 0 || index >= _unresolvedRosterCells.length) return;
@@ -4571,7 +4593,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       return;
     }
     final dateLabel = MaterialLocalizations.of(context).formatMediumDate(date);
-    final enteredCode = confirmCurrentCode
+    final enteredCode = confirmDayOff && review.offerDayOff
+        ? 'X'
+        : confirmCurrentCode
         ? (review.correctedCode ?? review.rawCode)
         : await showDialog<String>(
             context: context,
@@ -7209,7 +7233,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       value: index,
       contentPadding: stack ? EdgeInsets.zero : null,
       title: Text(row.label),
-      subtitle: row.staffId == null && row.staffIdReadings.isNotEmpty
+      subtitle: row.staffId == null &&
+              row.staffIdReadings.isNotEmpty &&
+              !row.labelNeedsReview
+          ? const Text('Name confirmed without a staff ID')
+          : row.staffId == null && row.staffIdReadings.isNotEmpty
           ? Text(
               'Staff ID needs review · ${row.staffIdReadings.join(' / ')}. '
               'Review the employee before continuing.',
@@ -7268,6 +7296,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final selectionVisible = visible.rows.any(
       (entry) => entry.$1 == _selectedRosterRow,
     );
+    final unreviewedPeers = table.rows.indexed.where((entry) =>
+        entry.$1 != _selectedRosterRow && entry.$2.labelNeedsReview).length;
     final selectedRowNeedsReview =
         _selectedRosterRow != null &&
         _selectedRosterRow! >= 0 &&
@@ -7343,6 +7373,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(
                     'Possible matches · Check spelling and shifts before choosing.',
+                  ),
+                ),
+              ),
+            if (selectionVisible && unreviewedPeers > 0)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    '$unreviewedPeers unreviewed ${unreviewedPeers == 1 ? 'row' : 'rows'} '
+                    'excluded from coworker matching. Use the pencil beside '
+                    'each coworker to review them. Keep your own row selected.',
+                    style: Theme.of(context).textTheme.bodyMedium,
                   ),
                 ),
               ),
@@ -8441,6 +8484,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 alignment: WrapAlignment.end,
                 spacing: 4,
                 children: [
+                  if (review.offerDayOff && review.correctedCode == null)
+                    TextButton(
+                      key: ValueKey('confirm-day-off-$index'),
+                      onPressed: _loading || _saving
+                          ? null
+                          : () => _correctRosterCell(index, confirmDayOff: true),
+                      child: const Text('Confirm day off (X)'),
+                    ),
                   if (review.canConfirmColour)
                     TextButton(
                       key: ValueKey('confirm-roster-cell-visual-$index'),

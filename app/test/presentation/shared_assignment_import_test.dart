@@ -21,6 +21,107 @@ import 'schedule_import_page_test.dart'
     show openMoreItem, selectRosterStaffRow, showBuildRosterReview;
 
 void main() {
+  testWidgets('scanned peers need review before linking to selected owner', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    await PreferencesRepository(database).setPlannerPersonalization(
+      PlannerPersonalizationPreferences(
+        work: WorkProfilePreferences(workplace: 'Workshop'),
+      ),
+    );
+    await WorkCodeLegendRepository(database).save(
+      WorkCodeLegend(
+        id: 'dispatch',
+        employer: 'Workshop',
+        code: 'T1',
+        timeWindows: const [
+          WorkCodeTimeWindow(startMinute: 540, endMinute: 720),
+        ],
+      ),
+    );
+    Map<String, Object?> word(String text, double x, double y) => {
+      'text': text,
+      'left': x,
+      'right': x + .03,
+      'top': y,
+      'bottom': y + .01,
+      'page': 0,
+      'source': 'fullPageOcr',
+      'geometryOrigin': 'ocrElementBounds',
+      'confidence': .99,
+      'observationId': '$x/$y',
+      'recognitionPassId': 'main',
+    };
+    const files = MethodChannel('app.shiftstudy/import');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      files,
+      (call) async => {
+        'name': 'synthetic-staff.pdf',
+        'text': 'Synthetic roster',
+        'tokens': jsonEncode([
+          word('Staff', .01, .09),
+          word('ID', .05, .09),
+          word('Name', .14, .09),
+          for (var i = 0; i < 3; i++)
+            word('2034-05-${12 + i}', .32 + .21 * i, .09),
+          for (var j = 0; j < 3; j++) ...[
+            word('00${j + 1}-A', .02, .14 + .02 * j),
+            word('Sample', .14, .14 + .02 * j),
+            word(['Owner', 'Helper', 'Other'][j], .19, .14 + .02 * j),
+            for (var i = 0; i < 3; i++)
+              word('T1', .32 + .21 * i, .14 + .02 * j),
+          ],
+        ]),
+      },
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(files, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(database),
+          deviceTimeZoneIdProvider.overrideWith((ref) async => 'UTC'),
+        ],
+        child: const MaterialApp(
+          home: SettingsPage(mode: ScheduleMode.workAndSchool),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Choose a file'));
+    await tap(find.byKey(const ValueKey('confirm-roster-dates')));
+    await tap(find.byKey(const ValueKey('roster-staff-option-0')));
+    for (var i = 0; i < 2; i++) {
+      await tap(find.byKey(ValueKey('correct-roster-staff-name-$i')));
+      await tap(find.byKey(ValueKey('review-id-00${i + 1}-A')));
+      await tap(find.text('Confirm employee'));
+    }
+    expect(find.textContaining('1 unreviewed row'), findsOneWidget);
+    await tap(find.byKey(const ValueKey('correct-roster-staff-name-1')));
+    await tap(find.byKey(const ValueKey('review-id-002-A')));
+    await tap(find.text('Confirm employee'));
+    expect(find.text('Name confirmed without a staff ID'), findsOneWidget);
+    expect(find.textContaining('1 unreviewed row'), findsOneWidget);
+    await showBuildRosterReview(tester);
+    await tap(find.byKey(const ValueKey('smart-import-save-changes')));
+    final items = await ScheduleRepository(database).getItems();
+    expect(items, hasLength(3));
+    for (final item in items) {
+      expect(item.coworkers, ['Sample Helper']);
+    }
+  });
+
   for (final identified in [false, true]) {
     testWidgets(
       'Smart Import links a different code sharing an assignment but not a coincident shift (IDs $identified)',
