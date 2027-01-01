@@ -102,6 +102,68 @@ void main() {
           findsOneWidget,
         );
       }
+      // Opening the numeric keyboard can cross the compact-height boundary.
+      await tester.binding.setSurfaceSize(null);
+      tester.view.physicalSize = const Size(360, 740) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      final fields = find.descendant(of: dialog, matching: find.byType(TextField));
+      for (final (index, value) in ['1', '25'].indexed) {
+        final field = fields.at(index);
+        await tester.ensureVisible(field);
+        await tester.pumpAndSettle();
+        await tester.tap(field);
+        await tester.pump();
+        expect(tester.testTextInput.isVisible, isTrue);
+        for (final inset in [210.0, 370.0, 395.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset * tester.view.devicePixelRatio);
+          await tester.pumpAndSettle();
+          final media = MediaQuery.of(tester.element(dialog));
+          expect(media.size.height - media.viewInsets.bottom, 740 - inset);
+          expect(tester.testTextInput.isVisible, isTrue, reason: 'Field $index at $inset');
+          expect(tester.widget<EditableText>(find.descendant(
+            of: field, matching: find.byType(EditableText),
+          )).focusNode.hasFocus, isTrue);
+        }
+        tester.testTextInput.enterText(value);
+        await tester.pumpAndSettle();
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+      }
+      expect(tester.widget<TextField>(fields.first).controller!.text, '1');
+      expect(tester.widget<TextField>(fields.last).controller!.text, '25');
+      await tester.tap(find.text('Save overtime'));
+      await tester.pumpAndSettle();
+      final saved = await WorkOvertimeRepository(db).getForOccurrence(shift.id, shift.startDate);
+      expect(saved?.minutes, 85);
+
+      await tester.binding.setSurfaceSize(const Size(360, 1300));
+      await tester.pumpAndSettle();
+      await _tapDetailAction(tester, 'Edit overtime hours');
+      expect(tester.widget<TextField>(fields.first).controller!.text, '1');
+      expect(tester.widget<TextField>(fields.last).controller!.text, '25');
+      await tester.binding.setSurfaceSize(null);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(fields.last);
+      await tester.pumpAndSettle();
+      await tester.tap(fields.last);
+      await tester.pump();
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: 380 * tester.view.devicePixelRatio,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      tester.testTextInput.enterText('30');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save overtime'));
+      await tester.pumpAndSettle();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      final edited = await WorkOvertimeRepository(db).getForOccurrence(
+        shift.id, shift.startDate,
+      );
+      expect(edited?.minutes, 90);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(Duration.zero);
       expect(tester.takeException(), isNull);
