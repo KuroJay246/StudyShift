@@ -53,8 +53,8 @@ class AndroidUpdateService {
        _manifestUri = manifestUri ?? releaseManifestUri;
 
   static final Uri releaseManifestUri = Uri.https(
-    'kurojay246.github.io',
-    '/StudyShift/release.json',
+    'github.com',
+    '/KuroJay246/StudyShift/releases/latest',
   );
   static const int maximumApkBytes = 200 * 1024 * 1024;
   static const int maximumManifestBytes = 64 * 1024;
@@ -94,24 +94,39 @@ class AndroidUpdateService {
         );
       }
       final stopwatch = Stopwatch()..start();
-      final request = http.Request('GET', releaseManifestUri)
+      final latest = await _client
+          .send(http.Request('GET', releaseManifestUri)..followRedirects = false)
+          .timeout(_remainingManifestReadTime(stopwatch));
+      await latest.stream.listen(null).cancel();
+      final match = RegExp(
+        r'^https://github\.com/KuroJay246/StudyShift/releases/tag/v([0-9]+\.[0-9]+\.[0-9]+)$',
+      ).firstMatch(latest.headers['location'] ?? '');
+      if (latest.statusCode != HttpStatus.found ||
+          latest.request?.url != releaseManifestUri ||
+          match == null) {
+        throw const FormatException('Invalid stable release redirect.');
+      }
+      final version = match.group(1)!;
+      final manifest = Uri.https(
+        'raw.githubusercontent.com',
+        '/KuroJay246/StudyShift/v$version/distribution-site/release.json',
+      );
+      final request = http.Request('GET', manifest)
         ..followRedirects = false
         ..headers['Accept'] = 'application/json';
       final response = await _client
           .send(request)
           .timeout(_remainingManifestReadTime(stopwatch));
-      final responseUri = response.request?.url ?? releaseManifestUri;
       if (response.statusCode != HttpStatus.ok ||
-          responseUri != releaseManifestUri) {
-        return const AndroidUpdateCheckResult(
-          AndroidUpdateStatus.feedUnavailable,
-        );
+          response.request?.url != manifest) {
+        await response.stream.listen(null).cancel();
+        throw const FormatException('Invalid stable release response.');
       }
       final body = await _readManifestBody(
         response.stream,
         timeout: _remainingManifestReadTime(stopwatch),
       );
-      final release = _selectStableRelease(jsonDecode(body));
+      final release = _selectStableRelease(jsonDecode(body), version);
       if (release.apkSizeBytes > maximumApkBytes) {
         return const AndroidUpdateCheckResult(
           AndroidUpdateStatus.incompatibleRelease,
@@ -148,15 +163,19 @@ class AndroidUpdateService {
     }
   }
 
-  // Existing Android clients only understand the Drive entry. New clients
-  // also read an optional, fully specified release from the same pinned feed.
-  static AndroidReleaseManifest _selectStableRelease(Object? feed) {
+  // A legacy Drive entry alone cannot establish GitHub's latest version.
+  static AndroidReleaseManifest _selectStableRelease(
+    Object? feed,
+    String version,
+  ) {
     final legacy = AndroidReleaseManifest.parse(feed);
-    if (feed is! Map || !feed.containsKey('githubStable')) return legacy;
+    if (feed is! Map) throw const FormatException('Missing stable release.');
     final entry = feed['githubStable'];
     final stable = AndroidReleaseManifest.parse(entry);
     if (entry is! Map ||
         entry['status'] != 'Stable release' ||
+        stable.version != version ||
+        stable.versionCode < legacy.versionCode ||
         !_isGitHubRelease(stable) ||
         stable.signingCertificateSha256 != legacy.signingCertificateSha256 ||
         (stable.versionCode == legacy.versionCode &&
@@ -164,7 +183,7 @@ class AndroidUpdateService {
                 stable.version != legacy.version))) {
       throw const FormatException('Conflicting Stable release metadata.');
     }
-    return stable.isNewerThan(legacy.versionCode) ? stable : legacy;
+    return stable;
   }
 
   static bool _isGitHubRelease(AndroidReleaseManifest release) =>

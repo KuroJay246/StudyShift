@@ -197,12 +197,7 @@ void main() {
         });
     final service = AndroidUpdateService(
       client: MockClient(
-        (request) async => http.Response(
-          jsonEncode(manifest),
-          200,
-          headers: const {'content-type': 'application/json'},
-          request: request,
-        ),
+        (request) async => _stableResponse(request, manifest),
       ),
       updateDirectory: updates,
     );
@@ -218,11 +213,8 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 200)),
-    );
-    await tester.pumpAndSettle();
+    await _waitForUpdate(tester);
+
 
     expect(find.text('0.4.0'), findsOneWidget);
     expect(find.text('StudyShift 0.4.1'), findsOneWidget);
@@ -255,13 +247,8 @@ void main() {
       var checks = 0;
       final service = AndroidUpdateService(
         client: MockClient((request) async {
-          checks++;
-          return http.Response(
-            jsonEncode(_manifestJson(bytes)),
-            200,
-            headers: const {'content-type': 'application/json'},
-            request: request,
-          );
+          if (request.url == AndroidUpdateService.releaseManifestUri) checks++;
+          return _stableResponse(request, _manifestJson(bytes));
         }),
         updateDirectory: updates,
       );
@@ -298,12 +285,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Update'), findsNothing);
 
-      await tester.tap(find.text('Check for updates'));
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 200)),
-      );
-      await tester.pumpAndSettle();
+      await tester.runAsync(() => tester.tap(find.text('Check for updates')));
+      await _waitForUpdate(tester);
       expect(checks, 1);
       expect(find.text('Update'), findsOneWidget);
 
@@ -317,12 +300,8 @@ void main() {
         release.versionCode.toString(),
       );
 
-      await tester.tap(find.text('Check for updates'));
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 200)),
-      );
-      await tester.pumpAndSettle();
+      await tester.runAsync(() => tester.tap(find.text('Check for updates')));
+      await _waitForUpdate(tester);
       expect(checks, 2);
       expect(find.text('Update'), findsOneWidget);
 
@@ -729,3 +708,35 @@ Map<String, Object?> _manifestJson(List<int> bytes) => {
   'releaseNotes': ['Synthetic test update.'],
   'compatibilityNotice': null,
 };
+
+http.Response _stableResponse(http.Request request, Map<String, Object?> manifest) {
+  final version = manifest['version'];
+  if (request.url == AndroidUpdateService.releaseManifestUri) {
+    return http.Response('', 302, request: request, headers: {
+      'location': 'https://github.com/KuroJay246/StudyShift/releases/tag/v$version',
+    });
+  }
+  return http.Response(jsonEncode({
+    ...manifest,
+    'githubStable': {
+      ...manifest,
+      'status': 'Stable release',
+      'apkUrl': 'https://github.com/KuroJay246/StudyShift/releases/download/v$version/app-personal-release.apk',
+    },
+  }), 200, headers: const {'content-type': 'application/json'}, request: request);
+}
+
+// Give HTTP and preference callbacks a chance to run between widget frames.
+Future<void> _waitForUpdate(WidgetTester tester) async {
+  for (var i = 0; i < 40; i++) {
+    if (find.text('Update').evaluate().isNotEmpty &&
+        find.text('Checking for updates…').evaluate().isEmpty) {
+      break;
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+  }
+  await tester.pumpAndSettle();
+}

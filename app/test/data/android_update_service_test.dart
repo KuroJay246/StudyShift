@@ -38,7 +38,11 @@ void main() {
         expect(result.status, AndroidUpdateStatus.updateAvailable);
         expect(result.release?.apkUrl.toString(), asset);
         for (final changes in [
-          {'version': '0.4.3'},
+          {
+            'version': '0.4.3',
+            'apkUrl': asset.replaceFirst('0.4.2', '0.4.3'),
+          },
+          {'versionCode': 62002},
           {'status': 'Preview'},
           {'apkUrl': asset.replaceFirst('KuroJay246', 'other')},
           {'apkUrl': '$asset?url=other'},
@@ -51,6 +55,38 @@ void main() {
         }
       },
     );
+
+    test('validates the latest tag before requesting its exact manifest', () async {
+      const tag = 'https://github.com/KuroJay246/StudyShift/releases/tag/v0.5.6';
+      for (final location in [
+        tag,
+        tag.replaceFirst('KuroJay246', 'other'),
+        tag.replaceFirst('https:', 'http:'),
+        '$tag-preview',
+        '$tag?other',
+        '$tag/../main',
+      ]) {
+        final requests = <http.Request>[];
+        final result = await AndroidUpdateService(
+          client: MockClient((request) async {
+            requests.add(request);
+            if (requests.length == 1) {
+              return http.Response('', 302, headers: {'location': location}, request: request);
+            }
+            // A valid Drive-only manifest cannot establish the latest version.
+            return http.Response(jsonEncode(_manifest()), 200, request: request);
+          }),
+          updateDirectory: Directory.systemTemp,
+        ).check(installed: _installed(), sdk: 36, supportedAbis: ['arm64-v8a']);
+        expect(result.status, AndroidUpdateStatus.feedUnavailable);
+        expect(requests.every((request) => !request.followRedirects), isTrue);
+        expect(requests.map((request) => request.url.toString()), [
+          'https://github.com/KuroJay246/StudyShift/releases/latest',
+          if (location == tag)
+            'https://raw.githubusercontent.com/KuroJay246/StudyShift/v0.5.6/distribution-site/release.json',
+        ]);
+      }
+    });
 
     test(
       'accepts only a matching GitHub repository redirect and digest',
@@ -105,7 +141,7 @@ void main() {
     test('uses the pinned StudyShift release feed', () {
       expect(
         AndroidUpdateService.releaseManifestUri,
-        Uri.https('kurojay246.github.io', '/StudyShift/release.json'),
+        Uri.https('github.com', '/KuroJay246/StudyShift/releases/latest'),
       );
     });
 
@@ -752,16 +788,35 @@ class _StreamedResponseClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async =>
-      _responseFor(request);
+      request.url == AndroidUpdateService.releaseManifestUri
+      ? http.StreamedResponse(
+          const Stream.empty(),
+          302,
+          headers: const {
+            'location': 'https://github.com/KuroJay246/StudyShift/releases/tag/v0.4.2',
+          },
+          request: request,
+        )
+      : _responseFor(request);
 }
 
-http.Response _jsonResponse(Object? value, http.BaseRequest request) =>
-    http.Response(
-      jsonEncode(value),
-      200,
-      headers: const {'content-type': 'application/json'},
-      request: request,
-    );
+http.Response _jsonResponse(Map<String, Object?> value, http.BaseRequest request) {
+  final version = value['version'];
+  if (request.url == AndroidUpdateService.releaseManifestUri) {
+    return http.Response('', 302, request: request, headers: {
+      'location': 'https://github.com/KuroJay246/StudyShift/releases/tag/v$version',
+    });
+  }
+  return http.Response(jsonEncode({
+    ...value,
+    if (!value.containsKey('githubStable') && value['schemaVersion'] == 2)
+      'githubStable': {
+        ...value,
+        'status': 'Stable release',
+        'apkUrl': 'https://github.com/KuroJay246/StudyShift/releases/download/v$version/app-personal-release.apk',
+      },
+  }), 200, headers: const {'content-type': 'application/json'}, request: request);
+}
 
 String _driveWarningHtml({
   String id = 'fake',
