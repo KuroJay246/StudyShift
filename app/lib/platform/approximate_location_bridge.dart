@@ -2,6 +2,10 @@ import 'package:flutter/services.dart';
 
 import '../data/open_meteo_weather_service.dart';
 
+class InvalidWeatherFix extends FormatException {
+  const InvalidWeatherFix() : super('The device returned an invalid location.');
+}
+
 /// Requests a one-time Android approximate location only after the user taps
 /// “Use my location”. No background or precise-location access is requested.
 class ApproximateWeatherLocationBridge {
@@ -57,12 +61,12 @@ class ApproximateWeatherLocationBridge {
           const Duration(seconds: 18),
           onTimeout: () => throw PlatformException(code: 'location_timeout'),
         );
-    final latitude = (value?['latitude'] as num?)?.toDouble();
-    final longitude = (value?['longitude'] as num?)?.toDouble();
-    if (latitude == null ||
-        longitude == null ||
+    final latitude = value?['latitude'];
+    final longitude = value?['longitude'];
+    if (latitude is! num ||
+        longitude is! num ||
         !WeatherPlace.validCoordinates(latitude, longitude)) {
-      throw const FormatException('The device returned an invalid location.');
+      throw const InvalidWeatherFix();
     }
     final areaName = value?['areaName']?.toString().trim();
     final areaLabel = value?['areaLabel']?.toString().trim();
@@ -72,8 +76,8 @@ class ApproximateWeatherLocationBridge {
     return WeatherPlace(
       name: displayName,
       label: areaLabel == null || areaLabel.isEmpty ? displayName : areaLabel,
-      latitude: latitude,
-      longitude: longitude,
+      latitude: latitude.toDouble(),
+      longitude: longitude.toDouble(),
     );
   }
 }

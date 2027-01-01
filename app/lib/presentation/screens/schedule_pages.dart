@@ -26,6 +26,7 @@ import '../../domain/work_session_projection.dart';
 import '../../domain/work_directory_preferences.dart';
 import '../../data/preferences_repository.dart';
 import '../../data/weather_repository.dart';
+import '../../platform/approximate_location_bridge.dart' show InvalidWeatherFix;
 import '../app_theme.dart' show SchedulePalette;
 import '../../data/open_meteo_weather_service.dart';
 import '../design/studyshift_spacing.dart';
@@ -185,7 +186,11 @@ class _TodayPageState extends ConsumerState<TodayPage>
 
   void _refreshWeatherIfDue() {
     if (!_weatherVisible) return;
-    if (ref.read(appPreferencesProvider).value?.weatherEnabled != true) return;
+    final prefs = ref.read(appPreferencesProvider).value;
+    // Clock ticks may update fixed forecasts, never request a movement fix.
+    if (prefs?.weatherEnabled != true || prefs?.weatherFollowLocation == true) {
+      return;
+    }
     final now = _now();
     final lastAttempt = _lastWeatherRefreshAttempt;
     if (lastAttempt == null) {
@@ -560,9 +565,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
           }
           return null;
         }
-        final greetingHour = weatherReadingValue == null
-            ? now.hour
-            : weatherReadingValue.snapshot.localClockAt(now).hour;
+        final greetingHour = weatherReadingValue?.snapshot.localClockAt(now).hour ?? now.hour;
+        final daylight = weatherReadingValue?.snapshot.daylightAt(now);
         final weatherSummary =
             isToday &&
                 weatherPreferences != null &&
@@ -583,8 +587,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                         locating: following && !ref.watch(weatherFixReadyProvider),
                       ),
                       error: (error, _) {
-                        if (following && error is PlatformException) {
-                          if (error.code == 'location_permission_denied') {
+                        if (following && (error is PlatformException || error is InvalidWeatherFix)) {
+                          if (error is PlatformException && error.code == 'location_permission_denied') {
                             return _manageLocationAccess(
                               () => _openWeatherSettings(context),
                             );
@@ -613,6 +617,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                             )
                           : _TodayWeatherSummary(
                               reading: reading,
+                              isDay: daylight ?? (greetingHour >= 6 && greetingHour < 18),
+                              showTemperature: preferences?.showWeatherTemperature ?? true,
                               places: weatherPlaces,
                               onPlaceChanged: _selectWeatherPlace,
                               onTap: () => _openWeatherDetails(context, use24),
@@ -628,6 +634,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
             : isToday && weatherReadingValue != null
             ? _TodayWeatherCaption(
                 reading: weatherReadingValue,
+                now: now,
                 preferences: preferences!,
                 places: weatherPlaces,
                 use24Hour: use24,
@@ -652,12 +659,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
                     TodayHero(
-                      greeting: _greeting(
-                        greetingHour,
-                        weatherReadingValue?.isCached == true
-                            ? null
-                            : weatherReadingValue?.snapshot.isDay,
-                      ),
+                      greeting: _greeting(greetingHour, daylight),
                       hour: greetingHour,
                       dateLabel: localizations.formatFullDate(date),
                       isToday: isToday,
@@ -667,7 +669,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       weatherSummary: weatherSummary,
                       weatherCaption: weatherCaption,
                       onWeatherSwipe:
-                          weatherPreferences?.weatherEnabled != true ||
+                          !_weatherVisible ||
+                              weatherPreferences?.weatherEnabled != true ||
                               activeWeatherPlace == null ||
                               weatherPlaces.length < 2
                           ? null
@@ -887,6 +890,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
           child: Consumer(
             builder: (_, sheetRef, _) {
               final forecast = sheetRef.watch(weatherReadingProvider);
+              final settings = sheetRef.watch(appPreferencesProvider).value ?? const AppPreferences();
               void retry() {
                 if (mounted) _lastWeatherRefreshAttempt = _now();
                 _reloadWeather(sheetRef);
@@ -908,7 +912,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      error is PlatformException
+                      error is PlatformException || error is InvalidWeatherFix
                           ? _locationErrorTitle(error)
                           : 'Weather unavailable',
                       style: Theme.of(sheet).textTheme.titleMedium,
@@ -938,6 +942,8 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     ? _WeatherSetupSummary(onTap: chooseLocation)
                     : _WeatherSummaryCard(
                         reading: reading,
+                        preferences: settings,
+                        chooseLocation: chooseLocation,
                         now: _now(),
                         use24Hour: use24Hour,
                         onRefresh: forecast.isLoading ? null : retry,
@@ -977,12 +983,16 @@ class _TodayPageState extends ConsumerState<TodayPage>
 class _TodayWeatherSummary extends StatelessWidget {
   const _TodayWeatherSummary({
     required this.reading,
+    required this.isDay,
+    required this.showTemperature,
     required this.places,
     required this.onPlaceChanged,
     required this.onTap,
   });
 
   final WeatherReading reading;
+  final bool isDay;
+  final bool showTemperature;
   final List<WeatherPlace> places;
   final ValueChanged<WeatherPlace> onPlaceChanged;
   final VoidCallback onTap;
@@ -1016,7 +1026,8 @@ class _TodayWeatherSummary extends StatelessWidget {
         onIncrease: places.length < 2 ? null : () => _changePlace(1),
         onDecrease: places.length < 2 ? null : () => _changePlace(-1),
         label:
-            'Weather in ${reading.place.name}: $description, ${weather.temperatureC.round()} degrees.'
+            'Weather in ${reading.place.name}: $description.'
+            '${showTemperature ? ' ${weather.temperatureC.round()} degrees.' : ''}'
             '${places.length > 1 ? ' Swipe to change location.' : ''} Show details.',
         child: Material(
           color: Colors.transparent,
@@ -1048,15 +1059,17 @@ class _TodayWeatherSummary extends StatelessWidget {
                       children: [
                         WeatherConditionIcon(
                           code: weather.weatherCode,
-                          isDay: weather.isDay,
+                          isDay: isDay,
                           windSpeedKmh: weather.windSpeedKmh,
                         ),
+                        if (showTemperature) ...[
                         const SizedBox(width: 4),
                         Text(
                           '${weather.temperatureC.round()}°',
                           style: Theme.of(context).textTheme.titleLarge
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
+                        ],
                       ],
                     ),
                     if (places.length > 1) ...[
@@ -1135,6 +1148,7 @@ class _WeatherPlaceIndicator extends StatelessWidget {
 class _TodayWeatherCaption extends StatelessWidget {
   const _TodayWeatherCaption({
     required this.reading,
+    required this.now,
     required this.preferences,
     required this.places,
     required this.use24Hour,
@@ -1143,6 +1157,7 @@ class _TodayWeatherCaption extends StatelessWidget {
   });
 
   final WeatherReading reading;
+  final DateTime now;
   final AppPreferences preferences;
   final List<WeatherPlace> places;
   final bool use24Hour;
@@ -1165,21 +1180,7 @@ class _TodayWeatherCaption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final weather = reading.snapshot;
-    final details = <String>[
-      if (preferences.showWeatherFeelsLike)
-        'Feels like ${weather.apparentTemperatureC.round()}°C',
-      if (preferences.showWeatherRainChance &&
-          weather.precipitationProbability != null)
-        'Rain ${weather.precipitationProbability}%',
-      if (preferences.showWeatherWindSpeed)
-        'Wind ${weather.windSpeedKmh.round()} km/h',
-      if (preferences.showWeatherSunriseSunset && weather.sunrise != null)
-        'Sunrise ${formatMinute(weather.sunrise!.hour * 60 + weather.sunrise!.minute, use24Hour: use24Hour)}',
-      if (preferences.showWeatherSunriseSunset && weather.sunset != null)
-        'Sunset ${formatMinute(weather.sunset!.hour * 60 + weather.sunset!.minute, use24Hour: use24Hour)}',
-      if (preferences.showWeatherLastUpdated && !reading.isCached)
-        'Updated ${formatMinute(reading.fetchedAt.toLocal().hour * 60 + reading.fetchedAt.toLocal().minute, use24Hour: use24Hour)}',
-    ];
+    final details = weatherMetrics(reading, preferences, use24Hour: use24Hour);
     final caption = preferences.showWeatherLocationAndCondition
         ? '${reading.place.name} · ${weatherDescription(weather.weatherCode)}'
         : null;
@@ -1232,7 +1233,7 @@ class _TodayWeatherCaption extends StatelessWidget {
                     ),
                   if (reading.isCached)
                     Text(
-                      'Saved weather · may be out of date',
+                      '${reading.savedAgeAt(now)} · may be out of date',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -1348,8 +1349,11 @@ class _WeatherSetupSummary extends StatelessWidget {
   );
 }
 
-String _locationErrorTitle(PlatformException error) =>
-    error.code == 'location_disabled' ? 'Location is off' : 'Location unavailable';
+String _locationErrorTitle(Object error) => switch (error) {
+  InvalidWeatherFix() => 'Invalid device location',
+  PlatformException(code: 'location_disabled') => 'Location is off',
+  _ => 'Location unavailable',
+};
 
 class _WeatherUnavailableSummary extends StatelessWidget {
   const _WeatherUnavailableSummary({
@@ -1385,12 +1389,16 @@ class _WeatherUnavailableSummary extends StatelessWidget {
 class _WeatherSummaryCard extends StatelessWidget {
   const _WeatherSummaryCard({
     required this.reading,
+    required this.preferences,
+    required this.chooseLocation,
     required this.now,
     required this.use24Hour,
     required this.onRefresh,
   });
 
   final WeatherReading reading;
+  final AppPreferences preferences;
+  final VoidCallback chooseLocation;
   final DateTime now;
   final bool use24Hour;
   final VoidCallback? onRefresh;
@@ -1400,28 +1408,22 @@ class _WeatherSummaryCard extends StatelessWidget {
     final theme = Theme.of(context);
     final weather = reading.snapshot;
     final upcoming = weather.upcomingAt(now).toList();
+    final local = weather.localClockAt(now);
+    final today = CivilDate.fromDateTime(local);
+    final isDay = weather.daylightAt(now) ?? (local.hour >= 6 && local.hour < 18);
+    final daily = weather.dailyForecast.where((day) => CivilDate.fromDateTime(day.date).compareTo(today) >= 0);
     final icon = weatherIconFor(
       code: weather.weatherCode,
-      isDay: weather.isDay,
+      isDay: isDay,
       windSpeedKmh: weather.windSpeedKmh,
     );
     final iconColor = weatherIconColorFor(
       code: weather.weatherCode,
-      isDay: weather.isDay,
+      isDay: isDay,
       windSpeedKmh: weather.windSpeedKmh,
       isDark: Theme.of(context).brightness == Brightness.dark,
     );
-    final secondary = <String>[
-      if (weather.precipitationProbability != null)
-        'Rain ${weather.precipitationProbability}%',
-      'Wind ${weather.windSpeedKmh.round()} km/h',
-    ];
-    final daylight = <String>[
-      if (weather.sunrise != null)
-        'Sunrise ${formatMinute(weather.sunrise!.hour * 60 + weather.sunrise!.minute, use24Hour: use24Hour)}',
-      if (weather.sunset != null)
-        'Sunset ${formatMinute(weather.sunset!.hour * 60 + weather.sunset!.minute, use24Hour: use24Hour)}',
-    ];
+    final metrics = weatherMetrics(reading, preferences, use24Hour: use24Hour, expanded: true);
 
     return Card(
       child: Padding(
@@ -1485,18 +1487,18 @@ class _WeatherSummaryCard extends StatelessWidget {
                 ],
               ),
             ),
-            for (final group in [secondary, daylight])
-              if (group.isNotEmpty) ...[
+            if (metrics.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 16,
                   runSpacing: 4,
                   children: [
-                    for (final value in group)
+                    for (final value in metrics)
                       Text(value, style: theme.textTheme.bodySmall),
                   ],
                 ),
               ],
+            const SizedBox(height: 8),
             Text(
               formatForecastTimestamp(
                 context,
@@ -1507,7 +1509,9 @@ class _WeatherSummaryCard extends StatelessWidget {
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
-            if (upcoming.isNotEmpty) ...[
+            if (weather.timeZoneId case final areaZone?)
+              Text('Forecast times · $areaZone', style: theme.textTheme.labelMedium),
+            if (preferences.showWeatherHourly && upcoming.isNotEmpty) ...[
               Text(
                 reading.isCached ? 'Saved hourly forecast' : 'Coming up',
                 style: theme.textTheme.titleSmall?.copyWith(
@@ -1545,6 +1549,8 @@ class _WeatherSummaryCard extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         spacing: 4,
                         children: [
+                          if (CivilDate.fromDateTime(forecast.localTime) != today)
+                            Text(MaterialLocalizations.of(context).formatShortDate(forecast.localTime), style: theme.textTheme.labelSmall),
                           Text(
                             formatMinute(
                               forecast.localTime.hour * 60 +
@@ -1571,13 +1577,35 @@ class _WeatherSummaryCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (preferences.showWeatherDaily && daily.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text('Daily forecast', style: theme.textTheme.titleSmall),
+              for (final day in daily)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      Text(MaterialLocalizations.of(context).formatShortDate(day.date)),
+                      Text(weatherDescription(day.weatherCode)),
+                      Text('${day.lowC.round()}° – ${day.highC.round()}°C'),
+                    ],
+                  ),
+                ),
+            ],
             if (reading.isCached) ...[
               const SizedBox(height: 6),
               Text(
-                'Saved weather · may be out of date',
+                '${reading.savedAgeAt(now)} · may be out of date',
                 style: theme.textTheme.labelSmall,
               ),
             ],
+            TextButton.icon(
+              onPressed: chooseLocation,
+              icon: const Icon(Icons.location_on_outlined),
+              label: const Text('Choose a place or follow location'),
+            ),
           ],
         ),
       ),

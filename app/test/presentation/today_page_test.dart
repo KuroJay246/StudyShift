@@ -41,6 +41,7 @@ WeatherReading _weatherReading(
   ),
   snapshot: WeatherSnapshot(
     observedAt: now,
+    utcOffsetSeconds: now.timeZoneOffset.inSeconds,
     hourlyForecast: hourly,
     temperatureC: temperatureC,
     apparentTemperatureC: 33,
@@ -181,7 +182,7 @@ void main() {
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final now = DateTime(2026, 11, 17, 10);
-    final fetched = now.subtract(const Duration(days: 1, hours: 3));
+    final fetched = now.subtract(const Duration(hours: 3));
     final reading = WeatherReading(
       place: const WeatherPlace(
         name: 'Bridgetown',
@@ -236,8 +237,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Saved weather · may be out of date'), findsOneWidget);
-    await tester.tap(find.text('Saved weather · may be out of date'));
+    expect(find.text('Saved 3 h 0 min ago · may be out of date'), findsOneWidget);
+    await tester.tap(find.text('Saved 3 h 0 min ago · may be out of date'));
     await tester.pumpAndSettle();
     expect(find.text('Coming up'), findsNothing);
     expect(find.text('Saved hourly forecast'), findsNothing);
@@ -1779,7 +1780,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-      final now = DateTime.now();
+      final now = DateTime(2030, 4, 15, 12);
       final place = WeatherPlace(
         name: 'Bridgetown',
         label: 'Bridgetown, Saint Michael, Barbados',
@@ -2019,7 +2020,7 @@ void main() {
   testWidgets('Follow hides the old forecast during pull and detail refresh', (
     tester,
   ) async {
-    final now = DateTime(2034, 5, 6, 10);
+    var now = DateTime(2034, 5, 6, 10);
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final pull = Completer<WeatherReading?>();
     final detail = Completer<WeatherReading?>();
@@ -2055,6 +2056,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('29°'), findsOneWidget);
+    now = now.add(const Duration(minutes: 16));
+    await tester.pump(const Duration(minutes: 16));
+    expect(requests, 1, reason: 'Clock ticks must not poll location.');
     await tester.drag(
       find.byType(CustomScrollView).first,
       const Offset(0, 450),
@@ -3018,7 +3022,7 @@ void main() {
     'night weather keeps the compact Today layout and uses a moon icon',
     (tester) async {
       final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
-      final now = DateTime.now();
+      final now = DateTime(2030, 4, 15, 19);
       final reading = WeatherReading(
         place: const WeatherPlace(
           name: 'Bridgetown',
@@ -3028,6 +3032,7 @@ void main() {
         ),
         snapshot: WeatherSnapshot(
           observedAt: now,
+          utcOffsetSeconds: now.timeZoneOffset.inSeconds,
           temperatureC: 26,
           apparentTemperatureC: 28,
           windSpeedKmh: 12,

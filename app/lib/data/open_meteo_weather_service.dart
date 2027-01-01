@@ -80,6 +80,41 @@ class HourlyWeatherForecast {
   }
 }
 
+class DailyWeatherForecast {
+  const DailyWeatherForecast(this.date, this.lowC, this.highC, this.weatherCode);
+
+  final DateTime date;
+  final double lowC;
+  final double highC;
+  final int weatherCode;
+
+  static DailyWeatherForecast? read(
+    Object? date,
+    Object? low,
+    Object? high,
+    Object? code,
+  ) {
+    final day = date is String ? DateTime.tryParse(date) : null;
+    if (day == null ||
+        low is! num || !low.isFinite ||
+        high is! num || !high.isFinite || low > high ||
+        code is! num || !code.isFinite || code != code.toInt()) {
+      return null;
+    }
+    return DailyWeatherForecast(day, low.toDouble(), high.toDouble(), code.toInt());
+  }
+
+  Map<String, Object> toJson() => {
+    'date': date.toIso8601String(),
+    'low': lowC,
+    'high': highC,
+    'code': weatherCode,
+  };
+}
+
+double? _bounded(Object? value, double max) =>
+    value is num && value >= 0 && value <= max ? value.toDouble() : null;
+
 class WeatherSnapshot {
   const WeatherSnapshot({
     required this.observedAt,
@@ -94,6 +129,10 @@ class WeatherSnapshot {
     this.utcOffsetSeconds = 0,
     this.timeZoneId,
     this.hourlyForecast = const [],
+    this.dailyForecast = const [],
+    this.windDirection,
+    this.humidity,
+    this.uvIndex,
   });
 
   final DateTime observedAt;
@@ -111,6 +150,24 @@ class WeatherSnapshot {
   final int utcOffsetSeconds;
   final String? timeZoneId;
   final List<HourlyWeatherForecast> hourlyForecast;
+  final List<DailyWeatherForecast> dailyForecast;
+  final double? windDirection;
+  final double? humidity;
+  final double? uvIndex;
+
+  bool? daylightAt(DateTime now) {
+    final clock = localClockAt(now);
+    bool sameDay(DateTime? value) => value != null &&
+        value.year == clock.year && value.month == clock.month && value.day == clock.day;
+    if (sameDay(sunrise) && sameDay(sunset)) {
+      int minute(DateTime time) => time.hour * 60 + time.minute;
+      final dawn = minute(sunrise!);
+      final dusk = minute(sunset!);
+      if (dawn < dusk) return minute(clock) >= dawn && minute(clock) < dusk;
+    }
+    // A previous day's flag is not evidence for the new civil day.
+    return sameDay(observedAt) ? isDay : null;
+  }
 
   DateTime localClockAt(DateTime instant) {
     final zone = timeZoneId;
@@ -161,6 +218,10 @@ class WeatherSnapshot {
     'utcOffsetSeconds': utcOffsetSeconds,
     if (timeZoneId != null) 'timezone': timeZoneId,
     'hourlyForecast': [for (final hour in hourlyForecast) hour.toJson()],
+    'dailyForecast': [for (final day in dailyForecast) day.toJson()],
+    'windDirection': windDirection,
+    'humidity': humidity,
+    'uvIndex': uvIndex,
   };
 
   factory WeatherSnapshot.fromJson(Map<String, Object?> json) {
@@ -179,6 +240,7 @@ class WeatherSnapshot {
 
     final observedAt = date('observedAt');
     final hourlyForecastValues = json['hourlyForecast'];
+    final daily = json['dailyForecast'];
     final weatherCode = (json['weatherCode'] as num?)?.toInt();
     final isDay = json['isDay'];
     if (observedAt == null || weatherCode == null || isDay is! bool) {
@@ -197,6 +259,15 @@ class WeatherSnapshot {
       sunset: date('sunset'),
       utcOffsetSeconds: (json['utcOffsetSeconds'] as num?)?.toInt() ?? 0,
       timeZoneId: json['timezone'] as String?,
+      windDirection: _bounded(json['windDirection'], 360),
+      humidity: _bounded(json['humidity'], 100),
+      uvIndex: _bounded(json['uvIndex'], double.maxFinite),
+      dailyForecast: [
+        if (daily is List)
+          for (final row in daily.take(2))
+            if (row is Map)
+              ?DailyWeatherForecast.read(row['date'], row['low'], row['high'], row['code']),
+      ],
       hourlyForecast: hourlyForecastValues is List
           ? [
               for (final value in hourlyForecastValues)
@@ -204,6 +275,20 @@ class WeatherSnapshot {
             ]
           : const [],
     );
+  }
+}
+
+/// Cancels only the HTTP transport belonging to this foreground read.
+class ForecastRequest {
+  bool _cancelled = false;
+  http.Client? _client;
+
+  bool get cancelled => _cancelled;
+
+  void cancel() {
+    _cancelled = true;
+    _client?.close();
+    _client = null;
   }
 }
 
@@ -245,20 +330,20 @@ class OpenMeteoWeatherService {
     ];
   }
 
-  Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
+  Future<WeatherSnapshot> currentWeather(WeatherPlace place, {ForecastRequest? request}) async {
     final uri = _forecastEndpoint.replace(
       queryParameters: {
         ..._forecastEndpoint.queryParameters,
         'latitude': place.latitude.toString(),
         'longitude': place.longitude.toString(),
-        'current': 'temperature_2m,apparent_temperature,precipitation,wind_speed_10m,weather_code,is_day',
-        'hourly': 'temperature_2m,weather_code,is_day,wind_speed_10m,precipitation_probability',
-        'daily': 'sunrise,sunset',
+        'current': 'temperature_2m,apparent_temperature,relative_humidity_2m,wind_direction_10m,wind_speed_10m,weather_code,is_day',
+        'hourly': 'temperature_2m,weather_code,is_day,wind_speed_10m,precipitation_probability,uv_index',
+        'daily': 'sunrise,sunset,temperature_2m_max,temperature_2m_min,weather_code',
         'forecast_days': '2',
         'timezone': 'auto',
       },
     );
-    final body = await _getJson(uri);
+    final body = await _getJson(uri, forecast: true, request: request);
     final current = body['current'];
     if (current is! Map<String, dynamic>) {
       throw const FormatException('Weather provider returned no current data.');
@@ -301,18 +386,52 @@ class OpenMeteoWeatherService {
       sunset: sunset,
       utcOffsetSeconds: (body['utc_offset_seconds'] as num?)?.toInt() ?? 0,
       timeZoneId: body['timezone'] as String?,
+      humidity: _bounded(current['relative_humidity_2m'], 100),
+      windDirection: _bounded(current['wind_direction_10m'], 360),
+      uvIndex: hourly is Map<String, dynamic>
+          ? _bounded(_currentHourValue(hourly, observedAt, 'uv_index'), double.maxFinite)
+          : null,
+      dailyForecast: daily is Map<String, dynamic> ? _daily(daily) : const [],
       hourlyForecast: hourly is Map<String, dynamic>
           ? _nextHours(hourly, observedAt)
           : const [],
     );
   }
 
-  Future<Map<String, dynamic>> _getJson(Uri uri) async {
+  List<DailyWeatherForecast> _daily(Map<String, dynamic> daily) {
+    Object? at(String key, int index) {
+      final values = daily[key];
+      return values is List && index < values.length ? values[index] : null;
+    }
+    return [
+      for (var i = 0; i < 2; i++)
+        ?DailyWeatherForecast.read(
+          at('time', i),
+          at('temperature_2m_min', i),
+          at('temperature_2m_max', i),
+          at('weather_code', i),
+        ),
+    ];
+  }
+
+  Future<Map<String, dynamic>> _getJson(Uri uri, {bool forecast = false, ForecastRequest? request}) async {
+    if (request?.cancelled == true) throw StateError('Forecast cancelled');
     final client = _clientFactory();
+    request?._client = client;
     try {
-      final response = await client
-          .get(uri)
-          .timeout(const Duration(seconds: 10));
+      Future<http.Response> fetch() async {
+        final response = await client.get(uri);
+        // Limit retries to transient service failures. A provider-imposed
+        // cooldown and malformed data must wait for a later manual attempt.
+        if (forecast && const {502, 503, 504}.contains(response.statusCode) &&
+            !response.headers.containsKey('retry-after')) {
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          if (request?.cancelled == true) throw StateError('Forecast cancelled');
+          return client.get(uri);
+        }
+        return response;
+      }
+      final response = await fetch().timeout(const Duration(seconds: 10));
       if (response.statusCode != 200) {
         throw StateError('Weather request failed (${response.statusCode}).');
       }
@@ -324,7 +443,10 @@ class OpenMeteoWeatherService {
     } on TimeoutException {
       throw TimeoutException('Weather request timed out.');
     } finally {
-      client.close();
+      if (request == null || identical(request._client, client)) {
+        request?._client = null;
+        client.close();
+      }
     }
   }
 
@@ -353,15 +475,19 @@ class OpenMeteoWeatherService {
   }
 
   int? _precipitationChance(Map<String, dynamic> hourly, DateTime observedAt) {
+    return _rainChance(_currentHourValue(hourly, observedAt, 'precipitation_probability'));
+  }
+
+  Object? _currentHourValue(Map<String, dynamic> hourly, DateTime observedAt, String key) {
     final times = hourly['time'];
-    final probabilities = hourly['precipitation_probability'];
+    final probabilities = hourly[key];
     if (times is! List || probabilities is! List) return null;
     final expectedHour = observedAt.toIso8601String().substring(0, 13);
     final index = times.indexWhere(
       (value) => value is String && value.startsWith(expectedHour),
     );
     if (index < 0 || index >= probabilities.length) return null;
-    return _rainChance(probabilities[index]);
+    return probabilities[index];
   }
 
   List<HourlyWeatherForecast> _nextHours(

@@ -26,7 +26,7 @@ class _Weather extends OpenMeteoWeatherService {
   bool offline = false;
 
   @override
-  Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
+  Future<WeatherSnapshot> currentWeather(WeatherPlace place, {ForecastRequest? request}) async {
     if (offline) throw const WeatherUnavailableException();
     return WeatherSnapshot(
       observedAt: DateTime.utc(2030, 1, 1),

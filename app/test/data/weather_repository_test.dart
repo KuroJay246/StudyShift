@@ -249,17 +249,17 @@ void main() {
   );
 
   test(
-    'fixed forecasts expire after a day and reject future cache timestamps',
+    'fixed forecasts expire after six hours and reject future cache timestamps',
     () async {
       await configure(enabled: true);
       service.shouldFail = true;
-      for (final days in [-1, 1]) {
+      for (final hours in [-6, 1]) {
         await preferences.setWeatherSnapshot(
           jsonEncode({
             'place': encodeWeatherPlace(place),
             'snapshot': snapshot.toJson(),
             'fetchedAt': DateTime.now()
-                .add(Duration(days: days))
+                .add(Duration(hours: hours))
                 .toIso8601String(),
           }),
         );
@@ -439,7 +439,7 @@ class _FakeWeatherService extends OpenMeteoWeatherService {
   int requestCount = 0;
 
   @override
-  Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
+  Future<WeatherSnapshot> currentWeather(WeatherPlace place, {ForecastRequest? request}) async {
     requestCount++;
     if (shouldFail) throw const SocketException('offline');
     return snapshot;

@@ -8,13 +8,16 @@ import '../../application/dependencies.dart';
 import '../../data/open_meteo_weather_service.dart';
 import '../../data/preferences_repository.dart';
 import '../../data/weather_repository.dart';
+import '../../platform/approximate_location_bridge.dart' show InvalidWeatherFix;
 import '../design/studyshift_spacing.dart';
 import '../schedule_format.dart';
 import '../widgets/settings_list.dart';
 import '../weather_condition_icon.dart';
 
 class WeatherSettingsPage extends ConsumerStatefulWidget {
-  const WeatherSettingsPage({super.key});
+  const WeatherSettingsPage({super.key, this.clock});
+
+  final DateTime Function()? clock;
 
   @override
   ConsumerState<WeatherSettingsPage> createState() =>
@@ -33,6 +36,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   String? _message;
   String? _oneTimeError;
   bool _permissionDenied = false;
+  bool _retryFollow = false;
   AppLifecycleListener? _permissionReturn;
 
   Future<void> _checkPermissionOnReturn() async {
@@ -97,6 +101,9 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
   }
 
   String? _locationGuidance(Object? error) {
+    if (error is InvalidWeatherFix) {
+      return 'The device returned an invalid location. Retry or choose a place.';
+    }
     if (error is! PlatformException) return null;
     return switch (error.code) {
       'location_permission_denied' => 'Allow approximate location for StudyShift in Android settings, then refresh.',
@@ -203,6 +210,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
               data: (value) => value == null
                   ? const _WeatherPreviewUnavailable()
                   : _WeatherTodayPreview(
+                      now: widget.clock?.call() ?? DateTime.now(),
                       reading: value,
                       preferences: preferences,
                     ),
@@ -302,7 +310,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                 SwitchListTile.adaptive(
                   title: const Text('Follow my location'),
                   subtitle: const Text(
-                    'Update the forecast for your approximate area while StudyShift is open. Selecting a fixed place stops following.',
+                    'Check your approximate area when you return to Today or refresh. Choosing a fixed place stops following.',
                   ),
                   value: following,
                   onChanged: _saving ? null : _setFollowing,
@@ -317,6 +325,19 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
+          if (_oneTimeError != null && !_permissionDenied && _message == null)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry'),
+                onPressed: _saving || checkingArea
+                    ? null
+                    : _retryFollow
+                    ? () => _setFollowing(true)
+                    : _useCurrentLocation,
+              ),
+            ),
           if (!deniedWhileFollowing &&
               _oneTimeError != null &&
               _permissionDenied)
@@ -413,6 +434,12 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
             child: Column(
               children: [
                 _metricSwitch(
+                  'Temperature',
+                  WeatherMetric.temperature,
+                  preferences.showWeatherTemperature,
+                ),
+                const Divider(height: 1, indent: 56),
+                _metricSwitch(
                   'Location & condition',
                   WeatherMetric.locationAndCondition,
                   preferences.showWeatherLocationAndCondition,
@@ -434,6 +461,36 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   'Wind speed',
                   WeatherMetric.windSpeed,
                   preferences.showWeatherWindSpeed,
+                ),
+                const Divider(height: 1, indent: 56),
+                _metricSwitch(
+                  'Wind direction',
+                  WeatherMetric.windDirection,
+                  preferences.showWeatherWindDirection,
+                ),
+                const Divider(height: 1, indent: 56),
+                _metricSwitch(
+                  'Humidity',
+                  WeatherMetric.humidity,
+                  preferences.showWeatherHumidity,
+                ),
+                const Divider(height: 1, indent: 56),
+                _metricSwitch(
+                  'UV index',
+                  WeatherMetric.uvIndex,
+                  preferences.showWeatherUvIndex,
+                ),
+                const Divider(height: 1, indent: 56),
+                _metricSwitch(
+                  'Hourly forecast',
+                  WeatherMetric.hourly,
+                  preferences.showWeatherHourly,
+                ),
+                const Divider(height: 1, indent: 56),
+                _metricSwitch(
+                  'Daily forecast',
+                  WeatherMetric.daily,
+                  preferences.showWeatherDaily,
                 ),
                 const Divider(height: 1, indent: 56),
                 _metricSwitch(
@@ -702,6 +759,7 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       if (mounted) {
         setState(() {
           _permissionDenied = error.code == 'location_permission_denied';
+          _retryFollow = follow;
           _oneTimeError = _permissionDenied
               ? 'Allow approximate location in Android settings or choose a fixed place.'
               : _locationGuidance(error) ??
@@ -747,6 +805,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       _discardSearch();
       _message = null;
       _oneTimeError = null;
+      _retryFollow = false;
+      _permissionDenied = false;
     });
     try {
       final place = await ref
@@ -877,28 +937,24 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
 
 class _WeatherTodayPreview extends StatelessWidget {
   const _WeatherTodayPreview({
+    required this.now,
     required this.reading,
     required this.preferences,
   });
 
+  final DateTime now;
   final WeatherReading reading;
   final AppPreferences preferences;
 
   @override
   Widget build(BuildContext context) {
     final weather = reading.snapshot;
-    final secondary = preferences.showWeatherLocationAndCondition
-        ? '${reading.place.name} · ${weatherDescription(weather.weatherCode)}'
-        : weatherDescription(weather.weatherCode);
-    final details = <String>[
-      if (preferences.showWeatherFeelsLike)
-        'Feels like ${weather.apparentTemperatureC.round()}°C',
-      if (preferences.showWeatherRainChance &&
-          weather.precipitationProbability != null)
-        'Rain ${weather.precipitationProbability}%',
-      if (preferences.showWeatherWindSpeed)
-        'Wind ${weather.windSpeedKmh.round()} km/h',
-    ];
+    final clock = weather.localClockAt(now);
+    final daylight = weather.daylightAt(now);
+    final secondary = '${reading.place.name} · ${weatherDescription(weather.weatherCode)}';
+    final details = weatherMetrics(
+      reading, preferences, use24Hour: preferenceUses24Hour(preferences, context),
+    );
 
     return Card(
       child: Padding(
@@ -922,13 +978,14 @@ class _WeatherTodayPreview extends StatelessWidget {
                   children: [
                     Text(
                       greetingForWeather(
-                        localHour: DateTime.now().hour,
-                        isDay: reading.snapshot.isDay,
+                        localHour: clock.hour,
+                        isDay: daylight,
                       ),
                       style: Theme.of(context).textTheme.titleMedium
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    if (preferences.effectiveWeatherLayout ==
+                    if (preferences.showWeatherLocationAndCondition &&
+                        preferences.effectiveWeatherLayout ==
                         WeatherLayout.moreDetails)
                       Text(
                         secondary,
@@ -941,21 +998,24 @@ class _WeatherTodayPreview extends StatelessWidget {
                   children: [
                     WeatherConditionIcon(
                       code: weather.weatherCode,
-                      isDay: weather.isDay,
+                      isDay: daylight ?? (clock.hour >= 6 && clock.hour < 18),
                       windSpeedKmh: weather.windSpeedKmh,
                       size: 28,
                     ),
+                    if (preferences.showWeatherTemperature) ...[
                     const SizedBox(width: 8),
                     Text(
                       '${weather.temperatureC.round()}°',
                       style: Theme.of(context).textTheme.titleLarge
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
+                    ],
                   ],
                 ),
               ],
             ),
-            if (preferences.effectiveWeatherLayout == WeatherLayout.compact)
+            if (preferences.showWeatherLocationAndCondition &&
+                preferences.effectiveWeatherLayout == WeatherLayout.compact)
               Padding(
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
@@ -976,7 +1036,7 @@ class _WeatherTodayPreview extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  'Saved conditions · may be out of date',
+                  '${reading.savedAgeAt(now)} · may be out of date',
                   style: Theme.of(context).textTheme.labelSmall,
                 ),
               ),

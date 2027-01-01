@@ -27,6 +27,12 @@ enum AccentTheme { studyShiftBlue, teal, violet, amber, red }
 enum WeatherLayout { compact, moreDetails }
 
 enum WeatherMetric {
+  temperature,
+  windDirection,
+  humidity,
+  uvIndex,
+  hourly,
+  daily,
   locationAndCondition,
   feelsLike,
   rainChance,
@@ -59,6 +65,12 @@ class AppPreferences {
     this.weatherShowWindSpeed,
     this.weatherShowSunriseSunset,
     this.weatherShowLastUpdated,
+    this.weatherShowTemperature,
+    this.weatherShowWindDirection,
+    this.weatherShowHumidity,
+    this.weatherShowUvIndex,
+    this.weatherShowHourly,
+    this.weatherShowDaily,
     this.secureScreenEnabled,
     this.hideSensitiveNotificationContent,
     this.workPayPeriod,
@@ -93,6 +105,12 @@ class AppPreferences {
   final bool? weatherShowWindSpeed;
   final bool? weatherShowSunriseSunset;
   final bool? weatherShowLastUpdated;
+  final bool? weatherShowTemperature;
+  final bool? weatherShowWindDirection;
+  final bool? weatherShowHumidity;
+  final bool? weatherShowUvIndex;
+  final bool? weatherShowHourly;
+  final bool? weatherShowDaily;
   final bool? secureScreenEnabled;
   final bool? hideSensitiveNotificationContent;
   final String? workPayPeriod;
@@ -155,6 +173,12 @@ class AppPreferences {
   bool get showWeatherWindSpeed => weatherShowWindSpeed ?? false;
   bool get showWeatherSunriseSunset => weatherShowSunriseSunset ?? false;
   bool get showWeatherLastUpdated => weatherShowLastUpdated ?? true;
+  bool get showWeatherTemperature => weatherShowTemperature ?? true;
+  bool get showWeatherWindDirection => weatherShowWindDirection ?? false;
+  bool get showWeatherHumidity => weatherShowHumidity ?? false;
+  bool get showWeatherUvIndex => weatherShowUvIndex ?? false;
+  bool get showWeatherHourly => weatherShowHourly ?? true;
+  bool get showWeatherDaily => weatherShowDaily ?? true;
   WeatherLayout get effectiveWeatherLayout =>
       weatherLayout ?? WeatherLayout.compact;
 
@@ -191,6 +215,12 @@ class AppPreferences {
       values['weather_metric_sunrise_sunset'],
     ),
     weatherShowLastUpdated: _boolValue(values['weather_metric_last_updated']),
+    weatherShowTemperature: _boolValue(values['weather_metric_temperature']),
+    weatherShowWindDirection: _boolValue(values['weather_metric_wind_direction']),
+    weatherShowHumidity: _boolValue(values['weather_metric_humidity']),
+    weatherShowUvIndex: _boolValue(values['weather_metric_uv_index']),
+    weatherShowHourly: _boolValue(values['weather_metric_hourly']),
+    weatherShowDaily: _boolValue(values['weather_metric_daily']),
     secureScreenEnabled: _boolValue(values['secure_screen_enabled']) ?? false,
     workPayPeriod: values['work_pay_period'],
     shiftCheckIns: _boolValue(values['shift_check_ins']) ?? false,
@@ -370,6 +400,12 @@ class PreferencesRepository {
       );
 
   static String _weatherMetricKey(WeatherMetric metric) => switch (metric) {
+    WeatherMetric.temperature => 'temperature',
+    WeatherMetric.windDirection => 'wind_direction',
+    WeatherMetric.humidity => 'humidity',
+    WeatherMetric.uvIndex => 'uv_index',
+    WeatherMetric.hourly => 'hourly',
+    WeatherMetric.daily => 'daily',
     WeatherMetric.locationAndCondition => 'location',
     WeatherMetric.feelsLike => 'feels_like',
     WeatherMetric.rainChance => 'rain_chance',

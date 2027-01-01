@@ -15,6 +15,22 @@ class WeatherReading {
   final WeatherSnapshot snapshot;
   final DateTime fetchedAt;
   final bool isCached;
+
+  static const maximumAge = Duration(hours: 6);
+
+  bool expiredAt(DateTime now) {
+    final age = now.difference(fetchedAt);
+    return age.isNegative || age >= maximumAge;
+  }
+
+  String savedAgeAt(DateTime now) {
+    final minutes = now.difference(fetchedAt).inMinutes;
+    if (minutes < 0) return 'Check device time';
+    if (minutes == 0) return 'Saved just now';
+    if (minutes < 60) return 'Saved $minutes min ago';
+    final hours = minutes ~/ 60;
+    return 'Saved $hours h ${minutes % 60} min ago';
+  }
 }
 
 class WeatherUnavailableException implements Exception {
@@ -148,6 +164,7 @@ class WeatherRepository {
   Future<WeatherReading?> _follow(
     bool Function()? isForeground,
     void Function()? onLocated,
+    ForecastRequest? request,
   ) async {
     Future<bool> allowed() async {
       if (isForeground?.call() != true) return false;
@@ -164,7 +181,7 @@ class WeatherRepository {
       place = await followPlace!();
       if (!await allowed()) return null;
       onLocated?.call();
-      snapshot = await service.currentWeather(place);
+      snapshot = await service.currentWeather(place, request: request);
     } on Object {
       // Android may report cancellation after pause. Obsolete errors must
       // follow the same foreground and preference checks as late results.
@@ -188,11 +205,12 @@ class WeatherRepository {
     bool Function()? isForeground,
     bool Function()? isCurrent,
     void Function()? onLocated,
+    ForecastRequest? request,
   }) async {
     if (appPreferences.weatherEnabled != true) return null;
     if (appPreferences.weatherFollowLocation) {
       if (followPlace == null) throw const WeatherUnavailableException();
-      return _follow(isForeground, onLocated);
+      return _follow(isForeground, onLocated, request);
     }
     final place = _decodePlace(appPreferences.weatherLocationJson);
     if (place == null) return null;
@@ -209,7 +227,7 @@ class WeatherRepository {
 
     final WeatherSnapshot snapshot;
     try {
-      snapshot = await service.currentWeather(place);
+      snapshot = await service.currentWeather(place, request: request);
     } on Object {
       // Only a failed fetch can fall back to a saved, matching forecast.
       final current = await preferences.load();
@@ -300,8 +318,7 @@ class WeatherRepository {
       if (reading == null || !saved.any((p) => _samePlace(p, reading.place))) {
         continue;
       }
-      final age = DateTime.now().difference(reading.fetchedAt);
-      if (!age.isNegative && age < const Duration(hours: 24)) yield reading;
+      if (!reading.expiredAt(DateTime.now())) yield reading;
     }
   }
 

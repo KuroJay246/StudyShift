@@ -35,7 +35,7 @@ class _WeatherService extends OpenMeteoWeatherService {
   }
 
   @override
-  Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
+  Future<WeatherSnapshot> currentWeather(WeatherPlace place, {ForecastRequest? request}) async {
     forecasts++;
     if (failForecast) throw StateError('Forecast unavailable');
     return WeatherSnapshot(
@@ -56,7 +56,7 @@ class _DelayedFirstForecast extends _WeatherService {
   final release = Completer<void>();
 
   @override
-  Future<WeatherSnapshot> currentWeather(WeatherPlace place) async {
+  Future<WeatherSnapshot> currentWeather(WeatherPlace place, {ForecastRequest? request}) async {
     final first = forecasts == 0;
     final forecast = await super.currentWeather(place);
     if (!first) return forecast;
@@ -99,6 +99,7 @@ class _FollowVisits extends WeatherRepository {
     bool Function()? isForeground,
     bool Function()? isCurrent,
     void Function()? onLocated,
+    ForecastRequest? request,
   }) async {
     visits.add(isForeground!);
     return null;
@@ -107,6 +108,52 @@ class _FollowVisits extends WeatherRepository {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
+  });
+
+  testWidgets('fixed weather waits for foreground before fetching once', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final prefs = PreferencesRepository(database);
+    await prefs.setWeatherEnabled(true);
+    await prefs.setWeatherLocation(jsonEncode(encodeWeatherPlace(
+      const WeatherPlace(name: 'Lake', label: 'Lake', latitude: 46, longitude: 12),
+    )));
+    final service = _WeatherService();
+    final container = ProviderContainer(overrides: [
+      scheduleDatabaseProvider.overrideWithValue(database),
+      openMeteoWeatherServiceProvider.overrideWithValue(service),
+    ]);
+    addTearDown(container.dispose);
+    final transition = tester.binding.handleAppLifecycleStateChanged;
+    transition(AppLifecycleState.inactive);
+    transition(AppLifecycleState.hidden);
+    transition(AppLifecycleState.paused);
+    container.listen(weatherReadingProvider, (_, _) {});
+    await tester.pump();
+    expect(await container.read(weatherReadingProvider.future), isNull);
+    expect(service.forecasts, 0);
+    transition(AppLifecycleState.hidden);
+    transition(AppLifecycleState.inactive);
+    transition(AppLifecycleState.resumed);
+    await tester.pump(Duration.zero);
+    final reading = await container.read(weatherReadingProvider.future);
+    expect(reading?.place.name, 'Lake');
+    expect(service.forecasts, 1);
+    service.failForecast = true;
+    final cached = await container.refresh(weatherReadingProvider.future);
+    expect(cached?.isCached, isTrue);
+    service.failForecast = false;
+    await tester.pump(const Duration(hours: 6));
+    await tester.pump(Duration.zero);
+    expect((await container.read(weatherReadingProvider.future))?.isCached, isFalse);
+    expect(service.forecasts, 3);
+  });
 
   testWidgets('forecast deadline retires a late result before cache write', (
     tester,
@@ -164,7 +211,7 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    container.listen(weatherReadingProvider, (_, _) {});
+    final visit = container.listen(weatherReadingProvider, (_, _) {});
     await tester.pump(Duration.zero);
     expect(service.forecasts, 1);
     final fresh = await container.refresh(weatherReadingProvider.future);
@@ -176,6 +223,10 @@ void main() {
     await tester.pump(Duration.zero);
     expect(offline!.isCached, isTrue);
     expect(offline.snapshot.temperatureC, 29.8);
+    visit.close();
+    await tester.pump(Duration.zero);
+    await tester.pump(const Duration(hours: 6));
+    expect(service.forecasts, 3, reason: 'Leaving cancels the expiry timer.');
   });
 
   testWidgets('Follow callbacks retire across resume and disposal', (tester) async {
@@ -453,6 +504,13 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.textContaining('Choose a place manually'), findsOneWidget);
     expect(find.text('Search for a place'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Retry'), 140,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Use location'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
     expect(service.forecasts, 0);
     expect(
       (await PreferencesRepository(database).load()).weatherLocationJson,
@@ -609,7 +667,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('More details'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Wind speed'));
+    await Scrollable.ensureVisible(
+      tester.element(find.widgetWithText(SwitchListTile, 'Wind speed')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(SwitchListTile, 'Wind speed'));
     await tester.pumpAndSettle();
 
@@ -702,7 +764,7 @@ void main() {
     });
     await tester.binding.setSurfaceSize(const Size(320, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final now = DateTime(2034, 1, 1, 22);
+    final now = DateTime.utc(2034, 1, 1, 22);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -743,7 +805,7 @@ void main() {
                 .copyWith(textScaler: const TextScaler.linear(2)),
             child: child!,
           ),
-          home: const WeatherSettingsPage(),
+          home: WeatherSettingsPage(clock: () => now),
         ),
       ),
     );
@@ -793,7 +855,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView), const Offset(0, -2000));
+    await tester.scrollUntilVisible(
+      find.textContaining('Forecasts are informational'),
+      320,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
 
     final disclaimer = find.textContaining('Forecasts are informational');
@@ -1193,10 +1259,15 @@ void main() {
     await tester.pump();
     expect(locationRequests, 3);
     final before = service.forecasts;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    final transition = tester.binding.handleAppLifecycleStateChanged;
+    transition(AppLifecycleState.inactive);
+    transition(AppLifecycleState.hidden);
+    transition(AppLifecycleState.paused);
     lateFix.complete({'latitude': 12.0, 'longitude': 1.0, 'areaName': 'Late'});
     await tester.pump(const Duration(milliseconds: 50));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    transition(AppLifecycleState.hidden);
+    transition(AppLifecycleState.inactive);
+    transition(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     final after = await PreferencesRepository(database).load();
     expect(after.weatherLocationJson, moved.weatherLocationJson);

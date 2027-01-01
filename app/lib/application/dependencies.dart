@@ -158,15 +158,15 @@ final weatherReadingProvider = FutureProvider.autoDispose<WeatherReading?>((
   );
   if (!ref.mounted || !query.enabled) return null;
   ref.read(weatherFixReadyProvider.notifier).setReady(false);
-  var currentRequest = true;
-  ref.onDispose(() => currentRequest = false);
+  final transport = ForecastRequest();
+  ref.onDispose(transport.cancel);
   // The native and HTTP layers also have shorter individual deadlines.
   // Expire ownership if a dependency never returns, including during a save.
   Future<WeatherReading?> bounded(Future<WeatherReading?> request) =>
       request.timeout(
         const Duration(seconds: 30),
         onTimeout: () {
-          currentRequest = false;
+          transport.cancel();
           throw const WeatherUnavailableException();
         },
       );
@@ -182,7 +182,10 @@ final weatherReadingProvider = FutureProvider.autoDispose<WeatherReading?>((
     // after resume but before Riverpod has rebuilt the provider.
     var currentVisit = true;
     final listener = AppLifecycleListener(
-      onInactive: () => currentVisit = false,
+      onInactive: () {
+        currentVisit = false;
+        transport.cancel();
+      },
       onResume: () => ref.invalidateSelf(asReload: true),
     );
     ref.onDispose(() {
@@ -194,10 +197,11 @@ final weatherReadingProvider = FutureProvider.autoDispose<WeatherReading?>((
           .read(weatherRepositoryProvider)
           .load(
             preferences,
+            request: transport,
             onLocated: () =>
                 ref.read(weatherFixReadyProvider.notifier).setReady(true),
             isForeground: () =>
-                currentRequest &&
+                !transport.cancelled &&
                 currentVisit &&
                 ref.mounted &&
                 WidgetsBinding.instance.lifecycleState ==
@@ -205,11 +209,49 @@ final weatherReadingProvider = FutureProvider.autoDispose<WeatherReading?>((
           ),
     );
   }
-  return bounded(
-    ref
-        .read(weatherRepositoryProvider)
-        .load(preferences, isCurrent: () => currentRequest && ref.mounted),
+  // Interrupt only unfinished fixed-place reads. A brief interruption must
+  // not force another forecast after a successful fetch.
+  var loading = true;
+  WeatherReading? fixedReading;
+  final lifecycle = AppLifecycleListener(
+    onInactive: () {
+      if (loading) transport.cancel();
+    },
+    onResume: () {
+      if (transport.cancelled || fixedReading?.expiredAt(DateTime.now()) == true) {
+        ref.invalidateSelf(asReload: true);
+      }
+    },
   );
+  ref.onDispose(lifecycle.dispose);
+  if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+    transport.cancel();
+    return null;
+  }
+  try {
+    final reading = await bounded(
+      ref.read(weatherRepositoryProvider).load(
+        preferences, request: transport,
+        isCurrent: () => !transport.cancelled && ref.mounted,
+      ),
+    );
+    if (reading == null || !ref.mounted || transport.cancelled) return null;
+    fixedReading = reading;
+    if (reading.isCached) {
+      // A cache hit just before expiration cannot stay on screen indefinitely.
+      final remaining = reading.fetchedAt
+          .add(WeatherReading.maximumAge)
+          .difference(DateTime.now());
+      if (remaining <= Duration.zero) throw const WeatherUnavailableException();
+      final expiry = Timer(remaining, () {
+        if (ref.mounted) ref.invalidateSelf(asReload: true);
+      });
+      ref.onDispose(expiry.cancel);
+    }
+    return reading;
+  } finally {
+    loading = false;
+  }
   // A denied location must wait for a new foreground refresh, not backoff retries.
 }, retry: (_, _) => null);
 

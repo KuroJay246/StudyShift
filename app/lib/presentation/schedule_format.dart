@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/preferences_repository.dart';
+import '../data/weather_repository.dart';
 import '../domain/schedule.dart';
 
 String? workListCode(ScheduleItem item, String title) =>
@@ -29,6 +30,42 @@ String formatMinute(int minute, {required bool use24Hour}) {
   return use24Hour
       ? '$hour:$minutes'
       : '$hour:$minutes ${time.period == DayPeriod.am ? 'AM' : 'PM'}';
+}
+
+List<String> weatherMetrics(
+  WeatherReading reading,
+  AppPreferences preferences, {
+  required bool use24Hour,
+  bool expanded = false,
+}) {
+  final weather = reading.snapshot;
+  final direction = weather.windDirection;
+  final humidity = weather.humidity;
+  final uv = weather.uvIndex;
+  final fetched = reading.fetchedAt.toLocal();
+  String time(DateTime value) =>
+      formatMinute(value.hour * 60 + value.minute, use24Hour: use24Hour);
+  return [
+    if (preferences.showWeatherFeelsLike && !expanded)
+      'Feels like ${weather.apparentTemperatureC.round()}°C',
+    if ((expanded || preferences.showWeatherRainChance) &&
+        weather.precipitationProbability != null)
+      'Rain ${weather.precipitationProbability}%',
+    if (expanded || preferences.showWeatherWindSpeed)
+      'Wind ${weather.windSpeedKmh.round()} km/h',
+    if ((expanded || preferences.showWeatherWindDirection) && direction != null)
+      'Wind from ${direction.round()}°',
+    if ((expanded || preferences.showWeatherHumidity) && humidity != null)
+      'Humidity ${humidity.round()}%',
+    if ((expanded || preferences.showWeatherUvIndex) && uv != null)
+      'UV index ${uv.toStringAsFixed(1)}',
+    if ((expanded || preferences.showWeatherSunriseSunset) && weather.sunrise != null)
+      'Sunrise ${time(weather.sunrise!)}',
+    if ((expanded || preferences.showWeatherSunriseSunset) && weather.sunset != null)
+      'Sunset ${time(weather.sunset!)}',
+    if (preferences.showWeatherLastUpdated && !reading.isCached && !expanded)
+      'Updated ${time(fetched)}',
+  ];
 }
 
 String formatForecastTimestamp(

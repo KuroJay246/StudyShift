@@ -16,16 +16,21 @@ void main() {
   final currentOverrides = <String, Object?>{};
   final hourlyOverrides = <String, Object?>{};
   final requests = <HttpRequest>[];
+  var unavailable = 0;
 
   setUp(() async {
     requests.clear();
+    unavailable = 0;
     currentOverrides.clear();
     hourlyOverrides.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
       requests.add(request);
       request.response.headers.contentType = ContentType.json;
-      if (request.uri.path == '/geocoding') {
+      if (unavailable > 0) {
+        unavailable--;
+        request.response.statusCode = 503;
+      } else if (request.uri.path == '/geocoding') {
         request.response.write(
           jsonEncode({
             'results': [
@@ -53,6 +58,8 @@ void main() {
             'current': {
               'time': '2026-11-14T12:15',
               'temperature_2m': 29.4,
+              'relative_humidity_2m': 79,
+              'wind_direction_10m': 95,
               'apparent_temperature': 32.1,
               'precipitation': 0.0,
               'wind_speed_10m': 18.2,
@@ -67,6 +74,7 @@ void main() {
                 '2026-11-14T14:00',
               ],
               'precipitation_probability': [20, 45, 0],
+              'uv_index': [4.2, 3.1, 2.5],
               'temperature_2m': [29.0, 30.5, 28.2],
               'weather_code': [2, 3, 61],
               'is_day': [1, 1, 1],
@@ -74,6 +82,10 @@ void main() {
               ...hourlyOverrides,
             },
             'daily': {
+              'time': ['2026-11-14', '2026-11-15'],
+              'temperature_2m_max': [28.2, 29.7],
+              'temperature_2m_min': [20, 22],
+              'weather_code': [1, 2],
               'sunrise': ['2026-11-14T05:52'],
               'sunset': ['2026-11-14T17:30'],
             },
@@ -123,6 +135,27 @@ void main() {
       expect(cached.upcomingAt(DateTime.utc(2026, 11, 14, 19)), isEmpty);
     },
   );
+
+  test('service retries a transient outage once within one deadline', () async {
+    unavailable = 1;
+    expect((await service.currentWeather(syntheticPlace)).humidity, 79);
+    expect(requests, hasLength(2));
+    unavailable = 3;
+    await expectLater(service.currentWeather(syntheticPlace), throwsStateError);
+    expect(requests, hasLength(4));
+  });
+
+  test('forecast metrics survive cache with area sunrise and sunset', () async {
+    final live = await service.currentWeather(syntheticPlace);
+    final cached = WeatherSnapshot.fromJson(live.toJson());
+    expect(cached.uvIndex, 4.2);
+    expect(cached.humidity, 79);
+    expect(cached.windDirection, 95);
+    expect(cached.dailyForecast.last.highC, 29.7);
+    expect(cached.daylightAt(DateTime.utc(2026, 11, 14, 10, 51)), false);
+    expect(cached.daylightAt(DateTime.utc(2026, 11, 14, 10, 52)), true);
+    expect(cached.daylightAt(DateTime.utc(2026, 11, 14, 22, 30)), false);
+  });
 
   test('weather uses local time to select the current rain chance', () async {
     final place = WeatherPlace(
