@@ -3093,7 +3093,7 @@ class RosterGridImportParser {
     List<OcrTextToken> observations,
     (double, double) bounds,
   ) {
-    if (observations.length < 3) return observations;
+    if (observations.length < 2) return observations;
     final printed = observations.where((t) =>
         t.source == RecognitionSource.pdfText &&
         t.geometryOrigin == RecognitionGeometryOrigin.pdfCharacterBounds);
@@ -3105,7 +3105,27 @@ class RosterGridImportParser {
         (t.source == RecognitionSource.fullPageOcr ||
             t.source == RecognitionSource.regionOcr) &&
         t.geometryOrigin == RecognitionGeometryOrigin.ocrElementBounds;
-    final readings = <OcrTextToken>[];
+    // The PDF merge nests an exact visual match under the printed token.
+    // A phrase match, loose punctuation or a displaced box is not proof of
+    // this particular code. Never discard the original observations.
+    if (code.hasUndecodableCorroboratingEvidence) return observations;
+    final expected = code.text.trim().toUpperCase();
+    var matched = false;
+    for (final other in code.corroboratingObservations) {
+      if (!other.isOcr ||
+          other.geometryOrigin != RecognitionGeometryOrigin.ocrElementBounds ||
+          other.text.trim().toUpperCase() != expected ||
+          other.page != code.page ||
+          other.left < bounds.$1 ||
+          other.right > bounds.$2 ||
+          other.left > code.centerX ||
+          other.right < code.centerX ||
+          other.top > code.centerY ||
+          other.bottom < code.centerY) {
+        return observations;
+      }
+      matched = true;
+    }
     for (final t in observations) {
       if (identical(t, code)) continue;
       if (!scan(t)) return observations;
@@ -3120,12 +3140,12 @@ class RosterGridImportParser {
       }
       if (!contained(t) ||
           !_overlappingObservationBounds(code, t) ||
-          value.toUpperCase() != code.text.trim().toUpperCase()) {
+          value.toUpperCase() != expected) {
         return observations;
       }
-      readings.add(t);
+      matched = true;
     }
-    return readings.isEmpty ? observations : [code];
+    return matched ? [code] : observations;
   }
 
   _CellTextResolution _resolveCellObservations(

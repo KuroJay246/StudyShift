@@ -3292,6 +3292,64 @@ void main() {
     expect(result.candidates.single.rows.first.cells.first.isAmbiguous, isTrue);
   });
 
+  test('nested scan agreement filters only regional grid artifacts', () {
+    RosterGridCell read({
+      String nested = 'a1',
+      int page = 0,
+      double left = .18,
+      String region = 'mixed=columns',
+      bool conflict = false,
+    }) {
+      final evidence = RecognitionObservationEvidence(
+        text: nested,
+        left: left,
+        right: left + .04,
+        top: .20,
+        bottom: .22,
+        page: page,
+        source: RecognitionSource.fullPageOcr,
+        geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+        confidence: .98,
+      );
+      return parser.detect([
+        for (final t in _sampleGrid())
+          if (t.text != 'A1' || t.top != .20) t,
+        OcrTextToken(
+          text: 'A1',
+          left: .18, right: .22, top: .20, bottom: .22,
+          source: RecognitionSource.pdfText,
+          geometryOrigin: RecognitionGeometryOrigin.pdfCharacterBounds,
+          corroboratingObservations: [evidence],
+        ),
+        OcrTextToken(
+          text: region,
+          left: .005, right: .395, top: .20, bottom: .22,
+          source: RecognitionSource.regionOcr,
+          geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+        ),
+        if (conflict)
+          const OcrTextToken(
+            text: 'A2',
+            left: .18, right: .22, top: .20, bottom: .22,
+            source: RecognitionSource.regionOcr,
+            geometryOrigin: RecognitionGeometryOrigin.ocrElementBounds,
+          ),
+      ]).candidates.single.rows.first.cells.first;
+    }
+
+    final agreed = read();
+    expect(agreed.resolvedReading, 'A1');
+    expect(agreed.observations, hasLength(2));
+    expect(agreed.observations.expand((t) => t.corroboratingObservations)
+        .single.text, 'a1');
+    expect(read(nested: 'A-1').resolvedReading, isNull);
+    expect(read(nested: 'A2').resolvedReading, isNull);
+    expect(read(page: 1).resolvedReading, isNull);
+    expect(read(left: .24).resolvedReading, isNull);
+    expect(read(conflict: true).resolvedReading, isNull);
+    expect(read(region: 'B2').resolvedReading, isNull);
+  });
+
   test('corroborated printed codes ignore grid rules but keep conflicting scans', () {
     OcrTextToken token(String value, double left, double right,
         [RecognitionSource source = RecognitionSource.pdfText]) =>
