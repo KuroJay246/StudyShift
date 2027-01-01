@@ -138,7 +138,7 @@ Future<void> showScheduleDetails(
   ),
 );
 
-class _ScheduleDetailsPage extends ConsumerWidget {
+class _ScheduleDetailsPage extends ConsumerStatefulWidget {
   const _ScheduleDetailsPage({
     required this.item,
     this.occurrenceDate,
@@ -147,6 +147,18 @@ class _ScheduleDetailsPage extends ConsumerWidget {
   final ScheduleItem item;
   final CivilDate? occurrenceDate;
   final DateTime Function()? clock;
+
+  @override
+  ConsumerState<_ScheduleDetailsPage> createState() => _ScheduleDetailsPageState();
+}
+
+class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
+  ScheduleItem get item => widget.item;
+  CivilDate? get occurrenceDate => widget.occurrenceDate;
+  DateTime Function()? get clock => widget.clock;
+
+  // The footer and More actions share the same in-flight occurrence command.
+  bool _changingShift = false;
 
   Future<void> _editOvertimeHours(
     BuildContext context,
@@ -343,6 +355,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     CivilDate occurrenceDate,
     WorkSession? workSession,
   ) async {
+    if (_changingShift) return;
+    setState(() => _changingShift = true);
     final recordsOvertime = sourceItem.workCategory == WorkCategory.shift;
     final recordsFinishTime =
         recordsOvertime || sourceItem.workCategory == WorkCategory.callOut;
@@ -386,7 +400,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
           );
         }
       }
-      if (!context.mounted) return;
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -402,6 +416,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
           SnackBar(content: Text('Could not save shift wrap-up: $error')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _changingShift = false);
     }
   }
 
@@ -412,6 +428,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     CivilDate occurrenceDate, {
     required bool use24Hour,
   }) async {
+    if (_changingShift) return;
+    setState(() => _changingShift = true);
     try {
       final resolved = ref.read(scheduleQueriesProvider).resolveOccurrence(
         EventOccurrence(item: shift, date: occurrenceDate),
@@ -505,6 +523,8 @@ class _ScheduleDetailsPage extends ConsumerWidget {
           SnackBar(content: Text(message)),
         );
       }
+    } finally {
+      if (mounted) setState(() => _changingShift = false);
     }
   }
 
@@ -804,7 +824,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final savedItems = ref.watch(scheduleItemsProvider).asData?.value;
     var detailItem = item;
     for (final savedItem in savedItems ?? const <ScheduleItem>[]) {
@@ -1182,6 +1202,14 @@ class _ScheduleDetailsPage extends ConsumerWidget {
     // Keep shift actions in one adaptive, persistent footer. Action priority is
     // derived from the saved occurrence/session state, never viewport height.
     final showShiftActionBar = isTrackedShift;
+    final canMarkComplete = isTrackedShift &&
+        hoursReady &&
+        !_changingShift &&
+        !workSessionsSnapshot.isLoading &&
+        !adjustmentsSnapshot.isLoading &&
+        workSession == null &&
+        canFinishShift &&
+        !occurrenceCompleted;
     final isTrackedWork =
         isTrackedShift ||
         (detailItem.kind == ScheduleKind.work &&
@@ -1471,10 +1499,7 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                           )
                         : null,
                     finishBeforeTracking:
-                        showShiftActionBar &&
-                            workSession == null &&
-                            canFinishShift &&
-                            !occurrenceCompleted
+                        canMarkComplete
                         ? () => _finishShift(
                             context,
                             ref,
@@ -1585,7 +1610,13 @@ class _ScheduleDetailsPage extends ConsumerWidget {
                   StudyShiftSpacing.pageMargin,
                   StudyShiftSpacing.x2,
                 ),
-                child: _ShiftContextualActionBar(
+                child: _changingShift
+                    ? const FilledButton(
+                        onPressed: null,
+                        child: Text('Saving shift…'),
+                      )
+                    : _ShiftContextualActionBar(
+                  canMarkComplete: canMarkComplete,
                   item: detailItem,
                   scheduledNow: activeInterval != null,
                   workSession: workSession,
@@ -3120,6 +3151,7 @@ class _ShiftContextualActionBar extends StatelessWidget {
     required this.onRetrySessionState,
     required this.occurrenceCompleted,
     required this.canFinishShift,
+    required this.canMarkComplete,
     required this.finishActionLabel,
     required this.correctedFinish,
     required this.onStart,
@@ -3139,6 +3171,7 @@ class _ShiftContextualActionBar extends StatelessWidget {
   final VoidCallback onRetrySessionState;
   final bool occurrenceCompleted;
   final bool canFinishShift;
+  final bool canMarkComplete;
   final String finishActionLabel;
   final DateTime? correctedFinish;
   final VoidCallback? onStart;
@@ -3229,7 +3262,8 @@ class _ShiftContextualActionBar extends StatelessWidget {
         label: const Text('Edit'),
       );
     } else {
-      primary = FilledButton.icon(
+      final start = canMarkComplete ? FilledButton.tonalIcon : FilledButton.icon;
+      primary = start(
         key: const ValueKey('work-session-start'),
         onPressed: onStart,
         icon: const Icon(Icons.play_circle_outline_rounded),
@@ -3243,7 +3277,32 @@ class _ShiftContextualActionBar extends StatelessWidget {
       );
     }
 
-    return Row(
+    Widget? completion;
+    if (canMarkComplete && !anotherShiftIsActive) {
+      final button = FilledButton.icon(
+        key: const ValueKey('schedule-details-mark-complete'),
+        onPressed: onFinish,
+        icon: const Icon(Icons.check_circle_outline_rounded),
+        label: const Text('Mark complete'),
+      );
+      if (onStart == null) {
+        secondary = OutlinedButton.icon(
+          key: const ValueKey('schedule-details-edit'),
+          onPressed: onEdit,
+          icon: const Icon(Icons.edit_outlined),
+          label: const Text('Edit'),
+        );
+        primary = button;
+      } else {
+        completion = button;
+      }
+    }
+    // Keep the actions in one row on wide screens. Reserve enough width
+    // for the longest label after system text scaling.
+    final wide = completion != null &&
+        MediaQuery.sizeOf(context).width >=
+            600 * MediaQuery.textScalerOf(context).scale(14) / 14;
+    final controls = Row(
       children: [
         if (secondary != null) ...[
           Expanded(
@@ -3259,6 +3318,28 @@ class _ShiftContextualActionBar extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: 52),
             child: primary,
           ),
+        ),
+        if (wide) ...[
+          const SizedBox(width: StudyShiftSpacing.x1),
+          Expanded(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
+              child: completion,
+            ),
+          ),
+        ],
+      ],
+    );
+    if (completion == null || wide) return controls;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        controls,
+        const SizedBox(height: StudyShiftSpacing.x1),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: completion,
         ),
       ],
     );

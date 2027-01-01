@@ -8150,7 +8150,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     ...rosterCounts,
                 ].join(' · '),
                 initiallyExpanded:
-                    pendingRosterReviewCount <= 2 && _notices.length <= 2,
+                    (pendingRosterReviewCount <= 2 ||
+                        (pendingRosterReviewCount <= 5 &&
+                            _unresolvedRosterCells.any((cell) =>
+                                !cell.isResolved &&
+                                _printedShift(_printedCode(cell)) != null))) &&
+                    _notices.length <= 2,
                 children: [
                   if (_rows.any((row) => row.ambiguousMatch))
                     const ListTile(
@@ -8717,7 +8722,19 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                         review.correctedCode == null ||
                         review.rawCode.trim().toUpperCase() !=
                             review.correctedCode!.trim().toUpperCase())
-                      Text(rawLabel),
+                      if (printedShift != null && !review.isResolved) ...[
+                        Text(
+                          printedShift.timeWindows
+                              .map((w) => _formatLegendWindow(context, w))
+                              .join(' / '),
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        if (printedShift.assignmentDetails.trim().isNotEmpty)
+                          Text(printedShift.assignmentDetails.trim()),
+                        const SizedBox(height: 4),
+                        Text(rawLabel, style: Theme.of(context).textTheme.bodySmall),
+                      ] else
+                        Text(rawLabel),
                     if (review.visualReviewRequired &&
                         !review.visualReviewConfirmed &&
                         !review.excluded) ...[
@@ -8746,7 +8763,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                   if (printedShift != null &&
                       review.correctedCode == null &&
                       !review.excluded)
-                    TextButton(
+                    FilledButton.tonal(
                       key: ValueKey('confirm-pdf-shift-$index'),
                       onPressed: _loading || _saving
                           ? null
@@ -8755,14 +8772,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                               reviewedPdfCode: pdfCode,
                               printedShift: printedShift,
                             ),
-                      child: Text([
-                        'Confirm PDF shift $pdfCode',
-                        printedShift.timeWindows
-                            .map((w) => _formatLegendWindow(context, w))
-                            .join(' / '),
-                        if (printedShift.assignmentDetails.trim().isNotEmpty)
-                          printedShift.assignmentDetails.trim(),
-                      ].join(' · ')),
+                      child: Text('Confirm PDF shift $pdfCode'),
                     ),
                   if (pdfCode != null &&
                       review.correctedCode == null &&

@@ -229,6 +229,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('Start shift'), findsNothing);
+    expect(find.text('Mark complete'), findsNothing);
 
     sessions.add([
       WorkSession(
@@ -385,6 +386,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Finish shift'), findsOneWidget);
     expect(find.text('Start shift'), findsNothing);
+    expect(find.text('Mark complete'), findsNothing);
     expect(find.byKey(const ValueKey('work-session-start')), findsNothing);
     await _scrollToDetailActions(tester);
     expect(find.text('Edit'), findsNothing);
@@ -1159,6 +1161,7 @@ void main() {
     expect(find.text('4h'), findsOneWidget);
     expect(find.textContaining('Actual time worked'), findsNothing);
     expect(find.text('Finish call-out'), findsNothing);
+    expect(find.text('Mark complete').hitTestable(), findsOneWidget);
     expect(find.text('Finish shift'), findsNothing);
     expect(find.text('Add overtime hours'), findsNothing);
     await _openDetailMoreActions(tester);
@@ -1491,6 +1494,7 @@ void main() {
     );
     expect(find.text('Start shift'), findsNothing);
     expect(find.text('Record start'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Mark complete').hitTestable(), findsOneWidget);
     expect(find.byKey(const ValueKey('work-session-start')), findsOneWidget);
     expect(await WorkSessionRepository(database).getAll(), isEmpty);
     expect(
@@ -3007,6 +3011,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Upcoming'), findsOneWidget);
+    expect(find.text('Mark complete'), findsNothing);
     expect(find.text('Start shift'), findsOneWidget);
     expect(find.byKey(const ValueKey('work-session-start')), findsOneWidget);
     await _scrollToDetailActions(tester);
@@ -3426,7 +3431,13 @@ void main() {
     await tester.tap(find.text('Open recurring shift'));
     await tester.pumpAndSettle();
     expect(find.text('Past'), findsOneWidget);
-    await _tapDetailAction(tester, 'Finish shift');
+    final complete = find.widgetWithText(FilledButton, 'Mark complete');
+    expect(complete.hitTestable(), findsOneWidget);
+    await tester.tap(complete);
+    await tester.tap(complete);
+    await tester.pumpAndSettle();
+    expect(await WorkSessionRepository(database).getAll(), isEmpty);
+    expect((await repository.getItems()).single.actualIntervals, isNull);
     expect(find.text('Shift wrap-up'), findsNothing);
 
     expect((await repository.getItems()).single.isCompleted, isFalse);
@@ -4136,6 +4147,8 @@ Future<void> _openDetailMoreActions(WidgetTester tester) async {
   final moreAction = find.byKey(
     const ValueKey('schedule-details-more-actions'),
   );
+  // The action card's LayoutBuilder runs only once the sliver is in range.
+  if (moreAction.evaluate().isEmpty) await _scrollToDetailActions(tester);
   await tester.ensureVisible(moreAction);
   await tester.pumpAndSettle();
   await tester.tap(moreAction);
