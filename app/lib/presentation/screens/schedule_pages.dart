@@ -4885,7 +4885,7 @@ class _TodayEmptyState extends StatelessWidget {
       ),
       ScheduleMode.personalPlanner => ('Make a plan for this day.', 'Add plan'),
       ScheduleMode.workAndSchool => (
-        'Add a shift, class, or plan when you’re ready.',
+        'Add a shift, class, assignment or exam.',
         'Add event',
       ),
     };

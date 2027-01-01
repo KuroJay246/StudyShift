@@ -1192,7 +1192,7 @@ void main() {
     expect(find.text('Nothing scheduled yet'), findsNothing);
     expect(find.text(emptyTitle), findsOneWidget);
     expect(
-      find.text('Add a shift, class, or plan when you’re ready.'),
+      find.text('Add a shift, class, assignment or exam.'),
       findsOneWidget,
     );
     expect(find.byType(NavigationRail), findsOneWidget);
