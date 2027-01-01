@@ -384,6 +384,7 @@ class ScheduleRepository {
     WorkOccurrenceCoworkers update, {
     List<RosterAssociation>? proposed,
     List<RosterAssociation>? reviewed,
+    Map<(String, CivilDate), List<String>?>? reviewedEventNames,
   }) async {
     final table = database.workOccurrenceCoworkerRows;
     final date = update.occurrenceDate.toString();
@@ -406,6 +407,22 @@ class ScheduleRepository {
       throw const FormatException(
         'This date has a previous roster list. Keep the original shift and review the new entry separately.',
       );
+    }
+    // A full event replacement may also write a dated staff list. The
+    // schedule snapshot alone cannot authorize replacing independent edits.
+    // Replaying an unchanged list or backfilling a missing link is safe.
+    if (reviewedEventNames != null) {
+      final key = (update.shiftItemId, update.occurrenceDate);
+      final seen = reviewedEventNames[key];
+      final stale = reviewedEventNames.containsKey(key)
+          ? jsonEncode(payload?.names) != jsonEncode(seen)
+          : payload != null &&
+                jsonEncode(payload.names) != jsonEncode(update.coworkers);
+      if (stale) {
+        throw const FormatException(
+          'Coworkers changed after review. Preview the roster again before saving.',
+        );
+      }
     }
     final existing = payload?.associations ?? const <RosterAssociation>[];
     final next =
@@ -1236,6 +1253,9 @@ class ScheduleRepository {
             ),
             proposed: rosterAssociations[key],
             reviewed: reviewedAssociations[key],
+            reviewedEventNames: reviewedItems == null
+                ? null
+                : reviewedOccurrenceNames ?? const {},
           );
         } else if (rosterAssociations[(item.id, item.startDate)]?.isNotEmpty ==
             true) {

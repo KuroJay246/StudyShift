@@ -164,6 +164,48 @@ void main() {
     expect((await repository.getItems()).single.coworkers, ['A', 'B', 'D']);
   });
 
+  test('full event reimport protects a later dated staffing revision', () async {
+    const id = 'roster-ocr-revised';
+    final original = shift(id).copyWith(coworkers: ['First']);
+    await repository.save(original);
+    final reviewed = (await repository.getItems()).singleWhere((e) => e.id == id);
+    final links = WorkOccurrenceCoworkerRepository(database);
+    await repository.updateCoworkersAtomically(
+      const [],
+      occurrenceUpdates: [
+        WorkOccurrenceCoworkers(
+          shiftItemId: id,
+          occurrenceDate: date,
+          rosterCode: 'DA',
+          coworkers: ['First', 'Later'],
+        ),
+      ],
+    );
+
+    Future<ScheduleImportResult> revise(List<String>? seen) =>
+        repository.applyRosterImport(
+          eventItems: [
+            shift('other'),
+            reviewed.copyWith(coworkers: ['First', 'Incoming']),
+          ],
+          reviewedItems: {'other': null, id: reviewed},
+          reviewedOccurrenceNames: {(id, date): ?seen},
+          coworkerUpdates: const [],
+          replaceExisting: true,
+        );
+
+    await expectLater(revise(['First']), throwsFormatException);
+    await expectLater(revise(null), throwsFormatException);
+    expect((await links.getAll()).single.coworkers, ['First', 'Later']);
+    expect(
+      (await repository.getItems()).map((e) => e.id),
+      isNot(contains('other')),
+    );
+    final accepted = await revise(['First', 'Later']);
+    expect(accepted.replaced, 1);
+    expect((await links.getAll()).single.coworkers, ['First', 'Incoming']);
+  });
+
   test('independent dated edits require fresh coworker review', () async {
     final original = (await repository.getItems()).single;
     final links = WorkOccurrenceCoworkerRepository(database);
