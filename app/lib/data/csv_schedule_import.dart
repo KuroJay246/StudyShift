@@ -8,6 +8,8 @@ import '../domain/schedule.dart';
 import 'roster_grid_import.dart';
 import 'schedule_import_models.dart';
 
+part 'weekly_grid_import.dart';
+
 class EmployeeImportChoice {
   const EmployeeImportChoice({
     required this.name,
@@ -50,6 +52,9 @@ class CsvScheduleImportParser {
       throw const FormatException('The selected CSV file is empty.');
     }
     final records = _parseRecords(source);
+    if (records.isNotEmpty && isWeeklyClassGrid(records.first.fields)) {
+      return const RosterGridDetection([]);
+    }
     final rows = records.map((record) => record.fields).toList();
     final columns = rows.fold<int>(
       0,
@@ -302,6 +307,9 @@ class CsvScheduleImportParser {
     final records = _parseRecords(source);
     if (records.isEmpty) {
       throw const FormatException('This CSV file has no header row.');
+    }
+    if (headerMapping == null && isWeeklyClassGrid(records.first.fields)) {
+      return _weeklyClasses(records, sourceName, (importedAt ?? DateTime.now()).toUtc());
     }
     final sourceHeaders = records.first.fields
         .map((field) => field.trim().toLowerCase())
@@ -678,6 +686,7 @@ class CsvScheduleImportParser {
     if (records.isEmpty) {
       throw const FormatException('This CSV file has no header row.');
     }
+    if (isWeeklyClassGrid(records.first.fields)) return weeklyClassHeaders;
     final headers = records.first.fields.map((field) => field.trim()).toList();
     if (headers.isNotEmpty && headers[0].startsWith('\uFEFF')) {
       headers[0] = headers[0].replaceFirst('\uFEFF', '');

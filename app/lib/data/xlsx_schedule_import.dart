@@ -48,6 +48,7 @@ class XlsxScheduleImportParser {
       final rows = table.rows
           .map((row) => row.map(_cellText).toList(growable: false))
           .toList(growable: false);
+      if (isWeeklyClassGrid(rows.first)) continue;
       final matrixForParsing = rows
           .map(
             (row) => row.length >= 4
@@ -130,6 +131,16 @@ class XlsxScheduleImportParser {
       final sourceHeader = rows.first
           .map((value) => value.trim().toLowerCase())
           .toList();
+      if (headerMapping == null && isWeeklyClassGrid(sourceHeader)) {
+        final preview = await _csvParser.parse(
+          rows.map(_csvLine).join('\n'),
+          sourceName: '$sourceName · $name',
+          importedAt: importedAt,
+        );
+        proposals.addAll(preview.proposals);
+        notices.addAll(preview.notices);
+        continue;
+      }
       final header = _mappedHeaders(sourceHeader, headerMapping);
       if (header.isEmpty ||
           !header.contains('date') ||
@@ -320,7 +331,7 @@ class XlsxScheduleImportParser {
           'The worksheet header contains a blank or repeated column name.',
         );
       }
-      for (final header in headers) {
+      for (final header in isWeeklyClassGrid(headers) ? weeklyClassHeaders : headers) {
         if (!combinedHeaders.any(
           (existing) => existing.toLowerCase() == header.toLowerCase(),
         )) {
