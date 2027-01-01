@@ -466,6 +466,11 @@ internal fun todayWidgetEvents(
                 return@mapNotNull null
             }
             if (event.actualWork?.unscheduled == true) {
+                // Allow yesterday's pause to carry across midnight. Older
+                // empty pauses remain in Work, outside the Today agenda.
+                if (event.hasKnownDate && event.localDate.isBefore(today.minusDays(1)) &&
+                    event.actualWork.state == "paused" && event.actualWork.actualMinutes == 0
+                ) return@mapNotNull null
                 ScheduleWidgetEventLine(
                     event, null, null, false,
                     separateSession = !event.hasKnownDate || event.localDate != today,

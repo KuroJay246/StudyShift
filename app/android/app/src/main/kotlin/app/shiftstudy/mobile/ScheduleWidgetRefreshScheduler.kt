@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import org.json.JSONObject
+import org.json.JSONTokener
+import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.Executors
 
@@ -94,6 +96,40 @@ internal fun installedWidgetTypes(
 }
 
 internal val projectedWidgetEventLists = listOf("today", "upcoming")
+
+// A partial snapshot must not evict the last usable launcher views and
+// cancel their shared alarm. Validate the envelope before committing it.
+internal fun isPublishableWidgetSnapshot(encoded: String): Boolean = runCatching {
+    val input = JSONTokener(encoded)
+    val root = input.nextValue() as? JSONObject ?: return false
+    if (input.nextClean().code != 0) return false
+    acceptsWidgetSnapshot(
+        root.opt("schemaVersion"),
+        root.opt("generatedAtUtc"),
+        root.opt("localDate"),
+        root.opt("throughDate"),
+    ) { root.optJSONArray(it) != null }
+}.getOrDefault(false)
+
+internal fun acceptsWidgetSnapshot(
+    schema: Any?,
+    generated: Any?,
+    start: Any?,
+    end: Any?,
+    hasArray: (String) -> Boolean,
+): Boolean {
+    if (schema !is Int || !isSupportedWidgetSnapshotSchema(schema) ||
+        generated !is String || start !is String || end !is String
+    ) return false
+    // Do not order publications by wall clock. The app reserves generation
+    // before reading, and device time can legitimately move backwards.
+    val usable = runCatching {
+        Instant.parse(generated)
+        !LocalDate.parse(end).isBefore(LocalDate.parse(start))
+    }.getOrDefault(false)
+    if (!usable || !projectedWidgetEventLists.all(hasArray)) return false
+    return schema < 8 || (hasArray("week") && hasArray("monthDays") && hasArray("actualWorkSessions"))
+}
 
 // A launcher can reject one view or remove a widget during a refresh.
 // Still attempt every independent redraw and the next scheduled boundary.

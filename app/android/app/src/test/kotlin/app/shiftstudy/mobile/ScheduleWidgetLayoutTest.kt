@@ -533,6 +533,30 @@ class ScheduleWidgetLayoutTest {
     }
 
     @Test
+    fun dormantStandalonePauseDoesNotOccupyTodaysWidget() {
+        val today = LocalDate.parse("2035-01-01")
+        val old = widgetStandaloneEvent(
+            0, WidgetActualWork(0, "paused", true), today, today.minusDays(17).toString(),
+        )
+        val shift = ScheduleWidgetEvent(
+            "current", "work", "Morning", today, false, listOf(ScheduleWidgetInterval(40, 90)),
+        )
+        fun lines(vararg events: ScheduleWidgetEvent) = todayWidgetEvents(
+            events.toList(), today, 20, 10, 100, ScheduleWidgetConfigureActivity.CONTENT_WORK, limit = 1,
+        ).map { it.event }
+        assertTrue(lines(old).isEmpty())
+        assertEquals(listOf(shift), lines(old, shift))
+        for (preserved in listOf(
+            old.copy(localDate = today.minusDays(1)),
+            old.copy(actualWork = WidgetActualWork(1, "paused", true)),
+            old.copy(actualWork = WidgetActualWork(0, "active", true)),
+            old.copy(hasKnownDate = false),
+        )) {
+            assertEquals(listOf(preserved), lines(preserved))
+        }
+    }
+
+    @Test
     fun earlierPausedSessionRemainsVisibleWithoutBecomingTodaysSecondEvent() {
         val today = LocalDate.parse("2033-02-10")
         val planned = ScheduleWidgetEvent(

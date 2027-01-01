@@ -627,8 +627,8 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "saveSnapshot" -> {
                         val snapshot = call.arguments as? String
-                        if (snapshot == null || snapshot.length > 64_000) {
-                            result.error("invalid_snapshot", "Snapshot is missing or too large.", null)
+                        if (snapshot == null || snapshot.length > 64_000 || !isPublishableWidgetSnapshot(snapshot)) {
+                            result.error("invalid_snapshot", "Snapshot is missing, incomplete or too large.", null)
                         } else {
                             val saved = getSharedPreferences("shift_study_widget", MODE_PRIVATE)
                                 .edit()
