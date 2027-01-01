@@ -3221,7 +3221,15 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       expect(find.text('Coworkers'), findsOneWidget);
       await tester.drag(find.byType(ListView), const Offset(0, -1000));
       await tester.pumpAndSettle();
-      expect(find.text('1 coworker in reviewed roster'), findsNWidgets(2));
+      for (final item in [morning, afternoon]) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey('import-coworkers-${item.id}')),
+            matching: find.text('1 coworker to add'),
+          ),
+          findsOneWidget,
+        );
+      }
       await tester.drag(find.byType(ListView), const Offset(0, -5000));
       await tester.pumpAndSettle();
       expect(find.textContaining('Found 2 saved sections'), findsNothing);
@@ -5619,6 +5627,24 @@ Taylor Reed
     await tester.pumpAndSettle();
     await tester.tap(find.text('Use in import'));
     await tester.pumpAndSettle();
+    await openImportSection(tester, 'smart-import-group-schedule');
+    final recheck = find.text('Review hours and coworkers');
+    await ensureImportListVisible(tester, recheck);
+    await tester.tap(recheck);
+    await tester.pumpAndSettle();
+    expect(find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.textContaining('Synthetic peer'),
+    ), findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(recheck, findsOneWidget);
+    expect(await ScheduleRepository(database).getItems(), isEmpty);
+    await tester.tap(recheck);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm shift'));
+    await tester.pumpAndSettle();
     final save = find.byKey(const ValueKey('smart-import-save-changes'));
     await ensureImportListVisible(tester, save);
     await tester.tap(save);
@@ -5753,8 +5779,18 @@ Taylor Reed
         sameTimeDepartments: true,
       );
       for (final department in ['病棟', '外来']) {
+        final conflict = find.ancestor(
+          of: find.textContaining(RegExp('^[0-9].* · $department' r'$')),
+          matching: find.byWidgetPredicate(
+            (widget) => switch (widget.key) {
+              ValueKey<String>(:final value) =>
+                value.startsWith('roster-legend-conflict-'),
+              _ => false,
+            },
+          ),
+        );
         expect(
-          find.textContaining(RegExp('^Q7 .* · $department' r'$')),
+          find.descendant(of: conflict, matching: find.text('Q7')),
           findsOneWidget,
         );
       }

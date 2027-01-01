@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../data/roster_grid_import.dart';
 import '../../domain/work_code_legend.dart';
 import '../../platform/local_pdf_text_extractor.dart';
+import '../design/studyshift_spacing.dart';
 
 /// A read-only projection of the selected row. The review step owns all edits.
 class RosterSourcePreview extends StatelessWidget {
@@ -57,6 +58,7 @@ class RosterSourcePreview extends StatelessWidget {
             _cell(context, local.formatMediumDate(date), row.cells[i])
           else
             ListTile(
+              contentPadding: EdgeInsets.zero,
               title: Text(local.formatMediumDate(date)),
               subtitle: const Text('Missing cell · check the original'),
             ),
@@ -84,7 +86,13 @@ class RosterSourcePreview extends StatelessWidget {
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: Text('$date · $label'),
-      subtitle: details.isEmpty ? null : Text(details.join('\n')),
+      subtitle: details.isEmpty
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: StudyShiftSpacing.x1,
+              children: [for (final detail in details) Text(detail)],
+            ),
       trailing: tokens.isEmpty ? null : const Icon(Icons.find_in_page_outlined),
       onTap: tokens.isEmpty
           ? null
@@ -109,9 +117,11 @@ class RosterSourcePreview extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleLarge,
                         ),
                         if (image != null) ...[
+                          const SizedBox(height: StudyShiftSpacing.x2),
                           Text(
                             'Page ${table.page + 1} · Pinch to zoom the outlined area',
                           ),
+                          const SizedBox(height: StudyShiftSpacing.x2),
                           FutureBuilder<Uint8List?>(
                             future: image,
                             builder: (context, snapshot) {
@@ -144,7 +154,10 @@ class RosterSourcePreview extends StatelessWidget {
                             },
                           ),
                         ],
-                        for (final token in tokens)
+                        const SizedBox(height: StudyShiftSpacing.x2),
+                        for (final (index, token) in tokens.indexed) ...[
+                          if (index > 0)
+                            const Divider(height: StudyShiftSpacing.x1),
                           ListTile(
                             contentPadding: EdgeInsets.zero,
                             title: Text(token.text),
@@ -155,6 +168,7 @@ class RosterSourcePreview extends StatelessWidget {
                               _ => 'Source reading',
                             }),
                           ),
+                        ],
                       ],
                     ),
                   ),

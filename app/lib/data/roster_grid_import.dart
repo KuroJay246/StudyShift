@@ -1732,6 +1732,7 @@ class RosterGridImportParser {
     required String zone,
     required List<WorkCodeLegend> legends,
     bool selectedCodeConfirmed = false,
+    bool Function(String)? isExplicitDayOff,
     Map<int, CivilDate> mappedDates = const {},
     List<WorkCodeLegend> conflicts = const [],
     bool automatic = false,
@@ -1905,6 +1906,21 @@ class RosterGridImportParser {
           observedCodes.putIfAbsent(personKey,()=>{}).add(otherCode);
         }
         if (other == null) {
+          // A clear day off cannot share this assignment. This is not
+          // replacement evidence and must never remove a recorded peer.
+          if (offset == 0 &&
+              isExplicitDayOff?.call(otherCode) == true &&
+              !cell.requiresVisualReview &&
+              !cell.isAmbiguous &&
+              !row.labelNeedsReview &&
+              (row.staffId != null || row.staffIdReadings.isEmpty) &&
+              (row.staffId == null ||
+                  table.rows.where((r) => r.staffId == row.staffId).length == 1) &&
+              personKey.isNotEmpty &&
+              !byCode.containsKey(otherCode) &&
+              !conflicts.any((d) => key(d.code) == otherCode)) {
+            continue;
+          }
           if (offset == 0 &&
               !(byCode[otherCode] ?? const <WorkCodeLegend>[]).any(
                 (d) => d.appliesOn(date) && nonTimedRosterCategory(d) != null,

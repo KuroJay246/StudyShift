@@ -185,23 +185,43 @@ class _CoworkerRosterImportPageState
       appBar: AppBar(title: const Text('Import coworkers')),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(16),
           children: [
             Text(
               'Match coworkers to saved shifts',
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.w700),
+              style: Theme.of(context).textTheme.headlineSmall,
             ),
             const SizedBox(height: 8),
             const Text(
-              'Use a CSV or Excel sheet with date, code and coworkers columns. StudyShift matches the date and roster code to existing shifts. This flow never creates shifts.',
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Optional employer column can distinguish employers with the same code. Unmatched and duplicate matches are shown for review and are never saved.',
+              'Match by date and roster code. This won’t create new shifts.',
             ),
             const SizedBox(height: 16),
-            OutlinedButton.icon(
+            if (_fileName == null)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'CSV or Excel columns',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      const Text('Include date, code and coworkers.'),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Add employer if more than one workplace uses the same code.',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
               onPressed: _loading || _saving ? null : _selectFile,
               icon: _loading
                   ? const SizedBox.square(
@@ -213,6 +233,15 @@ class _CoworkerRosterImportPageState
                 _loading ? 'Reading roster…' : 'Choose coworker roster file',
               ),
             ),
+            if (_fileName == null) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Unmatched and duplicate rows appear for review and won’t be saved.',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
             if (_fileName != null) ...[
               const SizedBox(height: 8),
               Text('Source: $_fileName'),

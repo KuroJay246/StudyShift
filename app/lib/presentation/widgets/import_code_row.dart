@@ -27,16 +27,22 @@ class ImportCodeRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final detailStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: StudyShiftSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const Divider(height: StudyShiftSpacing.x1),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
+                  titleAlignment: ListTileTitleAlignment.top,
                   controlAffinity: ListTileControlAffinity.leading,
                   value: value,
                   onChanged: onChanged,
@@ -51,25 +57,25 @@ class ImportCodeRow extends StatelessWidget {
             ],
           ),
           for (final time in windows)
-            Text(time, style: theme.textTheme.bodyLarge),
-          if (details.isNotEmpty)
-            Text(
-              details.join('\n'),
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
+            Text(time, style: theme.textTheme.titleMedium),
+          if (windows.isNotEmpty && details.isNotEmpty)
+            const SizedBox(height: StudyShiftSpacing.x2),
+          for (final (index, detail) in details.indexed) ...[
+            if (index > 0) const SizedBox(height: StudyShiftSpacing.x1),
+            Text(detail, style: detailStyle),
+          ],
           if (scanDescriptions.isNotEmpty)
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               title: const Text('Compare with scan'),
-              subtitle: const Text('Check the PDF text above before selecting this code.'),
+              subtitle: const Text('Check the PDF text before selecting this code.'),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Text('Scan only - excluded from saved details', style: detailStyle),
                 for (final scan in scanDescriptions)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Scan only - excluded from saved details'),
-                    subtitle: Text(scan),
+                  Padding(
+                    padding: const EdgeInsets.only(top: StudyShiftSpacing.x2),
+                    child: Text(scan, style: theme.textTheme.bodyLarge),
                   ),
               ],
             ),
