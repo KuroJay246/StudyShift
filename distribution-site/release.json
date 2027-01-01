@@ -27,10 +27,10 @@
     "schemaVersion": 2,
     "available": true,
     "status": "Stable release",
-    "version": "0.5.5",
+    "version": "0.5.6",
     "releaseDate": "2027-01-01",
     "applicationId": "app.shiftstudy.mobile",
-    "versionCode": 62282,
+    "versionCode": 62283,
     "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
     "minimumSdk": 26,
     "architectures": [
@@ -38,13 +38,13 @@
       "armeabi-v7a",
       "x86_64"
     ],
-    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.5/app-personal-release.apk",
-    "apkSha256": "0f2be5832f17abb38028f2e58408aedb25aab5a6847850ef0043063afc013965",
-    "apkSizeBytes": 60068306,
+    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.6/app-personal-release.apk",
+    "apkSha256": "4c76b1be79f8ca325fe41cf38722b0a3a4d8cf3ad071c2e90c7bcaabc90dbd5b",
+    "apkSizeBytes": 60153490,
     "compatibilityNotice": "Android 8.0 or newer.",
     "releaseNotes": [
-      "Smart Import keeps printed roster columns and scan evidence separate. Preview the PDF, check flagged names and codes, and confirm dated coworkers before saving.",
-      "Improved large draft recovery, weekly spreadsheet timetables, exam times, weather validation and widget refresh. Existing rosters remain unchanged until you review an import."
+      "Smart Import reads supported PDF tables directly and separates printed roster codes from cell shading. Coworkers are matched automatically and available services are grouped separately.",
+      "Weather preserves the last valid offline forecast during competing refreshes. Widgets reject incomplete schedule updates and hide older empty pauses from Today."
     ]
   }
 }
