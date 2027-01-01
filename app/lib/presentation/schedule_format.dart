@@ -31,6 +31,21 @@ String formatMinute(int minute, {required bool use24Hour}) {
       : '$hour:$minutes ${time.period == DayPeriod.am ? 'AM' : 'PM'}';
 }
 
+String formatForecastTimestamp(
+  BuildContext context,
+  DateTime fetchedAt, {
+  required bool use24Hour,
+  required bool cached,
+}) {
+  final local = fetchedAt.toLocal();
+  final date = MaterialLocalizations.of(context).formatShortDate(local);
+  final time = formatMinute(
+    local.hour * 60 + local.minute,
+    use24Hour: use24Hour,
+  );
+  return '${cached ? 'Saved forecast' : 'Updated'} · $date · $time';
+}
+
 String formatInterval(
   EventInterval interval, {
   required bool use24Hour,
@@ -57,7 +72,8 @@ String workRateText(double multiplier) {
   return '$rate\u00d7';
 }
 
-String callOutRateLabel(double multiplier) => 'Call-out at ${workRateText(multiplier)}';
+String callOutRateLabel(double multiplier) =>
+    'Call-out at ${workRateText(multiplier)}';
 
 String overtimeRateName(double multiplier) {
   if (multiplier == 1.5) return 'Time-and-a-half';

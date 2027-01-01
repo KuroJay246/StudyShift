@@ -77,7 +77,7 @@ class SecurityPrivacyPage extends ConsumerWidget {
                   title: const Text('Secure screen'),
                   subtitle: Text(
                     secureScreenBridge.isAvailable
-                        ? 'Hide StudyShift in screenshots and the app switcher.'
+                        ? 'Hide StudyShift in screenshots and the app switcher. Home-screen widgets and notifications stay visible.'
                         : 'Available on Android devices.',
                   ),
                   value: value.secureScreenEnabled ?? false,

@@ -35,12 +35,28 @@ class ApproximateWeatherLocationBridge {
     await _channel.invokeMethod<void>('requestFollowPermission');
   }
 
-  Future<WeatherPlace> currentPlace() => _read('getApproximateLocation');
+  Future<WeatherPlace> currentPlace() async {
+    try {
+      return await _read('getApproximateLocation');
+    } on PlatformException catch (error) {
+      if (error.code != 'location_permission_required') rethrow;
+      // The user's decision has no deadline. The fix starts only after it.
+      await requestFollowPermission();
+      return _read('getApproximateLocation');
+    }
+  }
 
   Future<WeatherPlace> foregroundPlace() => _read('getForegroundLocation');
 
   Future<WeatherPlace> _read(String method) async {
-    final value = await _channel.invokeMapMethod<String, Object?>(method);
+    // Native fix (12 s), optional area lookup (4 s) and channel delivery.
+    // A late reply cannot resolve the next method invocation.
+    final value = await _channel
+        .invokeMapMethod<String, Object?>(method)
+        .timeout(
+          const Duration(seconds: 18),
+          onTimeout: () => throw PlatformException(code: 'location_timeout'),
+        );
     final latitude = (value?['latitude'] as num?)?.toDouble();
     final longitude = (value?['longitude'] as num?)?.toDouble();
     if (latitude == null ||

@@ -216,6 +216,61 @@ void main() {
     expect((await preferences.load()).weatherSnapshotJson, contains('North'));
   });
 
+  test(
+    'offline saved places survive switching and removal evicts only that place',
+    () async {
+      await configure(enabled: true);
+      const other = WeatherPlace(
+        name: 'Other',
+        label: 'Other',
+        latitude: 21,
+        longitude: 11,
+      );
+      await preferences.setWeatherLocations(
+        jsonEncode([encodeWeatherPlace(place), encodeWeatherPlace(other)]),
+      );
+      await repository.load(await preferences.load());
+      await preferences.setWeatherLocation(
+        jsonEncode(encodeWeatherPlace(other)),
+      );
+      await repository.load(await preferences.load());
+      service.shouldFail = true;
+      await preferences.setWeatherLocation(
+        jsonEncode(encodeWeatherPlace(place)),
+      );
+      final first = await repository.load(await preferences.load());
+      expect(first?.place.name, place.name);
+      expect(first?.isCached, true);
+      await repository.removeSavedPlace(place);
+      final saved = await preferences.load();
+      expect(saved.weatherSnapshotJson, isNot(contains(place.name)));
+      expect((await repository.load(saved))?.place.name, other.name);
+    },
+  );
+
+  test(
+    'fixed forecasts expire after a day and reject future cache timestamps',
+    () async {
+      await configure(enabled: true);
+      service.shouldFail = true;
+      for (final days in [-1, 1]) {
+        await preferences.setWeatherSnapshot(
+          jsonEncode({
+            'place': encodeWeatherPlace(place),
+            'snapshot': snapshot.toJson(),
+            'fetchedAt': DateTime.now()
+                .add(Duration(days: days))
+                .toIso8601String(),
+          }),
+        );
+        await expectLater(
+          repository.load(await preferences.load()),
+          throwsA(isA<WeatherUnavailableException>()),
+        );
+      }
+    },
+  );
+
   test('provider failure returns the last locally cached conditions', () async {
     await configure(enabled: true);
     final settings = await preferences.load();

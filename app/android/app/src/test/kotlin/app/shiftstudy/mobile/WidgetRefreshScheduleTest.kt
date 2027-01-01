@@ -12,6 +12,27 @@ class WidgetRefreshScheduleTest {
     private fun epoch(iso: String) = Instant.parse(iso).toEpochMilli()
 
     @Test
+    fun failedInventoryHasOneRetryAndPreservesEarlierKnownAlarm() {
+        val now = 2_000_000L
+        assertEquals(now + 900_000L, widgetScanRetryAt(now, null, false))
+        assertEquals(now + 900_000L, widgetScanRetryAt(now, now - 5, false))
+        assertEquals(now + 15L, widgetScanRetryAt(now, now + 15L, false))
+        assertNull(widgetScanRetryAt(now, null, true))
+    }
+
+    @Test
+    fun activeBlockSuppressesTicksForHiddenLaterBlockUntilItsEnd() {
+        val now = epoch("2034-03-23T08:00:00Z")
+        val day = LocalDate.parse("2034-03-23")
+        val slots = WidgetRefreshIntervals(8, day, day)
+        val end = now + 600_000L
+        slots.add(now + 900_000L, now + 1_800_000L, completed = false, dayOff = false)
+        slots.add(now - 60_000L, end, completed = false, dayOff = false)
+        assertEquals(end, slots.next(now, true, ZoneId.of("UTC")))
+        assertEquals(end + 60_000L, slots.next(end, true, ZoneId.of("UTC")))
+    }
+
+    @Test
     fun onlyVisibleNextKindsRequestMinuteTicksButAllKeepBoundaryAlarms() {
         val now = epoch("2034-03-23T08:00:00Z")
         val start = epoch("2034-03-23T16:00:00Z")
@@ -47,7 +68,7 @@ class WidgetRefreshScheduleTest {
             val slots = WidgetRefreshIntervals(8, day, day)
             slots.add(
                 start, start + 3_600_000L, completed = false, dayOff = false,
-                visibleToNext = scan.allowsCountdown(kind, key),
+                filters = scan.countdownFilters(kind, key),
             )
             return slots.next(now, scan.needsCountdown(types), ZoneId.of("UTC"))
         }
@@ -62,6 +83,30 @@ class WidgetRefreshScheduleTest {
         assertEquals(tick, next(""))
         assertEquals(start, next("work", key = "all"))
         assertEquals(tick, next("", key = "work"))
+    }
+
+    @Test
+    fun zoneAliasesKeepProjectionButChangingCivilZoneRequiresFreshSnapshot() {
+        val zone = ZoneId.of("America/New_York")
+        assertEquals(true, matchesWidgetZone(null, zone))
+        assertEquals(true, matchesWidgetZone("US/Eastern", zone))
+        assertEquals(false, matchesWidgetZone("America/Chicago", zone))
+        assertEquals(false, matchesWidgetZone("invalid", zone))
+    }
+
+    @Test
+    fun oneActiveFilterDoesNotSuppressAnIndependentCountdown() {
+        val now = epoch("2034-03-23T08:00:00Z")
+        val day = LocalDate.parse("2034-03-23")
+        val slots = WidgetRefreshIntervals(8, day, day)
+        val work = ScheduleWidgetConfigureActivity.CONTENT_WORK
+        val classes = ScheduleWidgetConfigureActivity.CONTENT_CLASSES
+        slots.add(now + 900_000L, now + 1_800_000L, false, false, listOf(classes))
+        slots.add(now - 60_000L, now + 1_000_000L, false, false, listOf(work))
+        assertEquals(now + 60_000L, slots.next(now, true, ZoneId.of("UTC")))
+        assertEquals(true, preferWidgetInterval(now - 1, now + 2_000_000L, now, now + 1, now + 2))
+        assertEquals(false, preferWidgetInterval(now + 1, now + 2, now, now - 1, now + 2_000_000L))
+        assertEquals(false, preferWidgetInterval(now + 1, now + 1, now, Long.MAX_VALUE, Long.MAX_VALUE))
     }
 
     @Test

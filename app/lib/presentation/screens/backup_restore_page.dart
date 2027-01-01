@@ -371,6 +371,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
           .read(scheduleRepositoryProvider)
           .getItems();
       scheduleSnapshotLoaded = true;
+      scope.read(widgetSnapshotStoreProvider).invalidatePending();
       final nativeStateCleared = await const AppOwnedStateResetBridge().clear();
       if (!nativeStateCleared) {
         final remindersRestored = await _resyncReminders(
@@ -393,6 +394,7 @@ class _BackupRestorePageState extends ConsumerState<BackupRestorePage>
           .read(localReminderServiceProvider)
           .reconcile(const <ScheduleItem>[]);
       cleaningReminders = false;
+      scope.read(widgetSnapshotStoreProvider).invalidatePending();
       await scope.read(scheduleDatabaseProvider).resetLocalData();
       scheduleDataCleared = true;
       scope.invalidate(shiftRefreshNoticeProvider);

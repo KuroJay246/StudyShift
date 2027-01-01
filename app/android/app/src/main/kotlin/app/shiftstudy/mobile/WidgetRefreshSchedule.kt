@@ -4,6 +4,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+// Snapshots created before zone tagging stay readable. Zone aliases have
+// equivalent transition rules even when their display IDs differ.
+internal fun matchesWidgetZone(saved: String?, current: ZoneId): Boolean =
+    saved.isNullOrBlank() || saved == current.id ||
+        runCatching { ZoneId.of(saved).rules == current.rules }.getOrDefault(false)
+
 // A single RemoteViews payload may contain several independently rendered
 // sizes. Use one wall clock, monotonic reading and zone for all of them.
 internal class WidgetRenderTime(val instant: Instant, private val elapsedMillis: Long, val zone: ZoneId) {
@@ -16,20 +22,41 @@ internal class WidgetRenderTime(val instant: Instant, private val elapsedMillis:
         launcherCountdownBase(nowMillis, elapsedMillis, startMillis, zone)
 }
 
+// Rendering and alarms must agree on which interval is visible. An ongoing
+// interval always beats a future one, including a later split block encountered
+// before an overlapping event. Ties preserve snapshot order.
+internal fun preferWidgetInterval(
+    start: Long, end: Long, now: Long,
+    selectedStart: Long, selectedEnd: Long,
+): Boolean = when {
+    start <= 0L || end <= start || end <= now -> false
+    start <= now -> selectedStart > now || end < selectedEnd
+    else -> start < selectedStart
+}
+
 internal class WidgetRefreshIntervals(
     private val schemaVersion: Int,
     private val coverageStart: LocalDate,
     private val coverageEnd: LocalDate,
 ) {
     private val all = mutableListOf<Pair<Long, Long>>()
-    private val countdowns = mutableListOf<Pair<Long, Long>>()
+    private val countdowns = mutableMapOf<Int, MutableList<Pair<Long, Long>>>()
+    private val uncertain = mutableListOf<Pair<Long, Long>>()
 
-    fun add(start: Long, end: Long, completed: Boolean, dayOff: Boolean, visibleToNext: Boolean = true) {
+    fun add(
+        start: Long, end: Long, completed: Boolean, dayOff: Boolean,
+        filters: Collection<Int>? = listOf(ScheduleWidgetConfigureActivity.CONTENT_ALL),
+    ) {
         val slot = start to end
         all.add(slot)
         // Keep every start/end for other layouts. Only Next needs minute
         // ticks, and it skips completed events and ordinary day-off rows.
-        if (visibleToNext && !completed && !dayOff) countdowns.add(slot)
+        if (completed || dayOff) return
+        if (filters == null) {
+            uncertain.add(slot)
+        } else {
+            for (filter in filters) countdowns.getOrPut(filter) { mutableListOf() }.add(slot)
+        }
     }
 
     fun next(nowMillis: Long, refreshCountdown: Boolean, zone: ZoneId = ZoneId.systemDefault()): Long? {
@@ -43,7 +70,20 @@ internal class WidgetRefreshIntervals(
             ScheduleWidgetConfigureActivity.TYPE_NEXT_EVENT, schemaVersion, today, coverageStart, coverageEnd,
         )
         if (expired) return null
-        return nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, countdowns)
+        // A running Work shift may hide a later Work countdown while a
+        // separate Class widget still needs ticks. Preserve all event edges.
+        val visible = countdowns.values.mapNotNull { slots ->
+            var selected: Pair<Long, Long>? = null
+            for (slot in slots) {
+                if (preferWidgetInterval(
+                        slot.first, slot.second, nowMillis,
+                        selected?.first ?: Long.MAX_VALUE, selected?.second ?: Long.MAX_VALUE,
+                    )
+                ) selected = slot
+            }
+            selected
+        }
+        return nextWidgetProjectionRefreshAt(all, nowMillis, refreshCountdown, zone, visible + uncertain)
     }
 }
 

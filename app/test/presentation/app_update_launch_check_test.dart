@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/native.dart';
@@ -31,6 +32,7 @@ class _RetryingUpdateService extends AndroidUpdateService {
   _RetryingUpdateService() : super(updateDirectory: Directory.systemTemp);
 
   var checkCount = 0;
+  Completer<void>? pending;
   AndroidReleaseManifest? newer;
 
   @override
@@ -40,6 +42,7 @@ class _RetryingUpdateService extends AndroidUpdateService {
     required List<String> supportedAbis,
   }) async {
     checkCount++;
+    if (pending != null) await pending!.future;
     if (newer != null) {
       return AndroidUpdateCheckResult(
         AndroidUpdateStatus.updateAvailable,
@@ -192,6 +195,63 @@ void main() {
       (await database.getPreferences())['app_update_last_check_utc'],
       isNotNull,
     );
+  });
+
+  testWidgets('late update cannot cover a draft or interrupt another screen', (
+    tester,
+  ) async {
+    final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final service = _RetryingUpdateService()..pending = Completer<void>();
+    const code = 62218;
+    service.newer = AndroidReleaseManifest.parse({
+      'schemaVersion': 2,
+      'available': true,
+      'applicationId': 'app.shiftstudy.mobile',
+      'version': '0.4.${code - 62210}',
+      'versionCode': code,
+      'signingCertificateSha256': 'A' * 64,
+      'minimumSdk': 26,
+      'architectures': ['arm64-v8a'],
+      'apkUrl': 'https://drive.google.com/uc?export=download&id=test-file',
+      'apkSha256': 'B' * 64,
+      'apkSizeBytes': 12345,
+      'releaseNotes': ['Synthetic test update.'],
+      'compatibilityNotice': null,
+    });
+
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [scheduleDatabaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          navigatorKey: navigator,
+          home: AppUpdateLaunchCheck(
+            bridge: _TestUpdateBridge(),
+            updateService: service,
+            child: const Scaffold(body: Text('Planner')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(service.checkCount, 1);
+    unawaited(
+      navigator.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('Unfinished draft')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    service.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Unfinished draft'), findsOneWidget);
+    expect(
+      find.text('New version available', skipOffstage: false),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   for (final mode in [ThemeMode.light, ThemeMode.dark]) {

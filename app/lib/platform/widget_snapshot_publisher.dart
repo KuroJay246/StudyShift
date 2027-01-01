@@ -17,6 +17,7 @@ class WidgetSnapshotPublisher {
     Iterable<ScheduleItem> items,
     DateTime now, {
     int? generation,
+    String? deviceTimeZoneId,
     List<WorkOvertimeAdjustment> overtimeAdjustments = const [],
     List<WorkSession> workSessions = const [],
     String? Function(ScheduleItem item)? overtimeEmployerForItem,
@@ -32,7 +33,10 @@ class WidgetSnapshotPublisher {
       overtimeThresholdForItem: overtimeThresholdForItem,
     );
     return store.save(
-      snapshot.encode(maxCodeUnits: WidgetSnapshotStore.maxCodeUnits),
+      snapshot.encode(
+        maxCodeUnits: WidgetSnapshotStore.maxCodeUnits,
+        deviceTimeZoneId: deviceTimeZoneId,
+      ),
       generation: generation,
     );
   }

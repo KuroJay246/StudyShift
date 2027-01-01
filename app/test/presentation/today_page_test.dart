@@ -181,6 +181,7 @@ void main() {
   ) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final now = DateTime(2026, 11, 17, 10);
+    final fetched = now.subtract(const Duration(days: 1, hours: 3));
     final reading = WeatherReading(
       place: const WeatherPlace(
         name: 'Bridgetown',
@@ -188,8 +189,17 @@ void main() {
         latitude: 13.1,
         longitude: -59.6,
       ),
-      snapshot: _weatherReading(now).snapshot,
-      fetchedAt: now.subtract(const Duration(hours: 3)),
+      snapshot: _weatherReading(fetched, hourly: [
+        HourlyWeatherForecast(
+          localTime: fetched.add(const Duration(hours: 1)),
+          temperatureC: 20,
+          weatherCode: 2,
+          isDay: true,
+          windSpeedKmh: 12,
+          precipitationProbability: 35,
+        ),
+      ]).snapshot,
+      fetchedAt: fetched,
       isCached: true,
     );
     final container = ProviderContainer(
@@ -203,6 +213,7 @@ void main() {
           (ref) async => const AppPreferences(
             weatherEnabled: true,
             weatherShowLocationAndCondition: false,
+            use24HourTime: true,
           ),
         ),
         weatherReadingProvider.overrideWith((ref) async => reading),
@@ -226,6 +237,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Saved weather · may be out of date'), findsOneWidget);
+    await tester.tap(find.text('Saved weather · may be out of date'));
+    await tester.pumpAndSettle();
+    expect(find.text('Coming up'), findsNothing);
+    expect(find.text('Saved hourly forecast'), findsNothing);
+    expect(find.text('20°'), findsNothing);
+    final date = MaterialLocalizations.of(
+      tester.element(find.byTooltip('Refresh weather')),
+    ).formatShortDate(fetched);
+    expect(find.text('Saved forecast · $date · 07:00'), findsOneWidget);
   });
 
   test(
@@ -1770,6 +1790,7 @@ void main() {
         place: place,
         snapshot: WeatherSnapshot(
           observedAt: now,
+          utcOffsetSeconds: now.timeZoneOffset.inSeconds,
           temperatureC: 29,
           apparentTemperatureC: 33,
           windSpeedKmh: 18,
@@ -1948,19 +1969,24 @@ void main() {
     );
     addTearDown(container.dispose);
 
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
+    Widget page(bool visible) => UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
           theme: AppTheme.light(),
-          home: TodayPage(
-            selectedDay: CivilDate.fromDateTime(now),
-            clock: () => now,
-            onSelectedDateChanged: (_) {},
+          home: TickerMode(
+            enabled: visible,
+            child: TodayPage(
+              selectedDay: CivilDate.fromDateTime(now),
+              clock: () => now,
+              onSelectedDateChanged: (_) {},
+            ),
           ),
         ),
-      ),
-    );
+      );
+    await tester.pumpWidget(page(false));
+    await tester.pumpAndSettle();
+    expect(weatherLoads, 0, reason: 'Hidden Today must not request weather.');
+    await tester.pumpWidget(page(true));
     await tester.pumpAndSettle();
     expect(weatherLoads, 1);
 
@@ -2038,7 +2064,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(requests, 2);
     expect(find.text('29°'), findsNothing);
-    expect(find.text('Loading weather'), findsOneWidget);
+    expect(find.text('Checking your area…'), findsOneWidget);
     pull.complete(_weatherReading(now, temperatureC: 23));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('today-weather-place-pager')));
@@ -2052,7 +2078,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(BottomSheet),
-        matching: find.text('Loading weather'),
+        matching: find.text('Checking your area…'),
       ),
       findsOneWidget,
     );

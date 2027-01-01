@@ -365,8 +365,9 @@ class WidgetSnapshot {
     };
   }
 
-  String encode({int? maxCodeUnits}) {
+  String encode({int? maxCodeUnits, String? deviceTimeZoneId}) {
     final data = toJsonMap();
+    if (deviceTimeZoneId != null) data['deviceTimeZoneId'] = deviceTimeZoneId;
     final full = jsonEncode(data);
     if (maxCodeUnits == null || full.length <= maxCodeUnits) return full;
 
@@ -385,6 +386,15 @@ class WidgetSnapshot {
       } while (rows.isNotEmpty &&
           upcoming[rows.length - 1].occurrence.date == day);
       data['throughDate'] = day.addDays(-1).toString();
+    }
+    if (length > maxCodeUnits) {
+      // Never truncate individual shifts or present partial work as a total.
+      return jsonEncode({
+        'coverageIncomplete': true,
+        'generatedAtUtc': data['generatedAtUtc'],
+        'localDate': data['localDate'],
+        'deviceTimeZoneId': ?deviceTimeZoneId,
+      });
     }
     return jsonEncode(data);
   }

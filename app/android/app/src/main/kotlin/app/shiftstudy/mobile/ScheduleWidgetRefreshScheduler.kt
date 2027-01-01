@@ -46,8 +46,9 @@ internal class WidgetScanStatus(private val savedContent: (Int) -> Int? = { null
     }
 
     // Keep minute refreshes conservative for old snapshots and incomplete scans.
-    fun allowsCountdown(kind: String, fallbackKey: String? = null): Boolean =
-        countdownUnknown || nextFilters.isEmpty() || nextFilters.any { filter ->
+    fun countdownFilters(kind: String, fallbackKey: String? = null): Collection<Int>? =
+        if (countdownUnknown || nextFilters.isEmpty() || (kind.isBlank() && fallbackKey == null)) null
+        else nextFilters.filter { filter ->
             if (fallbackKey != null) nextProjectionKey(filter) == fallbackKey
             else kind.isBlank() || matchesWidgetContentFilter(filter, kind)
         }
@@ -103,6 +104,7 @@ internal fun isPublishableWidgetSnapshot(encoded: String): Boolean = runCatching
     val input = JSONTokener(encoded)
     val root = input.nextValue() as? JSONObject ?: return false
     if (input.nextClean().code != 0) return false
+    if (root.has("coverageIncomplete")) return root.isWidgetCoverageNotice()
     acceptsWidgetSnapshot(
         root.opt("schemaVersion"),
         root.opt("generatedAtUtc"),
@@ -110,6 +112,20 @@ internal fun isPublishableWidgetSnapshot(encoded: String): Boolean = runCatching
         root.opt("throughDate"),
     ) { root.optJSONArray(it) != null }
 }.getOrDefault(false)
+
+internal fun JSONObject.isWidgetCoverageNotice() =
+    acceptsWidgetCoverageNotice(keys().asSequence().associateWith { opt(it) })
+
+internal fun acceptsWidgetCoverageNotice(fields: Map<String, Any?>): Boolean {
+    if (fields["coverageIncomplete"] != true ||
+        fields.keys.any { it !in setOf("coverageIncomplete", "generatedAtUtc", "localDate", "deviceTimeZoneId") } ||
+        ("deviceTimeZoneId" in fields && fields["deviceTimeZoneId"] !is String)
+    ) return false
+    return runCatching {
+        Instant.parse(fields["generatedAtUtc"] as String)
+        LocalDate.parse(fields["localDate"] as String)
+    }.isSuccess
+}
 
 internal fun acceptsWidgetSnapshot(
     schema: Any?,
@@ -212,7 +228,7 @@ internal class WidgetPublicationGate {
     }
 }
 
-private object WidgetRefreshExecutor {
+internal object WidgetRefreshExecutor {
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "studyshift-widget-refresh").apply { isDaemon = true }
     }
@@ -220,26 +236,36 @@ private object WidgetRefreshExecutor {
     fun execute(task: () -> Unit) = executor.execute(task)
 }
 
+// A delivered boundary alarm is one-shot. If every inventory lookup failed,
+// rearm the same alarm once, without postponing an earlier known boundary.
+internal fun widgetScanRetryAt(
+    now: Long, previous: Long?, alreadyRetried: Boolean,
+): Long? {
+    if (alreadyRetried) return null
+    val retry = now + 15 * 60_000L
+    return minOf(previous?.takeIf { it > now } ?: retry, retry)
+}
+
 internal object ScheduleWidgetRefreshScheduler {
     const val ACTION_BOUNDARY = "app.shiftstudy.action.WIDGET_BOUNDARY"
+    const val EXTRA_SCAN_RETRY = "widgetScanRetry"
     private const val REQUEST_CODE = 7842
 
     private val alarmGate = WidgetPublicationGate()
     @Volatile private var lastBoundaryMillis: Long? = null
 
-    private fun reschedule(context: Context, referenceMillis: Long, deletedIds: IntArray): Boolean {
+    private fun reschedule(context: Context, referenceMillis: Long, deletedIds: IntArray, retry: Boolean): Boolean {
         var complete = true
         alarmGate.publish(
             REQUEST_CODE,
-            prepare = { prepareAlarm(context, referenceMillis, deletedIds) },
+            prepare = { prepareAlarm(context, referenceMillis, deletedIds, retry) },
             submit = { complete = it() },
         )
         return complete
     }
 
-    private fun prepareAlarm(context: Context, referenceMillis: Long, deletedIds: IntArray): () -> Boolean {
+    private fun prepareAlarm(context: Context, referenceMillis: Long, deletedIds: IntArray, retry: Boolean): () -> Boolean {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val operation = pendingIntent(context)
         val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
         val widgetPreferences = context.getSharedPreferences(
             ScheduleWidgetConfigureActivity.PREFERENCES,
@@ -272,30 +298,39 @@ internal object ScheduleWidgetRefreshScheduler {
             }
 
         return {
+            val previous = lastBoundaryMillis
             lastBoundaryMillis = null
             if (boundary != null) {
                 // Android can defer inexact alarms while idle. The provider's
                 // 30-minute update remains the fallback on restricted devices.
-                manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, operation)
+                manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, boundary, pendingIntent(context))
                 if (scan.complete) lastBoundaryMillis = boundary
             } else if (scan.complete) {
                 // An incomplete scan cannot prove the last widget was removed.
-                manager.cancel(operation)
+                manager.cancel(pendingIntent(context))
+            } else if (widgetTypes.isEmpty()) {
+                widgetScanRetryAt(System.currentTimeMillis(), previous, retry)?.let {
+                    manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, it, pendingIntent(context, retry = true))
+                }
             }
             scan.complete
         }
     }
 
-    private fun pendingIntent(context: Context) = PendingIntent.getBroadcast(
+    private fun pendingIntent(context: Context, retry: Boolean = false) = PendingIntent.getBroadcast(
         context,
         REQUEST_CODE,
-        Intent(context, ScheduleWidgetRefreshReceiver::class.java).setAction(ACTION_BOUNDARY),
+        Intent(context, ScheduleWidgetRefreshReceiver::class.java)
+            .setAction(ACTION_BOUNDARY).putExtra(EXTRA_SCAN_RETRY, retry),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     private fun projectedWidgetIntervals(snapshot: String, scan: WidgetScanStatus): WidgetRefreshIntervals? =
         runCatching {
             val root = JSONObject(snapshot)
+            if (root.optBoolean("coverageIncomplete") ||
+                !matchesWidgetZone(root.optString("deviceTimeZoneId"), java.time.ZoneId.systemDefault())
+            ) return null
             val schema = root.optInt("schemaVersion")
             if (!isSupportedWidgetSnapshotSchema(schema)) return null
             val intervals = WidgetRefreshIntervals(
@@ -303,25 +338,26 @@ internal object ScheduleWidgetRefreshScheduler {
                 LocalDate.parse(root.getString("localDate")),
                 LocalDate.parse(root.getString("throughDate")),
             )
-            fun collect(event: JSONObject, fallbackKey: String? = null) {
+            fun collect(event: JSONObject, fallbackKey: String? = null, inUpcoming: Boolean = true) {
                 val values = event.optJSONArray("intervals") ?: return
                 val completed = event.optBoolean("isCompleted")
                 // Match Next's separate lookup for a preselected timed fallback.
                 val dayOff = fallbackKey == null && event.optBoolean("isDayOff")
-                val visible = scan.allowsCountdown(event.optString("kind"), fallbackKey)
+                val filters = if (inUpcoming) scan.countdownFilters(event.optString("kind"), fallbackKey)
+                    else emptyList()
                 for (index in 0 until values.length()) {
                     val interval = values.optJSONObject(index) ?: continue
                     val start = interval.optLong("startEpochMillis", Long.MIN_VALUE)
                     val end = interval.optLong("endEpochMillis", Long.MIN_VALUE)
                     if (start != Long.MIN_VALUE && end != Long.MIN_VALUE && end > start) {
-                        intervals.add(start, end, completed, dayOff, visible)
+                        intervals.add(start, end, completed, dayOff, filters)
                     }
                 }
             }
             for (key in projectedWidgetEventLists) {
                 val events = root.optJSONArray(key) ?: continue
                 for (index in 0 until events.length()) {
-                    events.optJSONObject(index)?.let { collect(it) }
+                    events.optJSONObject(index)?.let { collect(it, inUpcoming = key == "upcoming") }
                 }
             }
             val nextByFilter = root.optJSONObject("nextByFilter")
@@ -335,6 +371,7 @@ internal object ScheduleWidgetRefreshScheduler {
         context: Context,
         ids: IntArray? = null,
         deletedIds: IntArray = intArrayOf(),
+        retry: Boolean = false,
     ): Boolean {
         val manager = AppWidgetManager.getInstance(context)
         val targets = ScheduleWidgetProvider.widgetProviders.map { provider ->
@@ -347,7 +384,7 @@ internal object ScheduleWidgetRefreshScheduler {
             deletedIds = deletedIds,
             lastBoundaryMillis = lastBoundaryMillis,
             update = { ScheduleWidgetViews.update(context, manager, it) },
-            reschedule = { alarmComplete = reschedule(context, it, deletedIds) },
+            reschedule = { alarmComplete = reschedule(context, it, deletedIds, retry) },
         )
         val complete = redrawComplete && alarmComplete
         if (!complete) {
@@ -374,7 +411,10 @@ class ScheduleWidgetRefreshReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         WidgetRefreshExecutor.execute {
             try {
-                ScheduleWidgetRefreshScheduler.refreshAndReschedule(appContext)
+                ScheduleWidgetRefreshScheduler.refreshAndReschedule(
+                    appContext,
+                    retry = intent.getBooleanExtra(ScheduleWidgetRefreshScheduler.EXTRA_SCAN_RETRY, false),
+                )
             } catch (error: Exception) {
                 Log.e("StudyShiftWidget", "Could not refresh schedule widgets", error)
             } finally {

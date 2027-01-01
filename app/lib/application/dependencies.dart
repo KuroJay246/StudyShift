@@ -128,7 +128,21 @@ final weatherRepositoryProvider = Provider<WeatherRepository>(
   ),
 );
 
-final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
+// Progress carries no coordinates and belongs only to a single active read.
+final weatherFixReadyProvider = NotifierProvider<WeatherFixReady, bool>(
+  WeatherFixReady.new,
+);
+
+class WeatherFixReady extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setReady(bool ready) => state = ready;
+}
+
+final weatherReadingProvider = FutureProvider.autoDispose<WeatherReading?>((
+  ref,
+) async {
   // Display and unrelated planner settings should never request another
   // device fix or replace an in-flight forecast for the same area.
   final query = await ref.watch(
@@ -143,6 +157,19 @@ final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
     ),
   );
   if (!ref.mounted || !query.enabled) return null;
+  ref.read(weatherFixReadyProvider.notifier).setReady(false);
+  var currentRequest = true;
+  ref.onDispose(() => currentRequest = false);
+  // The native and HTTP layers also have shorter individual deadlines.
+  // Expire ownership if a dependency never returns, including during a save.
+  Future<WeatherReading?> bounded(Future<WeatherReading?> request) =>
+      request.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () {
+          currentRequest = false;
+          throw const WeatherUnavailableException();
+        },
+      );
   final preferences = AppPreferences(
     weatherEnabled: query.enabled,
     weatherFollowLocation: query.follow,
@@ -162,16 +189,26 @@ final weatherReadingProvider = FutureProvider<WeatherReading?>((ref) async {
       currentVisit = false;
       listener.dispose();
     });
-    return ref.read(weatherRepositoryProvider).load(
-      preferences,
-      isForeground: () => currentVisit &&
-          ref.mounted &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    return bounded(
+      ref
+          .read(weatherRepositoryProvider)
+          .load(
+            preferences,
+            onLocated: () =>
+                ref.read(weatherFixReadyProvider.notifier).setReady(true),
+            isForeground: () =>
+                currentRequest &&
+                currentVisit &&
+                ref.mounted &&
+                WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.resumed,
+          ),
     );
   }
-  return ref.read(weatherRepositoryProvider).load(
-    preferences,
-    isCurrent: () => ref.mounted,
+  return bounded(
+    ref
+        .read(weatherRepositoryProvider)
+        .load(preferences, isCurrent: () => currentRequest && ref.mounted),
   );
   // A denied location must wait for a new foreground refresh, not backoff retries.
 }, retry: (_, _) => null);
@@ -203,6 +240,11 @@ class ScheduleModeTransitionNotifier extends Notifier<ScheduleMode?> {
 final widgetLaunchDestinationProvider = FutureProvider<String?>(
   (ref) => const WidgetLaunchDestinationBridge().getInitialDestination(),
 );
+
+final warmWidgetDestinationsProvider =
+    StreamProvider.autoDispose<WidgetDestinationTap>(
+      (ref) => const WidgetLaunchDestinationBridge().warmDestinations(),
+    );
 
 final deviceTimeZoneProvider = Provider<DeviceTimeZone>(
   (ref) => localDeviceTimeZone(),
@@ -265,31 +307,60 @@ final widgetSnapshotPublisherProvider = Provider<WidgetSnapshotPublisher>(
 /// synchronization path while the app is open.
 Future<void> refreshWidgetSnapshot(WidgetRef ref) async {
   if (kIsWeb) return;
-  // A completion or manual refresh can outlive the initiating route.
-  // Resolve every dependency while its WidgetRef is still valid.
-  final repository = ref.read(scheduleRepositoryProvider);
-  final overtimeRepository = ref.read(workOvertimeRepositoryProvider);
-  final sessionRepository = ref.read(workSessionRepositoryProvider);
-  final preferencesRepository = ref.read(preferencesRepositoryProvider);
-  final publisher = ref.read(widgetSnapshotPublisherProvider);
-  // Passive sync may publish a newer edit while these reads are pending.
-  final generation = publisher.store.reserveGeneration();
-  final items = await repository.getItems();
-  final overtimeAdjustments = await overtimeRepository.getAll();
-  final workSessions = await sessionRepository.getAll();
-  final preferences = await preferencesRepository.load();
-  await _publishWidgetSnapshot(
-    publisher: publisher,
-    generation: generation,
-    items: items,
-    now: DateTime.now(),
-    overtimeAdjustments: overtimeAdjustments,
-    workSessions: workSessions,
-    preferences: preferences,
-  );
+  await ref.read(_committedWidgetRefreshProvider)();
 }
 
+// The streams signal readiness and changes. Their emissions can arrive in
+// different frames, so only a single Drift read transaction supplies values.
+final _committedWidgetRefreshProvider = Provider<Future<void> Function()>((
+  ref,
+) {
+  final database = ref.watch(scheduleDatabaseProvider);
+  final repository = ref.watch(scheduleRepositoryProvider);
+  final overtimeRepository = ref.watch(workOvertimeRepositoryProvider);
+  final sessionRepository = ref.watch(workSessionRepositoryProvider);
+  final preferencesRepository = ref.watch(preferencesRepositoryProvider);
+  final publisher = ref.watch(widgetSnapshotPublisherProvider);
+  final zone = ref.watch(deviceTimeZoneProvider);
+  return () async {
+    final generation = publisher.store.reserveGeneration();
+    String? deviceZone;
+    try {
+      deviceZone = await zone.getLocalIanaId().timeout(
+        const Duration(seconds: 2),
+      );
+    } on Object {
+      // Legacy platforms can still display the local-date snapshot.
+    }
+    if (publisher.store.superseded(generation)) return;
+    final (
+      items,
+      overtimeAdjustments,
+      workSessions,
+      preferences,
+    ) = await database.transaction(
+      () async => (
+        await repository.getItems(),
+        await overtimeRepository.getAll(),
+        await sessionRepository.getAll(),
+        await preferencesRepository.load(),
+      ),
+    );
+    await _publishWidgetSnapshot(
+      publisher: publisher,
+      generation: generation,
+      deviceZone: deviceZone,
+      items: items,
+      now: DateTime.now(),
+      overtimeAdjustments: overtimeAdjustments,
+      workSessions: workSessions,
+      preferences: preferences,
+    );
+  };
+});
+
 Future<void> _publishWidgetSnapshot({
+  required String? deviceZone,
   required WidgetSnapshotPublisher publisher,
   int? generation,
   required Iterable<ScheduleItem> items,
@@ -301,6 +372,7 @@ Future<void> _publishWidgetSnapshot({
   items,
   now,
   generation: generation,
+  deviceTimeZoneId: deviceZone,
   overtimeAdjustments: overtimeAdjustments,
   workSessions: workSessions,
   overtimeEmployerForItem: (item) => preferences?.overtimeEmployerFor(
@@ -320,10 +392,12 @@ Future<void> _publishWidgetSnapshot({
 /// The native widget's supported refresh cycle handles later time-based changes.
 final widgetSnapshotSyncProvider = Provider<void>((ref) {
   if (kIsWeb) return;
-  final publisher = ref.watch(widgetSnapshotPublisherProvider);
+  final refresh = ref.watch(_committedWidgetRefreshProvider);
   final items = ref.watch(scheduleItemsProvider).asData?.value;
-  final overtimeAdjustments =
-      ref.watch(workOvertimeAdjustmentsProvider).asData?.value;
+  final overtimeAdjustments = ref
+      .watch(workOvertimeAdjustmentsProvider)
+      .asData
+      ?.value;
   final workSessions = ref.watch(workSessionsProvider).asData?.value;
   final preferences = ref.watch(appPreferencesProvider).asData?.value;
   // Keep the last complete native snapshot while independent local sources
@@ -336,14 +410,7 @@ final widgetSnapshotSyncProvider = Provider<void>((ref) {
     return;
   }
   unawaited(
-    _publishWidgetSnapshot(
-      publisher: publisher,
-      items: items,
-      now: DateTime.now(),
-      overtimeAdjustments: overtimeAdjustments,
-      workSessions: workSessions,
-      preferences: preferences,
-    ).catchError((Object error, StackTrace stackTrace) {
+    refresh().catchError((Object error, StackTrace stackTrace) {
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -358,7 +425,10 @@ final widgetSnapshotSyncProvider = Provider<void>((ref) {
 final localReminderServiceProvider = Provider<LocalReminderService>(
   // Start redacted until persisted preferences load to avoid briefly queuing
   // sensitive alert text during startup.
-  (ref) => LocalReminderService(hideSensitiveContent: true, onRefill: scheduleReminderRefill),
+  (ref) => LocalReminderService(
+    hideSensitiveContent: true,
+    onRefill: scheduleReminderRefill,
+  ),
 );
 
 final reminderDestinationsProvider = StreamProvider<ReminderDestination>(

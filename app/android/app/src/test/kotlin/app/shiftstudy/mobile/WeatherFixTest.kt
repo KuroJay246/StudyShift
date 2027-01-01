@@ -7,6 +7,27 @@ import org.junit.Test
 
 class WeatherFixTest {
     @Test
+    fun lastKnownIsConsultedOnlyOnceAfterBothLiveAttemptsFinish() {
+        val calls = mutableListOf<String>()
+        val request = WeatherFixRequest { calls.add(it) }
+        request.start(
+            stop = { calls.add("stop") },
+            fallback = { calls.add("network") },
+            onExhausted = {
+                calls.add("recent")
+                assertTrue(request.takeFix())
+            },
+        ) { calls.add("current") }
+        assertEquals(listOf("current"), calls)
+        request.onSlowFix { true }
+        request.unavailable(anotherPending = true)
+        assertEquals(listOf("current", "network"), calls)
+        request.unavailable()
+        request.unavailable()
+        assertEquals(listOf("current", "network", "recent", "stop"), calls)
+    }
+
+    @Test
     fun oneTimeGrantWaitsForResumeAndPauseRetiresGeocoderReply() {
         val lifecycle = WeatherFixLifecycle()
         val replies = mutableListOf<String>()

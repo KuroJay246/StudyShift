@@ -84,17 +84,17 @@ class ScheduleWidgetLayoutTest {
                 zone, widgetTimeFormatter(true),
             ) { true }
         assertEquals("Scheduled", label(now))
-        assertEquals("At 12:15 · <1m left", label(now.plusSeconds(45)))
-        assertEquals("At 12:15 · 15m left", label(now.plusMinutes(15)))
-        assertEquals("At 12:15 · 1h left", label(now.plusHours(1)))
-        assertEquals("At 12:15 · 2h 15m left", label(now.plusMinutes(135)))
-        assertEquals("At 12:15 · 10h left", label(now.plusHours(10)))
+        assertEquals("Starts 12:15", label(now.plusSeconds(45)))
+        assertEquals("Starts 12:30", label(now.plusMinutes(15)))
+        assertEquals("Starts 13:15", label(now.plusHours(1)))
+        assertEquals("Starts 14:30", label(now.plusMinutes(135)))
+        assertEquals("Starts 22:15", label(now.plusHours(10)))
         assertEquals("Tomorrow", label(now.plusHours(12)))
         assertEquals("In 2 days", label(now.plusHours(44).plusMinutes(45)))
     }
 
     @Test
-    fun deferredRefreshKeepsItsReferenceTimeAndNarrowWidgetsAvoidClipping() {
+    fun deferredRefreshKeepsScheduledStartAndNarrowWidgetsAvoidClipping() {
         val zone = java.time.ZoneId.of("America/Barbados")
         val noon = LocalDate.of(2026, 12, 22).atTime(12, 0).atZone(zone)
         val start = noon.plusHours(4).toInstant().toEpochMilli()
@@ -102,8 +102,8 @@ class ScheduleWidgetLayoutTest {
             noon.plusMinutes(minute).toInstant().toEpochMilli(), start,
             zone, widgetTimeFormatter(true),
         ) { fits }
-        assertEquals("At 12:17 · 3h 43m left", at(17))
-        assertEquals("At 12:51 · 3h 9m left", at(51))
+        assertEquals("Starts 16:00", at(17))
+        assertEquals("Starts 16:00", at(51))
         assertEquals("Today", at(51, fits = false))
         assertEquals("Scheduled", at(241))
     }

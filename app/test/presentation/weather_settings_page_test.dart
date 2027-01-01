@@ -98,6 +98,7 @@ class _FollowVisits extends WeatherRepository {
     AppPreferences appPreferences, {
     bool Function()? isForeground,
     bool Function()? isCurrent,
+    void Function()? onLocated,
   }) async {
     visits.add(isForeground!);
     return null;
@@ -106,6 +107,35 @@ class _FollowVisits extends WeatherRepository {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('forecast deadline retires a late result before cache write', (
+    tester,
+  ) async {
+    final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final prefs = PreferencesRepository(database);
+    await prefs.setWeatherEnabled(true);
+    await prefs.setWeatherLocation(jsonEncode(encodeWeatherPlace(
+      const WeatherPlace(name: 'Lake', label: 'Lake', latitude: 46, longitude: 12),
+    )));
+    final service = _DelayedFirstForecast();
+    final container = ProviderContainer(overrides: [
+      scheduleDatabaseProvider.overrideWithValue(database),
+      openMeteoWeatherServiceProvider.overrideWithValue(service),
+    ]);
+    addTearDown(container.dispose);
+    container.listen(weatherReadingProvider, (_, _) {});
+    await tester.pump();
+    expect(service.forecasts, 1);
+    await tester.pump(const Duration(seconds: 30));
+    expect(container.read(weatherReadingProvider).error, isA<WeatherUnavailableException>());
+    service.release.complete();
+    await tester.pump();
+    expect((await prefs.load()).weatherSnapshotJson, isNull);
+    final retry = await container.refresh(weatherReadingProvider.future);
+    await tester.pump(Duration.zero);
+    expect(retry?.snapshot.temperatureC, 29.8);
+  });
 
   testWidgets('late fixed-area refresh cannot replace newer offline weather', (
     tester,

@@ -989,6 +989,49 @@ void main() {
     expect(nextByFilter['deadline']['id'], 'deadline');
   });
 
+  test('oversized current day declares incomplete coverage without false totals', () {
+    final snapshot = WidgetSnapshot.forSchedule(
+      items: const [],
+      queries: ScheduleQueries(const ScheduleEngine()),
+      now: DateTime(2030, 1, 2),
+    );
+    final data = jsonDecode(snapshot.encode(maxCodeUnits: 180, deviceTimeZoneId: 'UTC'));
+    expect(data['coverageIncomplete'], true);
+    expect(data['deviceTimeZoneId'], 'UTC');
+    expect(data['today'], isNull);
+  });
+
+  test('5000 distinct events retain their identities when launcher coverage is exceeded', () {
+    final day = CivilDate(2030, 1, 2);
+    final items = [
+      for (var i = 0; i < 5000; i++)
+        ScheduleItem(
+          id: 'dense-$i',
+          title: 'Synthetic class $i',
+          kind: ScheduleKind.classSession,
+          timeZoneId: 'UTC',
+          startDate: day,
+          intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 600)],
+        ),
+    ];
+    final projection = WidgetSnapshot.forSchedule(
+      items: items, queries: ScheduleQueries(const ScheduleEngine()), now: DateTime(2030, 1, 2, 8),
+    );
+    final encoded = projection.encode(maxCodeUnits: WidgetSnapshotStore.maxCodeUnits, deviceTimeZoneId: 'UTC');
+    expect(encoded.length, lessThanOrEqualTo(WidgetSnapshotStore.maxCodeUnits));
+    expect(jsonDecode(encoded)['coverageIncomplete'], isTrue);
+    expect(items.map((item) => item.id).toSet().length, 5000);
+    expect((projection.toJsonMap()['today'] as List).length, 5000);
+  });
+
+  test('reset retires reads reserved before native cleanup', () async {
+    final store = WidgetSnapshotStore(channel: channel);
+    final generation = store.reserveGeneration();
+    store.invalidatePending();
+    expect(store.superseded(generation), isTrue);
+    await store.save('{}', generation: generation);
+  });
+
   test(
     'dense widget schedules publish complete days within Android limit',
     () async {

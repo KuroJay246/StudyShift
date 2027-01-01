@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
+import 'package:timezone/timezone.dart' as tz;
+
+import '../domain/civil_time_resolver.dart';
+import '../domain/schedule.dart';
 
 class WeatherPlace {
   const WeatherPlace({
@@ -88,6 +92,7 @@ class WeatherSnapshot {
     required this.sunrise,
     required this.sunset,
     this.utcOffsetSeconds = 0,
+    this.timeZoneId,
     this.hourlyForecast = const [],
   });
 
@@ -104,10 +109,44 @@ class WeatherSnapshot {
   /// UTC offset for the weather place at the observation time.
   /// Kept separate from the device and schedule time zones.
   final int utcOffsetSeconds;
+  final String? timeZoneId;
   final List<HourlyWeatherForecast> hourlyForecast;
 
-  DateTime localClockAt(DateTime instant) =>
-      instant.toUtc().add(Duration(seconds: utcOffsetSeconds));
+  DateTime localClockAt(DateTime instant) {
+    final zone = timeZoneId;
+    if (zone != null) {
+      CivilTimeResolver();
+      try {
+        return tz.TZDateTime.from(instant, CivilTimeResolver.locationFor(zone));
+      } on tz.LocationNotFoundException {
+        // A newer provider zone may not exist in the bundled IANA database.
+      }
+    }
+    return instant.toUtc().add(Duration(seconds: utcOffsetSeconds));
+  }
+
+  Iterable<HourlyWeatherForecast> upcomingAt(DateTime instant) sync* {
+    final zone = timeZoneId;
+    final resolver = zone == null ? null : CivilTimeResolver();
+    for (final forecast in hourlyForecast) {
+      final hour = forecast.localTime;
+      if (resolver != null && zone != null) {
+        final resolution = resolver.resolve(
+          CivilDate.fromDateTime(hour),
+          hour.hour * 60 + hour.minute,
+          zone,
+        );
+        // Don't assign a guessed offset to an ambiguous or nonexistent hour.
+        if (resolution.status != CivilTimeStatus.invalidTimeZone) {
+          if (resolution.select(null)?.isAfter(instant) == true) yield forecast;
+          continue;
+        }
+      }
+      final utc = DateTime.utc(hour.year, hour.month, hour.day, hour.hour, hour.minute)
+          .subtract(Duration(seconds: utcOffsetSeconds));
+      if (utc.isAfter(instant)) yield forecast;
+    }
+  }
 
   Map<String, Object?> toJson() => {
     'observedAt': observedAt.toIso8601String(),
@@ -120,6 +159,7 @@ class WeatherSnapshot {
     'sunrise': sunrise?.toIso8601String(),
     'sunset': sunset?.toIso8601String(),
     'utcOffsetSeconds': utcOffsetSeconds,
+    if (timeZoneId != null) 'timezone': timeZoneId,
     'hourlyForecast': [for (final hour in hourlyForecast) hour.toJson()],
   };
 
@@ -156,6 +196,7 @@ class WeatherSnapshot {
       sunrise: date('sunrise'),
       sunset: date('sunset'),
       utcOffsetSeconds: (json['utcOffsetSeconds'] as num?)?.toInt() ?? 0,
+      timeZoneId: json['timezone'] as String?,
       hourlyForecast: hourlyForecastValues is List
           ? [
               for (final value in hourlyForecastValues)
@@ -259,6 +300,7 @@ class OpenMeteoWeatherService {
       sunrise: sunrise,
       sunset: sunset,
       utcOffsetSeconds: (body['utc_offset_seconds'] as num?)?.toInt() ?? 0,
+      timeZoneId: body['timezone'] as String?,
       hourlyForecast: hourly is Map<String, dynamic>
           ? _nextHours(hourly, observedAt)
           : const [],

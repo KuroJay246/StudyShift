@@ -495,7 +495,7 @@ internal object ScheduleWidgetViews {
 
         val content = runCatching { snapshot?.let(::JSONObject) }
             .getOrNull()
-            ?.takeIf { isSupportedWidgetSnapshotSchema(it.optInt("schemaVersion")) }
+            ?.takeIf { isSupportedWidgetSnapshotSchema(it.optInt("schemaVersion")) || it.isWidgetCoverageNotice() }
         val generatedAt = content?.optString("generatedAtUtc")
             ?.let { runCatching { Instant.parse(it) }.getOrNull() }
         val unavailable = content == null || generatedAt == null
@@ -510,7 +510,9 @@ internal object ScheduleWidgetViews {
         // can move through the saved 30-day projection after midnight without
         // displaying yesterday's count or next event. Older projections only
         // describe today's list and must not be guessed across a date change.
-        val stale = coverageStart == null || coverageEnd == null ||
+        val incomplete = content?.optBoolean("coverageIncomplete") == true
+        val stale = incomplete || !matchesWidgetZone(content?.optString("deviceTimeZoneId"), zone) ||
+            coverageStart == null || coverageEnd == null ||
             isWidgetSnapshotStale(widgetType, schemaVersion, today, coverageStart, coverageEnd)
         val nowMillis = time.nowMillis
         val weekProjection = content?.optJSONArray("week")
@@ -612,15 +614,11 @@ internal object ScheduleWidgetViews {
                     val interval = intervals.optJSONObject(intervalIndex) ?: continue
                     val start = interval.optLong("startEpochMillis", 0L)
                     val end = interval.optLong("endEpochMillis", 0L)
-                    if (start <= nowMillis && end > nowMillis && end < nextEnd) {
+                    if (preferWidgetInterval(start, end, nowMillis, nextStart, nextEnd)) {
                         next = event
                         nextStart = start
                         nextEnd = end
-                        ongoing = true
-                    } else if (!ongoing && start > nowMillis && end > nowMillis && start < nextStart) {
-                        next = event
-                        nextStart = start
-                        nextEnd = end
+                        ongoing = start <= nowMillis
                     }
                 }
             }
@@ -705,12 +703,13 @@ internal object ScheduleWidgetViews {
         views.setViewVisibility(R.id.widget_week_strip, View.GONE)
         views.setViewVisibility(R.id.widget_week_agenda, View.GONE)
         when {
-            unavailable || upcoming == null -> {
+            unavailable || (upcoming == null && !incomplete) -> {
                 views.setTextViewText(R.id.widget_heading, context.getString(R.string.schedule_widget_unavailable))
                 views.setTextViewText(R.id.widget_detail, context.getString(R.string.schedule_widget_open_app))
             }
             stale -> {
-                views.setTextViewText(R.id.widget_heading, context.getString(R.string.schedule_widget_stale))
+                val message = if (incomplete) "Open for full schedule" else context.getString(R.string.schedule_widget_stale)
+                views.setTextViewText(R.id.widget_heading, message)
                 views.setTextViewText(R.id.widget_detail, context.getString(R.string.schedule_widget_open_app))
             }
             widgetType == ScheduleWidgetConfigureActivity.TYPE_WEEK &&
@@ -865,14 +864,7 @@ internal object ScheduleWidgetViews {
                             if (timerFormat != null) {
                                 launcherClock = time.countdownBase(nextStart)
                             }
-                            if (timerFormat != null && launcherClock == null &&
-                                Instant.ofEpochMilli(nextStart).atZone(zone).toLocalDate() == today
-                            ) {
-                                // The detail line already shows the scheduled start and end.
-                                "Scheduled"
-                            } else {
-                                nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
-                            }
+                            nextEventTiming(nowMillis, nextStart, zone, timeFormatter(context), ::fits)
                         }
                     } else {
                         context.resources.getQuantityString(
@@ -1059,7 +1051,8 @@ internal object ScheduleWidgetViews {
             else -> "today"
         }
         launch.putExtra(MainActivity.EXTRA_SCHEDULE_DESTINATION, destination)
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        // Keep the Flutter task and its editor stack alive on a warm tap.
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return {
             views.setOnClickPendingIntent(
                 R.id.widget_root,

@@ -133,16 +133,22 @@ class WeatherRepository {
         );
         if (removesActive && remaining.isEmpty) return;
         // A damaged forecast must not prevent removal of its saved area.
-        final cache = _snapshotMap(current.weatherSnapshotJson);
-        final cachedPlace = decodeWeatherPlace(cache?['place']);
-        if (cachedPlace != null && _samePlace(cachedPlace, place)) {
+        final retained = _fixedReadings(current)
+            .where((item) => !_samePlace(item.place, place))
+            .toList();
+        if (retained.isEmpty) {
           await preferences.clearWeatherSnapshot();
+        } else {
+          await preferences.setWeatherSnapshot(_encodeReadings(retained));
         }
       });
 
   // A moving forecast is ephemeral. Never overwrite fixed places, store fixes,
   // or serve a previous town's cached reading as the user's current area.
-  Future<WeatherReading?> _follow(bool Function()? isForeground) async {
+  Future<WeatherReading?> _follow(
+    bool Function()? isForeground,
+    void Function()? onLocated,
+  ) async {
     Future<bool> allowed() async {
       if (isForeground?.call() != true) return false;
       final current = await preferences.load();
@@ -157,6 +163,7 @@ class WeatherRepository {
     try {
       place = await followPlace!();
       if (!await allowed()) return null;
+      onLocated?.call();
       snapshot = await service.currentWeather(place);
     } on Object {
       // Android may report cancellation after pause. Obsolete errors must
@@ -180,11 +187,12 @@ class WeatherRepository {
     AppPreferences appPreferences, {
     bool Function()? isForeground,
     bool Function()? isCurrent,
+    void Function()? onLocated,
   }) async {
     if (appPreferences.weatherEnabled != true) return null;
     if (appPreferences.weatherFollowLocation) {
       if (followPlace == null) throw const WeatherUnavailableException();
-      return _follow(isForeground);
+      return _follow(isForeground, onLocated);
     }
     final place = _decodePlace(appPreferences.weatherLocationJson);
     if (place == null) return null;
@@ -206,8 +214,9 @@ class WeatherRepository {
       // Only a failed fetch can fall back to a saved, matching forecast.
       final current = await preferences.load();
       if (!stillSelected(current)) return null;
-      final cached = _decodeSnapshot(current.weatherSnapshotJson);
-      if (cached != null && _samePlace(cached.place, place)) return cached;
+      for (final cached in _fixedReadings(current)) {
+        if (_samePlace(cached.place, place)) return cached;
+      }
       throw const WeatherUnavailableException();
     }
 
@@ -216,13 +225,20 @@ class WeatherRepository {
       // Keep selection validation and cache replacement atomic. The network
       // request has already completed outside the transaction.
       final saved = await preferences.database.transaction(() async {
-        if (!stillSelected(await preferences.load())) return false;
+        final current = await preferences.load();
+        if (!stillSelected(current)) return false;
         await preferences.setWeatherSnapshot(
-          jsonEncode({
-            'place': encodeWeatherPlace(place),
-            'snapshot': snapshot.toJson(),
-            'fetchedAt': fetchedAt.toIso8601String(),
-          }),
+          _encodeReadings([
+            WeatherReading(
+              place: place,
+              snapshot: snapshot,
+              fetchedAt: fetchedAt,
+              isCached: false,
+            ),
+            ..._fixedReadings(current)
+                .where((r) => !_samePlace(r.place, place))
+                .take(4),
+          ]),
         );
         // A refresh can be invalidated while Drift is writing. Returning
         // false here would commit a stale snapshot, so roll back instead.
@@ -258,9 +274,38 @@ class WeatherRepository {
     }
   }
 
-  WeatherReading? _decodeSnapshot(String? value) {
-    final json = _snapshotMap(value);
-    if (json == null) return null;
+  // Preserve the original single-place shape for older readers. Keep only
+  // explicitly saved places, never a trail of follow-location fixes.
+  String _encodeReadings(List<WeatherReading> readings) {
+    Map<String, Object> entry(WeatherReading r) => {
+      'place': encodeWeatherPlace(r.place),
+      'snapshot': r.snapshot.toJson(),
+      'fetchedAt': r.fetchedAt.toUtc().toIso8601String(),
+    };
+    return jsonEncode({
+      ...entry(readings.first),
+      if (readings.length > 1)
+        'otherPlaces': readings.skip(1).map(entry).toList(),
+    });
+  }
+
+  Iterable<WeatherReading> _fixedReadings(AppPreferences current) sync* {
+    final root = _snapshotMap(current.weatherSnapshotJson);
+    if (root == null) return;
+    final saved = weatherPlacesFor(current);
+    final others = root['otherPlaces'];
+    for (final entry in [root, if (others is List) ...others.take(4)]) {
+      if (entry is! Map<String, dynamic>) continue;
+      final reading = _decodeSnapshot(entry);
+      if (reading == null || !saved.any((p) => _samePlace(p, reading.place))) {
+        continue;
+      }
+      final age = DateTime.now().difference(reading.fetchedAt);
+      if (!age.isNegative && age < const Duration(hours: 24)) yield reading;
+    }
+  }
+
+  WeatherReading? _decodeSnapshot(Map<String, dynamic> json) {
     try {
       final place = decodeWeatherPlace(json['place']);
       final snapshotJson = json['snapshot'];
@@ -273,7 +318,7 @@ class WeatherRepository {
       return WeatherReading(
         place: place,
         snapshot: WeatherSnapshot.fromJson(snapshotJson),
-        fetchedAt: fetchedAt,
+        fetchedAt: fetchedAt.toLocal(),
         isCached: true,
       );
     } on TypeError {

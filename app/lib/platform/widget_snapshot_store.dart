@@ -18,6 +18,15 @@ class WidgetSnapshotStore {
   /// not cancel the last complete snapshot's pending native retry.
   int reserveGeneration() => ++_nextGeneration;
 
+  bool superseded(int generation) => generation <= _generation;
+
+  // Discard pre-reset reads and any delayed retry, even if no new snapshot
+  // has reached the Android bridge yet.
+  void invalidatePending() {
+    _generation = reserveGeneration();
+    _latest = Future<void>.value();
+  }
+
   Future<void> save(String snapshotJson, {int? generation}) {
     final requested = generation ?? reserveGeneration();
     assert(requested > 0 && requested <= _nextGeneration);

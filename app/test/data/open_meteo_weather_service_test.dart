@@ -49,6 +49,7 @@ void main() {
       } else {
         request.response.write(
           jsonEncode({
+            'timezone': 'America/New_York',
             'current': {
               'time': '2026-11-14T12:15',
               'temperature_2m': 29.4,
@@ -106,6 +107,22 @@ void main() {
     final places = await service.searchPlaces('Boundary');
     expect(places.map((place) => place.name), ['North', 'South']);
   });
+
+  test(
+    'forecast time zone survives cache and respects missing DST hour',
+    () async {
+      final fetched = await service.currentWeather(syntheticPlace);
+      final cached = WeatherSnapshot.fromJson(fetched.toJson());
+      expect(cached.timeZoneId, 'America/New_York');
+      expect(cached.localClockAt(DateTime.utc(2026, 3, 8, 6, 59)).hour, 1);
+      expect(cached.localClockAt(DateTime.utc(2026, 3, 8, 7)).hour, 3);
+      expect(
+        cached.upcomingAt(DateTime.utc(2026, 11, 14, 18)).single.localTime.hour,
+        14,
+      );
+      expect(cached.upcomingAt(DateTime.utc(2026, 11, 14, 19)), isEmpty);
+    },
+  );
 
   test('weather uses local time to select the current rain chance', () async {
     final place = WeatherPlace(

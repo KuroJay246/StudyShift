@@ -66,7 +66,6 @@ class MainActivity : FlutterActivity() {
     private var pendingImportOcrName: String? = null
     private var applyLauncherIconAfterLeaving = false
     private var pendingLocationResult: MethodChannel.Result? = null
-    private val locationRequestCode = 7210
     private val followPermissionCode = 7211
     private val weatherFixes = WeatherFixLifecycle()
 
@@ -95,6 +94,14 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         applyStoredScreenPrivacy()
         publishWidgetPickerPreview()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent) // Also forwards notification taps to their plugin.
+        val destination = intent.getStringExtra(EXTRA_SCHEDULE_DESTINATION) ?: return
+        val messenger = flutterEngine?.dartExecutor?.binaryMessenger ?: return
+        MethodChannel(messenger, "app.shiftstudy/widget")
+            .invokeMethod("openDestination", destination)
     }
 
     /** Seed the first Flutter frame with the appearance already used by Android's splash. */
@@ -535,6 +542,7 @@ class MainActivity : FlutterActivity() {
                             importPreferences.getString("pending_source_uri", null)
                                 ?.let(Uri::parse),
                         ).distinct()
+                        WidgetSnapshotDelivery.publisher(applicationContext).invalidateBeforeReset()
                         val resetResult = AppOwnedPreferenceReset.clearPreferenceFiles(
                             snapshot = { name ->
                                 getSharedPreferences(name, MODE_PRIVATE).all.mapValues { (_, value) ->
@@ -603,8 +611,14 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                         }
                     }
-                    "getApproximateLocation" -> requestApproximateLocation(result)
-                    "requestFollowPermission" -> requestApproximateLocation(result, permissionOnly = true)
+                    "getApproximateLocation" -> {
+                        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                            result.error("location_permission_required", "Allow approximate location first.", null)
+                        } else {
+                            resolveApproximateLocation(result)
+                        }
+                    }
+                    "requestFollowPermission" -> requestWeatherPermission(result)
                     "getForegroundLocation" -> {
                         val error = foregroundWeatherError(weatherFixes.resumed) {
                             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -630,22 +644,23 @@ class MainActivity : FlutterActivity() {
                         if (snapshot == null || snapshot.length > 64_000 || !isPublishableWidgetSnapshot(snapshot)) {
                             result.error("invalid_snapshot", "Snapshot is missing, incomplete or too large.", null)
                         } else {
-                            val saved = getSharedPreferences("shift_study_widget", MODE_PRIVATE)
-                                .edit()
-                                .putString("schedule_snapshot_v1", snapshot)
-                                .commit()
-                            if (saved) {
-                                if (ScheduleWidgetRefreshScheduler.refreshAndReschedule(this)) {
-                                    result.success(true)
-                                } else {
-                                    result.error(
-                                        "widget_refresh_failed",
-                                        "Widget data saved. Android could not complete the refresh.",
-                                        null,
-                                    )
+                            WidgetSnapshotDelivery.publisher(applicationContext).enqueue(snapshot) { outcome ->
+                                runOnUiThread {
+                                    when (outcome) {
+                                        WidgetSaveOutcome.SAVED -> result.success(true)
+                                        WidgetSaveOutcome.REDRAW_FAILED -> result.error(
+                                            "widget_refresh_failed",
+                                            "Widget data saved. Android could not complete the refresh.", null,
+                                        )
+                                        WidgetSaveOutcome.WRITE_FAILED -> result.error(
+                                            "snapshot_write_failed", "Could not persist widget data.", null,
+                                        )
+                                        WidgetSaveOutcome.RESET -> result.error(
+                                            "snapshot_reset", "Widget update cancelled by data reset.", null,
+                                        )
+                                    }
                                 }
                             }
-                            else result.error("snapshot_write_failed", "Could not persist widget data.", null)
                         }
                     }
                     else -> result.notImplemented()
@@ -1068,17 +1083,17 @@ class MainActivity : FlutterActivity() {
         null
     }
 
-    private fun requestApproximateLocation(result: MethodChannel.Result, permissionOnly: Boolean = false) {
+    private fun requestWeatherPermission(result: MethodChannel.Result) {
         if (pendingLocationResult != null) {
             result.error("location_request_in_progress", "A location request is already running.", null)
             return
         }
         if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             pendingLocationResult = result
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), if (permissionOnly) followPermissionCode else locationRequestCode)
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), followPermissionCode)
             return
         }
-        if (permissionOnly) result.success(null) else resolveApproximateLocation(result)
+        result.success(null)
     }
 
     @Deprecated("Use the Android permission result APIs")
@@ -1088,11 +1103,11 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != locationRequestCode && requestCode != followPermissionCode) return
+        if (requestCode != followPermissionCode) return
         val result = pendingLocationResult ?: return
         pendingLocationResult = null
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            if (requestCode == followPermissionCode) result.success(null) else resolveApproximateLocation(result)
+            result.success(null)
         } else {
             result.error("location_permission_denied", "Approximate location permission was denied.", null)
         }
@@ -1226,15 +1241,16 @@ class MainActivity : FlutterActivity() {
                 return weatherFixes.resumed && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
             }
 
-            val timeout = Runnable {
+            fun useRecentOrFail(code: String) {
                 val cached = recentFix()
                 if (cached != null) {
                     respond(cached)
                 } else {
                     // Access can change while the provider is still waiting.
-                    request.fail(foregroundWeatherError(weatherFixes.resumed, ::permitted) ?: "location_timeout")
+                    request.fail(foregroundWeatherError(weatherFixes.resumed, ::permitted) ?: code)
                 }
             }
+            val timeout = Runnable { useRecentOrFail("location_timeout") }
             val slowFix = Runnable { request.onSlowFix(::networkEnabled) }
             val fallback: (() -> Unit)? = if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -1244,7 +1260,7 @@ class MainActivity : FlutterActivity() {
                     if (networkEnabled()) {
                         query(LocationManager.NETWORK_PROVIDER)
                     } else if (pending.isEmpty()) {
-                        request.fail()
+                        request.unavailable()
                     }
                 }
             } else null
@@ -1257,12 +1273,9 @@ class MainActivity : FlutterActivity() {
                     for (signal in signals) signal.cancel()
                 },
                 fallback = fallback,
+                onExhausted = { useRecentOrFail("location_unavailable") },
             ) {
-                val cached = recentFix()
-                if (cached != null) {
-                    respond(cached)
-                    return@start
-                }
+                // Ask Android for a current fix before considering last-known data.
                 // Both providers share a single twelve-second deadline.
                 locationHandler.postDelayed(timeout, WeatherFixRequest.TIMEOUT_MS)
                 if (fallback != null) locationHandler.postDelayed(slowFix, WeatherFixRequest.NETWORK_START_MS)
@@ -1293,12 +1306,9 @@ class MainActivity : FlutterActivity() {
         location: Location,
         onResolved: (ResolvedAreaName?) -> Unit,
     ) {
-        if (!Geocoder.isPresent()) {
-            onResolved(null)
-            return
-        }
-
-        val geocoder = Geocoder(this, Locale.getDefault())
+        val geocoder = systemStatus {
+            if (Geocoder.isPresent()) Geocoder(this, Locale.getDefault()) else null
+        } ?: return onResolved(null)
         val completed = AtomicBoolean(false)
         val timeout = Runnable {
             if (completed.compareAndSet(false, true)) onResolved(null)
@@ -1356,7 +1366,7 @@ class MainActivity : FlutterActivity() {
             }
         } catch (_: IOException) {
             finish(null)
-        } catch (_: IllegalArgumentException) {
+        } catch (_: RuntimeException) {
             finish(null)
         }
     }

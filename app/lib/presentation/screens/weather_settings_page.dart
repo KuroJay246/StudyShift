@@ -9,6 +9,7 @@ import '../../data/open_meteo_weather_service.dart';
 import '../../data/preferences_repository.dart';
 import '../../data/weather_repository.dart';
 import '../design/studyshift_spacing.dart';
+import '../schedule_format.dart';
 import '../widgets/settings_list.dart';
 import '../weather_condition_icon.dart';
 
@@ -136,7 +137,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
         ? reading?.asData?.value?.place
         : _decodeSavedLocation(locationJson);
     final forecast = reading?.isLoading == true ? null : reading?.asData?.value;
-    final checkingArea = following && reading?.isLoading == true;
+    final loadingForecast = following && reading?.isLoading == true;
+    final checkingArea = loadingForecast && !ref.watch(weatherFixReadyProvider);
     // A new follow attempt supersedes an earlier one-time lookup error.
     // Search and save errors belong to separate actions and must survive.
     if (following) {
@@ -147,12 +149,12 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
       });
     }
     final message = _message ?? _oneTimeError;
-    final locationGuidance = following && !checkingArea
+    final locationGuidance = following && !loadingForecast
         ? _locationGuidance(reading?.error)
         : null;
     final deniedWhileFollowing = switch (reading?.error) {
       PlatformException(code: 'location_permission_denied') =>
-        following && !checkingArea,
+        following && !loadingForecast,
       _ => false,
     };
     final areaUnavailable = following
@@ -237,6 +239,8 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
                   ? Text(
                       checkingArea
                           ? 'Checking your area…'
+                          : loadingForecast
+                          ? 'Area found · Fetching weather…'
                           : areaUnavailable
                           ? 'Current area unavailable'
                           : location?.label ?? 'Forecast unavailable',
@@ -255,9 +259,12 @@ class _WeatherSettingsPageState extends ConsumerState<WeatherSettingsPage> {
           if (forecast case final value?) ...[
             const SizedBox(height: 12),
             Text(
-              '${value.isCached ? 'Saved forecast' : 'Updated'} · '
-              '${MaterialLocalizations.of(context).formatShortDate(value.fetchedAt.toLocal())} · '
-              '${TimeOfDay.fromDateTime(value.fetchedAt.toLocal()).format(context)}',
+              formatForecastTimestamp(
+                context,
+                value.fetchedAt,
+                use24Hour: preferenceUses24Hour(preferences, context),
+                cached: value.isCached,
+              ),
               style: Theme.of(context).textTheme.bodyMedium,
             ),
           ],

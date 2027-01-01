@@ -92,10 +92,17 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
     private var finished = false
 
     private var fallback: (() -> Unit)? = null
+    private var onExhausted: (() -> Unit)? = null
 
-    fun start(stop: () -> Unit, fallback: (() -> Unit)? = null, register: () -> Unit) {
+    fun start(
+        stop: () -> Unit,
+        fallback: (() -> Unit)? = null,
+        onExhausted: (() -> Unit)? = null,
+        register: () -> Unit,
+    ) {
         stopUpdates = stop
         this.fallback = fallback
+        this.onExhausted = onExhausted
         attempt(register)
     }
 
@@ -123,7 +130,13 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
         if (finished || stopUpdates == null || anotherPending) return
         val next = fallback
         fallback = null
-        if (next == null) fail() else attempt(next)
+        if (next != null) {
+            attempt(next)
+        } else {
+            val lastAttempt = onExhausted
+            onExhausted = null
+            if (lastAttempt == null) fail() else attempt(lastAttempt)
+        }
     }
 
     private fun attempt(register: () -> Unit, anotherPending: Boolean = false) {
@@ -156,6 +169,7 @@ internal class WeatherFixRequest(private val onError: (String) -> Unit) {
         val stop = stopUpdates ?: return
         stopUpdates = null
         fallback = null
+        onExhausted = null
         // Android may have revoked access or removed the provider during cleanup.
         try {
             stop()

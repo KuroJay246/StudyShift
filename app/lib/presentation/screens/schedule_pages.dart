@@ -88,6 +88,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
   DateTime Function()? get clock => widget.clock;
 
   Timer? _clockRefresh;
+  bool _weatherVisible = false;
   DateTime? _lastWeatherRefreshAttempt;
   WeatherPlace? _pendingWeatherPlace;
 
@@ -183,6 +184,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
   }
 
   void _refreshWeatherIfDue() {
+    if (!_weatherVisible) return;
     if (ref.read(appPreferencesProvider).value?.weatherEnabled != true) return;
     final now = _now();
     final lastAttempt = _lastWeatherRefreshAttempt;
@@ -219,7 +221,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
       await refreshedSchedule;
       if (!mounted) return;
       final preferences = await ref.read(appPreferencesProvider.future);
-      if (!mounted || preferences.weatherEnabled != true) return;
+      if (!mounted || !_weatherVisible || preferences.weatherEnabled != true) return;
       _invalidateWeatherReading();
       await ref.read(weatherReadingProvider.future);
     } on Object {
@@ -265,7 +267,11 @@ class _TodayPageState extends ConsumerState<TodayPage>
       data: (allItems) {
         final compactLayout = MediaQuery.sizeOf(context).height < 500;
         final now = clock?.call() ?? DateTime.now();
-        if (preferences?.weatherEnabled == true) {
+        final today = CivilDate.fromDateTime(now);
+        final isToday = selectedDay == today;
+        _weatherVisible = isToday && TickerMode.valuesOf(context).enabled &&
+            preferences?.weatherEnabled == true;
+        if (_weatherVisible) {
           _lastWeatherRefreshAttempt ??= now;
         } else {
           _lastWeatherRefreshAttempt = null;
@@ -289,7 +295,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
         }
         final use24 = preferenceUses24Hour(preferences, context);
         final weatherPreferences = preferences;
-        final weatherReading = preferences?.weatherEnabled == true
+        final weatherReading = _weatherVisible
             ? ref.watch(weatherReadingProvider)
             : const AsyncData<WeatherReading?>(null);
         final adjustments = ref.watch(workOvertimeAdjustmentsProvider);
@@ -355,8 +361,6 @@ class _TodayPageState extends ConsumerState<TodayPage>
             ? null
             : item.timeZoneId;
 
-        final today = CivilDate.fromDateTime(now);
-        final isToday = selectedDay == today;
         final availabilityOccurrences = queries.forRange(
           allItems,
           selectedDay.addDays(-1),
@@ -488,29 +492,31 @@ class _TodayPageState extends ConsumerState<TodayPage>
         }
 
         final weatherReadingValue = weatherReading.asData?.value;
-        ref.listen<AsyncValue<WeatherReading?>>(weatherReadingProvider, (
-          _,
-          next,
-        ) {
-          // Pending belongs only to the transition. A terminal error must
-          // expose the normal retry action, just as a successful read exposes
-          // the forecast. A later settings selection also supersedes a swipe.
-          final pending = _pendingWeatherPlace;
-          if (pending == null || next.isLoading) return;
-          final current = ref.read(appPreferencesProvider).asData?.value;
-          if (current == null) return;
-          final selected = _savedWeatherPlace(current);
-          final loaded = next.asData?.value?.place;
-          if (next.hasError ||
-              current.weatherEnabled != true ||
-              current.weatherFollowLocation ||
-              selected == null ||
-              !_sameWeatherPlace(pending, selected) ||
-              loaded == null ||
-              _sameWeatherPlace(pending, loaded)) {
-            setState(() => _pendingWeatherPlace = null);
-          }
-        });
+        if (_weatherVisible) {
+          ref.listen<AsyncValue<WeatherReading?>>(weatherReadingProvider, (
+            _,
+            next,
+          ) {
+            // Pending belongs only to the transition. A terminal error must
+            // expose the normal retry action, just as a successful read exposes
+            // the forecast. A later settings selection also supersedes a swipe.
+            final pending = _pendingWeatherPlace;
+            if (pending == null || next.isLoading) return;
+            final current = ref.read(appPreferencesProvider).asData?.value;
+            if (current == null) return;
+            final selected = _savedWeatherPlace(current);
+            final loaded = next.asData?.value?.place;
+            if (next.hasError ||
+                current.weatherEnabled != true ||
+                current.weatherFollowLocation ||
+                selected == null ||
+                !_sameWeatherPlace(pending, selected) ||
+                loaded == null ||
+                _sameWeatherPlace(pending, loaded)) {
+              setState(() => _pendingWeatherPlace = null);
+            }
+          });
+        }
         final pendingPlace = _pendingWeatherPlace;
         final following = weatherPreferences?.weatherFollowLocation == true;
         final weatherPlaces = weatherPreferences?.weatherEnabled == true
@@ -573,7 +579,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
                       // Keep usable data visible, but retire a failed attempt
                       // as soon as the user starts a new one.
                       skipLoadingOnRefresh: !weatherReading.hasError,
-                      loading: () => const _WeatherLoadingSummary(),
+                      loading: () => _WeatherLoadingSummary(
+                        locating: following && !ref.watch(weatherFixReadyProvider),
+                      ),
                       error: (error, _) {
                         if (following && error is PlatformException) {
                           if (error.code == 'location_permission_denied') {
@@ -646,7 +654,9 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     TodayHero(
                       greeting: _greeting(
                         greetingHour,
-                        weatherReadingValue?.snapshot.isDay,
+                        weatherReadingValue?.isCached == true
+                            ? null
+                            : weatherReadingValue?.snapshot.isDay,
                       ),
                       hour: greetingHour,
                       dateLabel: localizations.formatFullDate(date),
@@ -889,7 +899,11 @@ class _TodayPageState extends ConsumerState<TodayPage>
 
               return forecast.when(
                 skipLoadingOnRefresh: !forecast.hasError,
-                loading: () => const _WeatherLoadingSummary(),
+                loading: () => _WeatherLoadingSummary(
+                  locating:
+                      sheetRef.watch(appPreferencesProvider).value?.weatherFollowLocation == true &&
+                      !sheetRef.watch(weatherFixReadyProvider),
+                ),
                 error: (error, _) => Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -924,6 +938,7 @@ class _TodayPageState extends ConsumerState<TodayPage>
                     ? _WeatherSetupSummary(onTap: chooseLocation)
                     : _WeatherSummaryCard(
                         reading: reading,
+                        now: _now(),
                         use24Hour: use24Hour,
                         onRefresh: forecast.isLoading ? null : retry,
                       ),
@@ -1162,8 +1177,8 @@ class _TodayWeatherCaption extends StatelessWidget {
         'Sunrise ${formatMinute(weather.sunrise!.hour * 60 + weather.sunrise!.minute, use24Hour: use24Hour)}',
       if (preferences.showWeatherSunriseSunset && weather.sunset != null)
         'Sunset ${formatMinute(weather.sunset!.hour * 60 + weather.sunset!.minute, use24Hour: use24Hour)}',
-      if (preferences.showWeatherLastUpdated)
-        'Updated ${formatMinute(reading.fetchedAt.hour * 60 + reading.fetchedAt.minute, use24Hour: use24Hour)}',
+      if (preferences.showWeatherLastUpdated && !reading.isCached)
+        'Updated ${formatMinute(reading.fetchedAt.toLocal().hour * 60 + reading.fetchedAt.toLocal().minute, use24Hour: use24Hour)}',
     ];
     final caption = preferences.showWeatherLocationAndCondition
         ? '${reading.place.name} · ${weatherDescription(weather.weatherCode)}'
@@ -1243,11 +1258,13 @@ class _TodayWeatherCaption extends StatelessWidget {
 
 class _WeatherLoadingSummary extends StatelessWidget {
   const _WeatherLoadingSummary({
+    this.locating = false,
     this.placeName,
     this.pageIndex = 0,
     this.pageCount = 0,
   });
 
+  final bool locating;
   final String? placeName;
   final int pageIndex;
   final int pageCount;
@@ -1255,7 +1272,7 @@ class _WeatherLoadingSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     label: placeName == null
-        ? 'Loading local weather'
+        ? locating ? 'Checking your area' : 'Loading local weather'
         : 'Updating weather for $placeName',
     excludeSemantics: true,
     liveRegion: true,
@@ -1277,7 +1294,7 @@ class _WeatherLoadingSummary extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  placeName ?? 'Loading weather',
+                  placeName ?? (locating ? 'Checking your area…' : 'Loading weather'),
                   maxLines: placeName == null ? null : 1,
                   overflow: placeName == null ? null : TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium,
@@ -1368,11 +1385,13 @@ class _WeatherUnavailableSummary extends StatelessWidget {
 class _WeatherSummaryCard extends StatelessWidget {
   const _WeatherSummaryCard({
     required this.reading,
+    required this.now,
     required this.use24Hour,
     required this.onRefresh,
   });
 
   final WeatherReading reading;
+  final DateTime now;
   final bool use24Hour;
   final VoidCallback? onRefresh;
 
@@ -1380,6 +1399,7 @@ class _WeatherSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final weather = reading.snapshot;
+    final upcoming = weather.upcomingAt(now).toList();
     final icon = weatherIconFor(
       code: weather.weatherCode,
       isDay: weather.isDay,
@@ -1477,10 +1497,19 @@ class _WeatherSummaryCard extends StatelessWidget {
                   ],
                 ),
               ],
-            if (weather.hourlyForecast.isNotEmpty) ...[
-              const SizedBox(height: 16),
+            Text(
+              formatForecastTimestamp(
+                context,
+                reading.fetchedAt,
+                use24Hour: use24Hour,
+                cached: reading.isCached,
+              ),
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            if (upcoming.isNotEmpty) ...[
               Text(
-                'Coming up',
+                reading.isCached ? 'Saved hourly forecast' : 'Coming up',
                 style: theme.textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -1489,7 +1518,7 @@ class _WeatherSummaryCard extends StatelessWidget {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  children: weather.hourlyForecast.map((forecast) {
+                  children: upcoming.map((forecast) {
                     final forecastIcon = weatherIconFor(
                       code: forecast.weatherCode,
                       isDay: forecast.isDay,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shift_study/presentation/app_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shift_study/domain/roster_association.dart';
 import 'package:shift_study/domain/schedule.dart';
@@ -85,6 +86,64 @@ void main() {
     );
   });
 
+  testWidgets('crew and service details adapt without repeated labels', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final width in [320, 360, 412, 600, 800]) {
+      for (final scale in [1.0, 1.5, 2.0]) {
+        tester.view.physicalSize = Size(
+          width.toDouble(),
+          width >= 600 ? 360 : 800,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: AppTheme.light(),
+            darkTheme: AppTheme.dark(),
+            themeMode: scale == 1
+                ? ThemeMode.dark
+                : scale == 1.5
+                ? ThemeMode.light
+                : ThemeMode.system,
+            home: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(scale)),
+                child: RosterTeamDialog(
+                  groups: _group([
+                    _row('Alex', 'P'),
+                    _row('Zoë 長い名前 International Operations', 'P'),
+                    _row('Lee', 'T1', service: 'Transport'),
+                    _row('Kai', 'T2', service: 'Transport'),
+                  ]),
+                  shiftLabel: 'Tuesday · P · 10:00–15:00',
+                  use24Hour: true,
+                  onCrewDecision: (_, _) async {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('One room in common'), findsNothing);
+        expect(find.text('Why this match?'), findsNothing);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: '$width dp, scale $scale',
+        );
+        await tester.ensureVisible(find.text('Transport'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(ExpansionTile).last);
+        await tester.pumpAndSettle();
+        expect(find.text('Person Lee (T1)'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
   testWidgets('service choices are explicit, per operator and retryable', (
     tester,
   ) async {
@@ -132,6 +191,10 @@ void main() {
     expect(find.text('Person E (T1) / Person F (T2)'), findsOneWidget);
     await tap(find.text('Transport'));
     expect(actions, isEmpty);
+    expect(find.text('Person E (T1) / Person F (T2)'), findsNothing);
+    expect(find.text('Person E (T1)'), findsOneWidget);
+    expect(find.textContaining('One room in common'), findsNothing);
+    expect(find.text('Why this match?'), findsNothing);
     await tap(find.text('Worked together').last);
     expect(actions.single, (other, CrewDecision.workedTogether));
     expect(find.textContaining('Could not save'), findsOneWidget);

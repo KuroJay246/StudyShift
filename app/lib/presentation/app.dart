@@ -285,6 +285,7 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
   late CivilDate _selectedDay;
   bool _followingToday = true;
   ReminderDestination? _pendingReminderDestination;
+  _Destination? _pendingWidgetDestination;
   String? _lastOpenedReminder;
   double _destinationSwipeDistance = 0;
   late final ValueNotifier<double> _pagePosition;
@@ -294,16 +295,18 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
 
   DateTime _now() => widget.clock?.call() ?? DateTime.now();
 
+  static _Destination _destinationFor(String value) => switch (value) {
+    'week' => _Destination.week,
+    'work' => _Destination.work,
+    'study' => _Destination.school,
+    'more' => _Destination.more,
+    _ => _Destination.today,
+  };
+
   @override
   void initState() {
     super.initState();
-    _selected = switch (widget.initialDestination) {
-      'week' => _Destination.week,
-      'work' => _Destination.work,
-      'study' => _Destination.school,
-      'more' => _Destination.more,
-      _ => _Destination.today,
-    };
+    _selected = _destinationFor(widget.initialDestination);
     final initialIndex = _items.indexWhere(
       (item) => item.destination == _selected,
     );
@@ -579,26 +582,40 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
     _settleToIndex(targetIndex, items, visualTargetIndex: visualTargetIndex);
   }
 
-  void _openReminderDestination(ReminderDestination destination) {
-    final items = ref.read(scheduleItemsProvider).asData?.value;
-    if (items == null) {
-      _pendingReminderDestination = destination;
+  // Keep only the latest external request. Never dismiss an editor or open a
+  // second route over a dialog. ModalRoute rebuilds us on return to the shell.
+  void _schedulePendingNavigation() {
+    if (_pendingReminderDestination == null &&
+        _pendingWidgetDestination == null) {
       return;
     }
-    final occurrence = destination.resolve(items);
-    if (occurrence == null) {
-      _pendingReminderDestination = null;
-      return;
-    }
-    final identity = '${occurrence.item.id}|${occurrence.date}';
-    if (_lastOpenedReminder == identity) return;
-    _lastOpenedReminder = identity;
-    _pendingReminderDestination = null;
+    final route = ModalRoute.of(context);
+    if (_guideStep != null || route?.isCurrent == false) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) {
-        if (_lastOpenedReminder == identity) _lastOpenedReminder = null;
+      if (!mounted || _guideStep != null || route?.isCurrent == false) return;
+      final tab = _pendingWidgetDestination;
+      if (tab != null) {
+        _pendingWidgetDestination = null;
+        final items = _items;
+        final index = items.indexWhere((item) => item.destination == tab);
+        _navigateToIndex(index < 0 ? 0 : index, items);
         return;
       }
+      final destination = _pendingReminderDestination;
+      if (destination == null) return;
+      final items = ref.read(scheduleItemsProvider).asData?.value;
+      if (items == null) return;
+      _pendingReminderDestination = null;
+      final occurrence = destination.resolve(items);
+      if (occurrence == null) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('This event is no longer available.')),
+        );
+        return;
+      }
+      final identity = '${occurrence.item.id}|${occurrence.date}';
+      if (_lastOpenedReminder == identity) return;
+      _lastOpenedReminder = identity;
       try {
         await showScheduleDetails(
           context,
@@ -888,15 +905,27 @@ class _ScheduleShellState extends ConsumerState<ScheduleShell>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(warmWidgetDestinationsProvider, (previous, next) {
+      next.whenData(
+        (tap) => setState(() {
+          _pendingReminderDestination = null;
+          _pendingWidgetDestination = _destinationFor(tap.destination);
+        }),
+      );
+    });
     ref.listen(reminderDestinationsProvider, (previous, next) {
-      next.whenData(_openReminderDestination);
+      next.whenData((destination) {
+        if (_lastOpenedReminder ==
+            '${destination.itemId}|${destination.occurrenceDate}') {
+          return;
+        }
+        setState(() {
+          _pendingReminderDestination = destination;
+          _pendingWidgetDestination = null;
+        });
+      });
     });
-    ref.listen(scheduleItemsProvider, (previous, next) {
-      final pending = _pendingReminderDestination;
-      if (pending != null) {
-        next.whenData((_) => _openReminderDestination(pending));
-      }
-    });
+    _schedulePendingNavigation();
     final items = _items;
     final selectedIndex = items.indexWhere(
       (item) => item.destination == _selected,

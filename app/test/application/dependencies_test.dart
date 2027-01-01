@@ -83,18 +83,6 @@ void main() {
       intervals: [EventInterval.sameDay(startMinute: 540, endMinute: 1020)],
       timeZoneId: 'America/Barbados',
     );
-    final session = WorkSession(
-      id: 'synthetic-active-session',
-      scheduleItemId: shift.id,
-      occurrenceDate: date,
-      title: shift.title,
-      category: WorkCategory.shift,
-      intervals: [
-        WorkSessionInterval(
-          startedAt: now.toUtc().subtract(const Duration(minutes: 30)),
-        ),
-      ],
-    );
     final container = ProviderContainer(
       overrides: [
         scheduleDatabaseProvider.overrideWith((ref) {
@@ -106,6 +94,10 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    await container.read(scheduleRepositoryProvider).save(shift);
+    await container.read(workSessionRepositoryProvider).startScheduled(
+      shift, date, startedAt: now.toUtc().subtract(const Duration(minutes: 30)),
+    );
     final subscription = container.listen(
       widgetSnapshotSyncProvider,
       (previous, next) {},
@@ -116,7 +108,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(writes, 0, reason: 'Partial startup data must not replace the saved widget snapshot.');
 
-    sessions.add([session]);
+    // A lagging stream must not erase the already committed active session.
+    sessions.add([]);
     final snapshot = await firstSnapshot.future.timeout(const Duration(seconds: 2));
     final actual =
         (snapshot['actualWorkSessions'] as List).single as Map<String, dynamic>;

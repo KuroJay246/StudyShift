@@ -234,21 +234,22 @@ class _RosterTeamDialogState extends State<RosterTeamDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        RosterAssignmentRow(
-          link,
-          use24Hour: widget.use24Hour,
-          showName: showName,
-        ),
+        if (showName)
+          Text(
+            '${link.name} (${link.code})${confirmed ? " · Confirmed by you" : ""}',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+        for (final interval in link.intervals)
+          Text(
+            formatInterval(interval, use24Hour: widget.use24Hour),
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
         if (widget.onCrewDecision != null) ...[
           if (_failed == link)
             Text(
               'Could not save. Reopen this shift to check the latest roster.',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
-          Text(
-            'For this shift only',
-            style: Theme.of(context).textTheme.labelMedium,
-          ),
           Wrap(
             children: [
               if (!confirmed)
@@ -291,19 +292,33 @@ class _RosterTeamDialogState extends State<RosterTeamDialog> {
             ),
             const SizedBox(width: StudyShiftSpacing.x2),
           ],
-          Expanded(child: Text(name)),
+          Expanded(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: StudyShiftSpacing.x2,
+              children: [
+                Text(name),
+                Text(
+                  _codes(links),
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
-      subtitle: Text(
-        [
-          _codes(links),
-          if (links.any((l) => l.decision == CrewDecision.workedTogether))
-            'Confirmed by you',
-        ].join(' · '),
-      ),
-      children: [for (final link in links) _evidence(link)],
+      subtitle: links.any((l) => l.decision == CrewDecision.workedTogether)
+          ? const Text('Confirmed by you')
+          : null,
+      children: [
+        for (final link in links) _evidence(link, showName: links.length > 1),
+      ],
     );
   }
+
+  final _expandedServices = <String>{};
 
   Widget _service(String label, RosterWorkerGroups workers) {
     final names = [
@@ -314,7 +329,16 @@ class _RosterTeamDialogState extends State<RosterTeamDialog> {
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       title: Text(label),
-      subtitle: Text(names.join(' / ')),
+      subtitle: _expandedServices.contains(label)
+          ? null
+          : Text(names.join(' / ')),
+      onExpansionChanged: (open) => setState(() {
+        if (open) {
+          _expandedServices.add(label);
+        } else {
+          _expandedServices.remove(label);
+        }
+      }),
       children: [
         for (final links in workers.values)
           for (final link in links) _evidence(link, showName: true),
@@ -366,10 +390,6 @@ class _RosterTeamDialogState extends State<RosterTeamDialog> {
             if (group.services.isNotEmpty) ...[
               const Divider(),
               Text('Services', style: text.titleMedium),
-              Text(
-                'The roster shows availability. Confirm who worked with your crew.',
-                style: text.bodySmall,
-              ),
               for (final entry in group.services.entries)
                 _service(entry.key, entry.value),
             ],

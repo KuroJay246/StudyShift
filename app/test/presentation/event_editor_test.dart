@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show Tristate;
 
 import 'package:drift/native.dart';
@@ -47,7 +48,161 @@ class _DeniedReminderService extends LocalReminderService {
   }
 }
 
+class _UnavailableReminderService extends LocalReminderService {
+  @override
+  Future<ReminderPermissionResult> requestPermissions() async {
+    throw StateError('Service unavailable');
+  }
+}
+
+class _ControlledSave extends ScheduleRepository {
+  _ControlledSave(super.database);
+  final ids = <String>[];
+  final proceed = Completer<void>();
+
+  @override
+  Future<void> save(ScheduleItem item) async {
+    ids.add(item.id);
+    if (ids.length == 1) throw const FormatException('Storage busy');
+    await proceed.future;
+    await super.save(item);
+  }
+}
+
 void main() {
+  Future<void> openEditor(WidgetTester tester, ScheduleRepository repo) async {
+    final container = ProviderContainer(
+      overrides: [
+        scheduleDatabaseProvider.overrideWithValue(repo.database),
+        scheduleRepositoryProvider.overrideWithValue(repo),
+        deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+      ],
+    );
+    addTearDown(repo.database.close);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: Scaffold(body: Text('Home'))),
+      ),
+    );
+    unawaited(
+      Navigator.of(tester.element(find.text('Home'))).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const EventEditorPage(kind: ScheduleKind.personal),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, 'Draft event');
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'post-save reminder exception leaves one saved event and reports setup separately',
+    (tester) async {
+      final repo = ScheduleRepository(
+        ScheduleDatabase.forTesting(NativeDatabase.memory()),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(repo.database),
+          deviceTimeZoneProvider.overrideWith((ref) => _TestTimeZone()),
+          localReminderServiceProvider.overrideWithValue(
+            _UnavailableReminderService(),
+          ),
+        ],
+      );
+      addTearDown(repo.database.close);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: Text('Home'))),
+        ),
+      );
+      unawaited(
+        Navigator.of(tester.element(find.text('Home'))).push<void>(
+          MaterialPageRoute(
+            builder: (_) => const EventEditorPage(kind: ScheduleKind.work),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).first, 'QA shift');
+      await tester.scrollUntilVisible(
+        find.text('Reminder'),
+        400,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<int?>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('15 minutes before').last);
+      await tester.pumpAndSettle();
+      await _saveEvent(tester);
+      expect(find.text('Home'), findsOneWidget);
+      expect(
+        find.text('Saved. Check reminder setup in Settings.'),
+        findsOneWidget,
+      );
+      expect((await repo.getItems()).single.reminderMinutesBefore, 15);
+    },
+  );
+
+  testWidgets('dirty editor protects unsaved changes until explicit discard', (
+    tester,
+  ) async {
+    final repo = ScheduleRepository(
+      ScheduleDatabase.forTesting(NativeDatabase.memory()),
+    );
+    await openEditor(tester, repo);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft event'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsOneWidget);
+    expect(await repo.getItems(), isEmpty);
+  });
+
+  testWidgets(
+    'editor retry keeps identity, blocks double save and preserves covering route',
+    (tester) async {
+      final repo = _ControlledSave(
+        ScheduleDatabase.forTesting(NativeDatabase.memory()),
+      );
+      await openEditor(tester, repo);
+      final save = find.byKey(const ValueKey('event-save-button'));
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(repo.ids, hasLength(1));
+      await tester.tap(save);
+      await tester.tap(save);
+      await tester.pump();
+      expect(repo.ids, [repo.ids.first, repo.ids.first]);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(EventEditorPage), findsOneWidget);
+      unawaited(
+        showDialog<void>(
+          context: tester.element(find.byType(EventEditorPage)),
+          builder: (_) => const AlertDialog(title: Text('Independent dialog')),
+        ),
+      );
+      repo.proceed.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Independent dialog'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Home'), findsOneWidget);
+      expect((await repo.getItems()).single.id, repo.ids.first);
+    },
+  );
   testWidgets('study profile terminology appears in add form', (tester) async {
     final database = ScheduleDatabase.forTesting(NativeDatabase.memory());
     final personalization = PlannerPersonalizationPreferences(
@@ -1297,6 +1452,13 @@ void main() {
       260,
       scrollable: find.byType(Scrollable).first,
     );
+    // A partially visible expansion row can sit under the sticky Save action.
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Additional details')),
+      alignment: 0.4,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Additional details').hitTestable(), findsOneWidget);
     await tester.tap(find.text('Additional details'));
     await tester.pumpAndSettle();
     final selector = find.byKey(const ValueKey('saved-supervisor-selector'));

@@ -51,12 +51,10 @@ internal fun nextEventTiming(
     val days = start.toLocalDate().toEpochDay() - now.toLocalDate().toEpochDay()
     if (days == 1L) return "Tomorrow"
     if (days > 1) return "In $days days"
-    val delta = startMillis - nowMillis
-    if (delta <= 0) return "Scheduled"
-    val remaining = if (delta < 60_000) "<1m" else
-        formatWidgetTrackedDuration(((delta + 59_999) / 60_000).toInt())
-    val estimate = "At ${now.format(clock)} · $remaining left"
-    return if (fits(estimate)) estimate else "Today"
+    if (startMillis <= nowMillis) return "Scheduled"
+    // Only a launcher Chronometer can advance while Android defers alarms.
+    // Static views keep the real scheduled time even if no refresh arrives.
+    return "Starts ${start.format(clock)}".takeIf(fits) ?: "Today"
 }
 
 // A scheduled interval alone says nothing about whether work has started.

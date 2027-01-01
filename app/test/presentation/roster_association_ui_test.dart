@@ -161,9 +161,16 @@ void _expectTeam({bool dialog = false}) {
   Finder scoped(Finder target) => dialog
       ? find.descendant(of: find.byType(AlertDialog), matching: target)
       : target;
-  expect(scoped(find.text(_name)), findsNWidgets(2));
-  expect(scoped(find.text(_early.description)), findsOneWidget);
-  expect(scoped(find.text(_late.description)), findsOneWidget);
+  if (dialog) {
+    for (final link in [_early, _late]) {
+      expect(scoped(find.text('$_name (${link.code})')), findsOneWidget);
+      expect(scoped(find.text(link.description)), findsNothing);
+    }
+  } else {
+    expect(find.text(_name), findsNWidgets(2));
+    expect(find.text(_early.description), findsOneWidget);
+    expect(find.text(_late.description), findsOneWidget);
+  }
   expect(scoped(find.textContaining('9:00')), findsOneWidget);
   expect(scoped(find.textContaining('11:40')), findsOneWidget);
   expect(find.textContaining('worker-1'), findsNothing);

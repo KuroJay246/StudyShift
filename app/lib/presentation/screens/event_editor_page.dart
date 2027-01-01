@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -129,6 +130,61 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   bool _allDay = false;
   int? _reminderMinutesBefore;
   bool _saving = false;
+  bool _closeAfterSave = false;
+  String? _reminderNotice;
+  late final _eventId =
+      widget.existing?.id ?? 'evt-${DateTime.now().microsecondsSinceEpoch}';
+  late final _fields = [
+    _title,
+    _code,
+    _employer,
+    _department,
+    _jobRole,
+    _codeMeaning,
+    _location,
+    _notes,
+    _reportingInstruction,
+    _supervisorName,
+    _supervisorPhone,
+    _contactName,
+    _contactPhone,
+    _coworkers,
+    _timeZone,
+  ];
+  late final _fieldChanges = Listenable.merge(_fields);
+  late final Map<TextEditingController, String> _originalText;
+  late final List<Object?> _originalOptions;
+  String? _originalTerm;
+
+  List<Object?> get _options => [
+    _date,
+    _endDayOffset,
+    _starts.length,
+    ..._starts,
+    ..._ends,
+    _workCategory,
+    _deadlineType,
+    _until,
+    _repeat,
+    _allDay,
+    _reminderMinutesBefore,
+    _fold,
+    ...(_weekdays.toList()..sort()),
+  ];
+
+  bool get _dirty =>
+      _fields.any((field) => field.text != _originalText[field]) ||
+      _academicTermId != _originalTerm ||
+      !listEquals(_options, _originalOptions);
+
+  // A late profile or device lookup must neither replace typed text nor
+  // trigger a discard warning for an untouched form.
+  void _suggest(TextEditingController field, String value) {
+    if (field.text.isNotEmpty || field.text != _originalText[field]) return;
+    _originalText[field] = value;
+    field.text = value;
+  }
+
   bool _didSuggestDeviceZone = false;
   bool _didApplyWorkProfileDefaults = false;
   bool _didApplyCourseDefault = false;
@@ -162,6 +218,9 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         : (!_hasNoTime && _minute(_ends.last) <= _minute(_starts.last))
         ? 1
         : 0;
+    _originalText = {for (final field in _fields) field: field.text};
+    _originalOptions = _options;
+    _originalTerm = _academicTermId;
   }
 
   @override
@@ -613,6 +672,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
   }
 
   Future<void> _save() async {
+    if (_saving || ModalRoute.of(context)?.isCurrent == false) return;
     if (!_formKey.currentState!.validate() || (_repeat && _weekdays.isEmpty)) {
       setState(
         () => _error = _repeat && _weekdays.isEmpty
@@ -631,8 +691,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
       _saving = true;
       _error = null;
     });
-    var reminderPermissionUnavailable = false;
-    final messenger = ScaffoldMessenger.maybeOf(context);
+    late final ScheduleItem item;
     try {
       final zone = _timeZone.text.trim();
       if (zone.isEmpty) {
@@ -706,10 +765,8 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
       final keepOriginalMeaning = originalMeaning != null &&
           widget.existing?.code == _code.text.trim() &&
           _codeMeaning.text == generalizeWorkDetails(originalMeaning);
-      final item = ScheduleItem(
-        id:
-            widget.existing?.id ??
-            'evt-${DateTime.now().microsecondsSinceEpoch}',
+      item = ScheduleItem(
+        id: _eventId,
         kind: widget.kind,
         title: _title.text.trim(),
         startDate: _date,
@@ -781,37 +838,6 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         reminderMinutesBefore: _hasNoTime ? null : _reminderMinutesBefore,
       );
       await ref.read(scheduleRepositoryProvider).save(item);
-      ref.invalidate(scheduleItemsProvider);
-      if (_reminderMinutesBefore != null) {
-        // The schedule item is authoritative data; notification access is an
-        // optional integration. Save first so a denied or unavailable
-        // permission cannot discard the user's event.
-        try {
-          final reminders = ref.read(localReminderServiceProvider);
-          final permission = await reminders.requestPermissions();
-          if (permission.notificationsAllowed) {
-            await reminders.reconcile(
-              await ref.read(scheduleRepositoryProvider).getItems(),
-            );
-          } else {
-            reminderPermissionUnavailable = true;
-          }
-        } on Object catch (_) {
-          reminderPermissionUnavailable = true;
-        }
-      }
-      if (mounted) {
-        Navigator.pop(context);
-        if (reminderPermissionUnavailable) {
-          messenger?.showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Saved. Enable notifications to receive this reminder.',
-              ),
-            ),
-          );
-        }
-      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -819,6 +845,53 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
           _saving = false;
         });
       }
+      return;
+    }
+
+    // Drift's committed event stream drives the schedule and widget providers.
+    // A failure after this point must never offer to save the event again.
+    if (!mounted) return;
+    if (item.reminderMinutesBefore != null) {
+      try {
+        final reminders = ref.read(localReminderServiceProvider);
+        final repository = ref.read(scheduleRepositoryProvider);
+        final permission = await reminders.requestPermissions();
+        if (permission.notificationsAllowed) {
+          await reminders.reconcile(await repository.getItems());
+        } else {
+          _reminderNotice =
+              'Saved. Enable notifications to receive this reminder.';
+        }
+      } on Object {
+        _reminderNotice = 'Saved. Check reminder setup in Settings.';
+      }
+    }
+    if (mounted) setState(() => _closeAfterSave = true);
+  }
+
+  Future<void> _confirmDiscard() async {
+    if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('Your changes to this event have not been saved.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Keep editing'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true &&
+        mounted &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context);
     }
   }
 
@@ -833,6 +906,35 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
 
   @override
   Widget build(BuildContext context) {
+    final route = ModalRoute.of(context);
+    if (_closeAfterSave && route?.isCurrent == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_closeAfterSave || !route!.isCurrent) return;
+        _closeAfterSave = false;
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        Navigator.pop(context);
+        if (_reminderNotice case final notice?) {
+          messenger?.showSnackBar(SnackBar(content: Text(notice)));
+        }
+      });
+    }
+    return ListenableBuilder(
+      listenable: _fieldChanges,
+      builder: (_, child) => PopScope(
+        canPop: !_saving && !_dirty,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && !_saving) _confirmDiscard();
+        },
+        child: AbsorbPointer(
+          absorbing: _saving,
+          child: ExcludeFocus(excluding: _saving, child: child!),
+        ),
+      ),
+      child: _editor(context),
+    );
+  }
+
+  Widget _editor(BuildContext context) {
     final preferences = ref.watch(appPreferencesProvider).value;
     final workProfile =
         preferences?.personalization.work ?? WorkProfilePreferences.defaults;
@@ -851,10 +953,10 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         final workplace = workProfile.workplace;
         final role = workProfile.jobTitle ?? workProfile.occupation;
         if (_employer.text.trim().isEmpty && workplace != null) {
-          _employer.text = workplace;
+          _suggest(_employer, workplace);
         }
         if (_jobRole.text.trim().isEmpty && role != null) {
-          _jobRole.text = role;
+          _suggest(_jobRole, role);
         }
       });
     }
@@ -881,7 +983,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
       if (studyProfile.courses.length == 1) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || _title.text.trim().isNotEmpty) return;
-          _title.text = studyProfile.courses.single;
+          _suggest(_title, studyProfile.courses.single);
         });
       }
     }
@@ -904,7 +1006,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
         if (_academicTermId == null &&
             matchingTerms.length == 1 &&
             matchingTerms.single.contains(_date)) {
-          setState(() => _academicTermId = matchingTerms.single.id);
+          setState(() => _originalTerm = _academicTermId = matchingTerms.single.id);
         }
       });
     }
@@ -935,7 +1037,7 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     if (!_didSuggestDeviceZone &&
         widget.existing == null &&
         deviceZone != null) {
-      _timeZone.text = deviceZone;
+      _suggest(_timeZone, deviceZone);
       _didSuggestDeviceZone = true;
     }
     final loc = MaterialLocalizations.of(context);
@@ -996,12 +1098,14 @@ class _EventEditorPageState extends ConsumerState<EventEditorPage> {
     final saveInToolbar =
         keyboard > 0 && availableHeight < 4 * kMinInteractiveDimension;
     const saveKey = ValueKey('event-save-button');
-    final saveLabel = _saving
+    final saveLabel = _closeAfterSave
+        ? 'Saved'
+        : _saving
         ? 'Saving…'
         : widget.existing == null
         ? 'Save event'
         : 'Save changes';
-    final saveIcon = _saving
+    final saveIcon = _saving && !_closeAfterSave
         ? const SizedBox.square(
             dimension: 18,
             child: CircularProgressIndicator(strokeWidth: 2),
