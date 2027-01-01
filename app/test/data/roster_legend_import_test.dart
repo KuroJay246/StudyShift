@@ -109,6 +109,46 @@ void main() {
       expect(result.printedDefinitions.first.flightIds, ['RG00']);
     });
 
+    test('a visual pass over printed hours cannot splice words into duties', () {
+      final pdf = [
+        ...common,
+        cell('RX014', .34, .2),
+        cell('RX132', .48, .2),
+        cell('Shared', .62, .2),
+        cell('Desk', .76, .2),
+      ];
+      final result = parser.detectWithSelectableFallback(
+        selectableTokens: pdf,
+        mergedTokens: [
+          ...pdf,
+          cell('ome-', .20, .2, scan),
+          cell('[era', .34, .2, scan),
+          cell('nwa', .48, .2, scan),
+          cell('North', .88, .2, scan),
+        ],
+      );
+      final clean = result.definitions.single;
+      expect(clean.assignmentDetails, 'RX014 RX132 Shared Desk North');
+      expect(clean.flightIds, ['RX014', 'RX132']);
+      expect(result.printedDefinitions.single.assignmentDetails,
+          'RX014 RX132 Shared Desk');
+    });
+
+    test('a noisy visual pass still exposes reference and role conflicts', () {
+      final pdf = [...common, cell('RX014', .36, .2), cell('Lead', .55, .2)];
+      final result = parser.detectWithSelectableFallback(
+        selectableTokens: pdf,
+        mergedTokens: [
+          ...pdf,
+          cell('ot-', .20, .2, scan),
+          cell('RX14', .36, .2, scan),
+          cell('Support', .55, .2, scan),
+        ],
+      );
+      expect(result.definitions.map((d) => d.assignmentDetails),
+          unorderedEquals(['RX014 Lead', 'RX14 Support']));
+    });
+
     test('positioned PDF role and competing OCR word are independent', () {
       final pdf = [...common, cell('Lead', .40, .2)];
       final result = parser.detectWithSelectableFallback(

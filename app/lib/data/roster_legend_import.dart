@@ -349,16 +349,41 @@ class RosterLegendImportParser {
         !_codePattern.hasMatch(_normalize(printed.first.text))) {
       return row;
     }
+    // A word read on top of printed hours is not an additional duty.
+    // The same pass can produce a run of letters over numeric references
+    // too. Restrict suppression to occupied fields, never a separate column.
+    final digit = RegExp(r'\d');
+    bool visualWord(OcrTextToken token) =>
+        (token.source == RecognitionSource.regionOcr ||
+            token.source == RecognitionSource.fullPageOcr) &&
+        !digit.hasMatch(token.text);
+    final windows = printed
+        .where((t) => _timeRangePattern.hasMatch(t.text))
+        .toList();
+    final overHours = row
+        .where(
+          (token) =>
+              visualWord(token) && windows.any((w) => _sameField(w, token)),
+        )
+        .toSet();
+    final affectedPasses = {
+      for (final token in overHours) (token.source, token.recognitionPassId),
+    };
+    final references = printed
+        .skip(lastTime + 1)
+        .where((t) => _flightPattern.hasMatch(t.text))
+        .toList();
     final letters = RegExp(r'^\p{L}+$', unicode: true);
     final words = printed
         .skip(lastTime + 1)
         .where((t) => letters.hasMatch(t.text.trim()))
         .toList();
-    if (words.isEmpty) return row;
     return row.where((t) {
-      if (t.source != RecognitionSource.regionOcr &&
-          t.source != RecognitionSource.fullPageOcr) {
-        return true;
+      if (!visualWord(t)) return true;
+      if (overHours.contains(t)) return false;
+      if (affectedPasses.contains((t.source, t.recognitionPassId)) &&
+          references.any((ref) => _sameField(t, ref))) {
+        return false;
       }
       // Numeric identifiers and punctuation can change the assignment.
       if (!letters.hasMatch(t.text.trim())) return true;
