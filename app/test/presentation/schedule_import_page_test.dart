@@ -1679,6 +1679,58 @@ date,title,category,start,end,time_zone,location
     },
   );
 
+  for (final scenario in [
+    ('Mar 14 2032,Mar 15 2032,Mar 16 2032', '02:30', 'spring gap'),
+    ('Nov 7 2032,Nov 8 2032,Nov 9 2032', '01:30', 'autumn fold'),
+  ]) {
+    testWidgets('roster clock change requires review for ${scenario.$3}', (tester) async {
+      final db = ScheduleDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(fileChannel, (call) async => {
+        'name': 'synthetic-clock.csv',
+        'bytes': Uint8List.fromList(utf8.encode([
+          'Employee ID,Employee,${scenario.$1}',
+          '001-A,Synthetic Owner,AV,AV,X',
+          '002-B,Synthetic Peer,X,X,AV',
+        ].join('\n'))),
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(fileChannel, null));
+      await PreferencesRepository(db).setPlannerPersonalization(
+        PlannerPersonalizationPreferences(
+          work: WorkProfilePreferences(workplace: 'Synthetic clinic'),
+        ),
+      );
+      await WorkCodeLegendRepository(db).save(WorkCodeLegend(
+        id: 'test-clock',
+        employer: 'Synthetic clinic',
+        code: 'AV',
+        timeWindows: [
+          WorkCodeTimeWindow(startMinute: scenario.$2 == '02:30' ? 150 : 90, endMinute: 480),
+        ],
+      ));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          scheduleDatabaseProvider.overrideWithValue(db),
+          deviceTimeZoneIdProvider.overrideWith((ref) async => 'America/New_York'),
+        ],
+        child: const MaterialApp(home: SettingsPage(mode: ScheduleMode.workAndSchool)),
+      ));
+      await openMoreItem(tester, section: 'Calendar', item: 'Smart Import');
+      await tester.tap(find.text('Choose a file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Staff ID 001-A'));
+      await tester.pumpAndSettle();
+      await showBuildRosterReview(tester);
+      expect(find.textContaining('Clock change'), findsOneWidget);
+      expect(find.byKey(const ValueKey('correct-roster-cell-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('correct-roster-cell-1')), findsNothing);
+      expect(await ScheduleRepository(db).getItems(), isEmpty);
+    });
+  }
+
   testWidgets('leap-day roster persists and rejects a non-leap revision', (
     tester,
   ) async {

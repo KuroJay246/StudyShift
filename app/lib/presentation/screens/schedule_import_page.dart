@@ -78,6 +78,7 @@ class _RosterCellReview {
     this.correctedCode,
     this.excluded = false,
     this.offerDayOff = false,
+    this.clockConflict = false,
     this.visualReviewRequired = false,
     this.visualReviewConfirmed = false,
     this.alternatives = const [],
@@ -91,6 +92,7 @@ class _RosterCellReview {
   final String? correctedCode;
   final bool excluded;
   final bool offerDayOff;
+  final bool clockConflict;
   final bool visualReviewRequired;
   final bool visualReviewConfirmed;
   final List<RosterReadingAlternative> alternatives;
@@ -121,6 +123,7 @@ class _RosterCellReview {
     rowIndex: rowIndex,
     correctedCode: correctedCode ?? this.correctedCode,
     excluded: excluded ?? this.excluded,
+    clockConflict: clockConflict,
     offerDayOff: offerDayOff,
     visualReviewRequired: visualReviewRequired,
     visualReviewConfirmed: visualReviewConfirmed ?? this.visualReviewConfirmed,
@@ -135,6 +138,7 @@ class _RosterCellReview {
     'rowIndex': rowIndex,
     'correctedCode': correctedCode,
     'excluded': excluded,
+    if (clockConflict) 'clockConflict': true,
     if (offerDayOff) 'offerDayOff': true,
     'visualReviewRequired': visualReviewRequired,
     'visualReviewConfirmed': visualReviewConfirmed,
@@ -160,6 +164,7 @@ class _RosterCellReview {
           ? value['correctedCode'] as String
           : null,
       excluded: value['excluded'] == true,
+      clockConflict: value['clockConflict'] == true,
       offerDayOff: value['offerDayOff'] == true,
       visualReviewRequired: value['visualReviewRequired'] == true,
       visualReviewConfirmed: value['visualReviewConfirmed'] == true,
@@ -500,6 +505,21 @@ List<EventInterval> _rosterIntervals(WorkCodeLegend legend) => [
       endMinute: window.endMinute,
     ),
 ];
+
+bool _unresolvedRosterTime(CivilDate day, String zone, List<EventInterval> intervals) {
+  final resolver = CivilTimeResolver();
+  for (final part in intervals) {
+    for (final (offset, minute, fold) in [
+      (part.startDayOffset, part.startMinute, part.startFoldChoice),
+      (part.endDayOffset, part.endMinute, part.endFoldChoice),
+    ]) {
+      if (resolver.resolve(day.addDays(offset), minute, zone).select(fold) == null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 String _rosterEventTitle(WorkCodeLegend legend, {String? workplace}) {
   return suggestWorkShiftTitle(
@@ -4140,6 +4160,17 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           continue;
         }
         final intervals = _rosterIntervals(legend);
+        if (nonTimedCategory == null && _unresolvedRosterTime(day, rosterZone, intervals)) {
+          unresolved.add(_RosterCellReview(
+            date: date,
+            rawCode: cell.rawCode,
+            columnIndex: columnIndex,
+            candidateIndex: source.candidateIndex,
+            rowIndex: selectedRow,
+            clockConflict: true,
+          ));
+          continue;
+        }
         final sourceText = 'Roster cell ${cell.rawCode}';
         final associationReview =
             nonTimedCategory == null &&
@@ -4780,6 +4811,13 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     final rosterZone = _rosterTimeZoneId?.trim().isNotEmpty == true
         ? _rosterTimeZoneId!.trim()
         : deviceZone;
+    if (!mounted) return;
+    if (nonTimedCategory == null &&
+        _unresolvedRosterTime(day, rosterZone, _rosterIntervals(definition!))) {
+      setState(() => _error =
+          'Clock change on $dateLabel. Check the shift times and time zone before continuing.');
+      return;
+    }
     final available =
         nonTimedCategory != null ||
             table == null ||
@@ -8471,6 +8509,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                             : 'Choose a code first, then check the colour.',
                       ),
                     ],
+                    if (review.clockConflict && !review.isResolved)
+                      const Text('Clock change: a shift time is missing or occurs twice. Check the code and time zone.'),
                     if (stateLabel != null) Text(stateLabel),
                   ],
                 ),
