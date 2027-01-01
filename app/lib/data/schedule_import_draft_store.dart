@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../platform/web_browser_adapter.dart';
+import 'roster_draft_codec_stub.dart'
+    if (dart.library.io) 'roster_draft_codec_io.dart' as codec;
 
 enum ScheduleImportDraftLoadStatus {
   none,
@@ -51,7 +53,21 @@ class ScheduleImportDraftStore {
 
   Future<void> save(Map<String, Object?> state) async {
     final encoded = jsonEncode({'version': formatVersion, 'state': state});
-    if (Uint8List.fromList(utf8.encode(encoded)).length > maximumBytes) {
+    final size = utf8.encode(encoded).length;
+    if (size > maximumBytes && !kIsWeb && size <= 4 * maximumBytes &&
+        state['rosterDetection'] is Map) {
+      // Queue before compression so a later clear always wins. Pass an
+      // immutable snapshot across the isolate boundary.
+      await _ordered(() async {
+        final compact = await compute(codec.packRosterDraft, encoded);
+        if (utf8.encode(compact).length > maximumBytes) {
+          throw const FormatException('This import is too large to save for later.');
+        }
+        await _saveEncoded(compact);
+      });
+      return;
+    }
+    if (size > maximumBytes) {
       throw const FormatException(
         'This import is too large to save for later. Keep it open and finish or discard it.',
       );
@@ -102,7 +118,9 @@ class ScheduleImportDraftStore {
       }
       final decoded = jsonDecode(encoded);
       if (decoded is! Map) throw const FormatException();
-      if (decoded['version'] != formatVersion) {
+      final compressed = !kIsWeb && decoded['version'] == 2 &&
+          decoded['encoding'] == 'roster-gzip-v1';
+      if (!compressed && decoded['version'] != formatVersion) {
         return const ScheduleImportDraftLoadResult(
           ScheduleImportDraftLoadStatus.unsupportedRetained,
         );
@@ -110,6 +128,11 @@ class ScheduleImportDraftStore {
       final state = decoded['state'];
       if (state is! Map || state.keys.any((key) => key is! String)) {
         throw const FormatException();
+      }
+      if (compressed) {
+        final packed = state['rosterDetection'];
+        if (packed is! String) throw const FormatException();
+        state['rosterDetection'] = await compute(codec.unpackRosterDraft, packed);
       }
       return ScheduleImportDraftLoadResult(
         ScheduleImportDraftLoadStatus.available,

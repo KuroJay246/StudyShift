@@ -37,6 +37,31 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
+  test('dense positioned draft resumes without losing evidence or URI', () async {
+    const store = ScheduleImportDraftStore();
+    final evidence = List.generate(12000, (i) => {'id': i, 'text': 'ab' * 90});
+    await store.save({
+      'rosterDetection': {'candidates': evidence},
+      'pendingTableSourceUri': 'content://test/sheet',
+    });
+    final encoded = saved['draft']!;
+    expect(utf8.encode(encoded).length, lessThan(ScheduleImportDraftStore.maximumBytes));
+    expect(jsonDecode(encoded)['version'], 2);
+    final loaded = await store.load();
+    expect(loaded.state!['pendingTableSourceUri'], 'content://test/sheet');
+    expect((loaded.state!['rosterDetection'] as Map)['candidates'], evidence);
+  });
+
+  test('dense positioned draft retains damaged data for review', () async {
+    saved['draft'] = jsonEncode({
+      'version': 2, 'encoding': 'roster-gzip-v1',
+      'state': {'rosterDetection': 'AAAA'},
+    });
+    final loaded = await const ScheduleImportDraftStore().load();
+    expect(loaded.status, ScheduleImportDraftLoadStatus.invalidRetained);
+    expect(saved['draft'], isNotNull);
+  });
+
   test(
     'round trips one versioned staged draft without committing records',
     () async {
