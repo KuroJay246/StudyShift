@@ -380,6 +380,69 @@ class ScheduleRepository {
     });
   }
 
+  /// Confirm only the reviewed occurrence. Neither the employee profile nor
+  /// subsequent dates inherit this decision.
+  Future<void> setCrewDecision({
+    required WorkOccurrenceCoworkers occurrence,
+    required RosterAssociation link,
+    required CrewDecision decision,
+  }) => database.transaction(() async {
+    final date = occurrence.occurrenceDate;
+    final id = occurrence.shiftItemId;
+    final item = (await getItems()).where((v) => v.id == id).firstOrNull;
+    if (item == null ||
+        !occurrence.belongsTo(item) ||
+        occurrence.historical ||
+        !occurrence.matchesCurrentScope ||
+        !occurrence.associations.contains(link)) {
+      throw const FormatException(
+        'This shift changed. Reopen the shift to review the crew.',
+      );
+    }
+    final links = [
+      for (final row in occurrence.associations)
+        row == link ? row.withDecision(decision) : row,
+    ];
+    String key(String s) => s.trim().toLowerCase();
+    final direct = links.any(
+      (row) =>
+          key(row.name) == key(link.name) &&
+          row.isDirectFor(occurrence.rosterCode),
+    );
+    List<String> apply(List<String> saved) {
+      final names = [...saved];
+      if (direct && !names.any((n) => key(n) == key(link.name))) {
+        names.add(link.name);
+      }
+      if (!direct && link.isDirectFor(occurrence.rosterCode)) {
+        names.removeWhere((n) => key(n) == key(link.name));
+      }
+      return names;
+    }
+
+    await _writeOccurrence(
+      WorkOccurrenceCoworkers(
+        shiftItemId: id,
+        occurrenceDate: date,
+        rosterCode: occurrence.rosterCode,
+        employerName: occurrence.employerName,
+        coworkers: apply(occurrence.coworkers),
+      ),
+      proposed: links,
+      reviewed: occurrence.associations,
+      reviewedEventNames: {(id, date): occurrence.coworkers},
+    );
+    if (item.recurrence == null && !link.isService) {
+      await (database.update(
+        database.scheduleRows,
+      )..where((r) => r.id.equals(id))).write(
+        ScheduleRowsCompanion(
+          coworkersJson: Value(jsonEncode(apply(item.coworkers))),
+        ),
+      );
+    }
+  });
+
   Future<void> _writeOccurrence(
     WorkOccurrenceCoworkers update, {
     List<RosterAssociation>? proposed,
@@ -1241,7 +1304,8 @@ class ScheduleRepository {
             !item.hasNoTime &&
             code != null &&
             code.isNotEmpty &&
-            item.coworkers.isNotEmpty) {
+            (item.coworkers.isNotEmpty ||
+                rosterAssociations.containsKey((item.id, item.startDate)))) {
           final key = (item.id, item.startDate);
           await _writeOccurrence(
             WorkOccurrenceCoworkers(

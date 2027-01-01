@@ -251,11 +251,7 @@ Synthetic unrelated,T3,OFF,OFF
           await tester.pump(const Duration(milliseconds: 500));
           await tester.pumpAndSettle();
           await selectRosterStaffRow(tester, 'Synthetic owner');
-          final scope = find.byKey(const ValueKey('roster-coworker-scope'));
-          await tester.ensureVisible(scope);
-          await tester.tap(scope);
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Shared assignments').last);
+          expect(find.byKey(const ValueKey('roster-coworker-scope')), findsNothing);
           await tester.pumpAndSettle();
           await showBuildRosterReview(tester);
         }
@@ -278,14 +274,15 @@ Synthetic unrelated,T3,OFF,OFF
         expect(shift.startDate, date);
         expect(shift.timeZoneId, 'UTC');
         final dated = await links.getForOccurrence(shift.id, date);
-        expect(dated!.coworkers, ['Synthetic partner']);
+        expect(dated!.coworkers, isEmpty);
+        expect(shift.coworkers, isEmpty);
         final evidence = dated.associations.single;
         expect(evidence.name, 'Synthetic partner');
         expect(evidence.code, 'T2');
         expect(evidence.shared, ['Bench 3']);
         expect(evidence.multiple, isTrue);
         expect(evidence.role.role, OperationalRole.support);
-        expect(evidence.confidence, AssociationConfidence.confirmed);
+        expect(evidence.confidence, AssociationConfidence.probable);
         expect(evidence.sourceDefinitionId, 'definition-T1');
         expect(evidence.definitionId, 'definition-T2');
 
@@ -347,6 +344,20 @@ Synthetic unrelated,T3,OFF,OFF
           (await links.getForOccurrence(shift.id, date))!.associations.single,
           evidence,
         );
+        // A changed, positively identified service code can be applied
+        // through the reviewed import without retaining the old operator.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        csv = csv.replaceFirst(',T2,', ',T4,');
+        await reviewFile();
+        await tester.ensureVisible(save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        final revised = (await links.getForOccurrence(shift.id, date))!;
+        expect(revised.associations.single.code, 'T4');
+        expect(revised.coworkers, isEmpty);
+        expect((await schedule.getItems()).length, 3);
+
         expect(await schedule.getItems(), hasLength(3));
       },
     );

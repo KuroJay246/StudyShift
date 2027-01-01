@@ -893,9 +893,7 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
       legacy: legacyCoworkers,
     );
     final displayedCoworkers = rosterTeam.names;
-    final rosterLabel = rosterTeam.assignments.isEmpty
-        ? 'Matching coworkers'
-        : 'Roster assignments';
+    final rosterGroups = RosterGroups(rosterTeam, detailItem.code ?? '');
     final savedSupervisorProfiles =
         ref.watch(supervisorProfilesProvider).asData?.value ??
         const <SupervisorProfile>[];
@@ -2472,98 +2470,6 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                                         )
                                         .join(', '),
                                   ),
-                                if (!rosterTeam.isEmpty)
-                                  _DetailInfoRow(
-                                    icon: Icons.groups_outlined,
-                                    title: rosterLabel,
-                                    value: rosterTeam.summary,
-                                    onTap: () => showDialog<void>(
-                                      context: context,
-                                      builder: (context) => AlertDialog(
-                                        scrollable: true,
-                                        title: Text(rosterLabel),
-                                        content: SizedBox(
-                                          width: 420,
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              for (final a
-                                                  in rosterTeam.assignments)
-                                                RosterAssignmentRow(
-                                                  a,
-                                                  use24Hour: use24Hour,
-                                                ),
-                                              for (final coworker
-                                                  in displayedCoworkers)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                        bottom:
-                                                            StudyShiftSpacing
-                                                                .x2,
-                                                      ),
-                                                  child: Column(
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    children: [
-                                                      Text(coworker),
-                                                      if (matchedSupervisorFor(
-                                                            coworker,
-                                                          )
-                                                          case final profile?)
-                                                        Padding(
-                                                          padding:
-                                                              const EdgeInsets.only(
-                                                                top:
-                                                                    StudyShiftSpacing
-                                                                        .x1,
-                                                              ),
-                                                          child: Row(
-                                                            mainAxisSize:
-                                                                MainAxisSize
-                                                                    .min,
-                                                            children: [
-                                                              const Icon(
-                                                                Icons
-                                                                    .star_rounded,
-                                                                size: 16,
-                                                              ),
-                                                              const SizedBox(
-                                                                width:
-                                                                    StudyShiftSpacing
-                                                                        .x1,
-                                                              ),
-                                                              Flexible(
-                                                                child: Text(
-                                                                  _supervisorRoleLabel(
-                                                                    profile,
-                                                                  ),
-                                                                  softWrap:
-                                                                      true,
-                                                                ),
-                                                              ),
-                                                            ],
-                                                          ),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                        actions: [
-                                          TextButton(
-                                            onPressed: () =>
-                                                Navigator.pop(context),
-                                            child: const Text('Close'),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
                                 if ((detailItem.location?.isNotEmpty ??
                                         false) ||
                                     workNotes != null)
@@ -2707,13 +2613,50 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                                     text:
                                         'Contact phone: ${detailItem.contactPhone}',
                                   ),
-                                if (displayedCoworkers.isNotEmpty)
-                                  _DetailRow(
-                                    icon: Icons.groups_outlined,
-                                    text:
-                                        'Working with: ${displayedCoworkers.join(', ')}',
-                                  ),
                               ],
+                              if (!rosterTeam.isEmpty)
+                                _DetailInfoRow(
+                                  icon: Icons.groups_outlined,
+                                  title: 'Coworkers',
+                                  value: rosterGroups.summary,
+                                  onTap: () => showDialog<void>(
+                                    context: context,
+                                    builder: (context) => RosterTeamDialog(
+                                      groups: rosterGroups,
+                                      shiftLabel: [
+                                        dateLabel,
+                                        if (detailItem.code?.isNotEmpty == true)
+                                          detailItem.code!,
+                                        if (detailItem.intervals.isNotEmpty)
+                                          detailItem.intervals
+                                              .map(
+                                                (interval) => formatInterval(
+                                                  interval,
+                                                  use24Hour: use24Hour,
+                                                  relativeToOccurrence: true,
+                                                ),
+                                              )
+                                              .join(' / '),
+                                      ].join(' · '),
+                                      use24Hour: use24Hour,
+                                      supervisorLabel: (name) {
+                                        final profile = matchedSupervisorFor(name);
+                                        return profile == null
+                                            ? null
+                                            : _supervisorRoleLabel(profile);
+                                      },
+                                      onCrewDecision: rosterLink == null
+                                          ? null
+                                          : (link, decision) => ref
+                                                .read(scheduleRepositoryProvider)
+                                                .setCrewDecision(
+                                                  occurrence: rosterLink,
+                                                  link: link,
+                                                  decision: decision,
+                                                ),
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),

@@ -891,21 +891,9 @@ END:VCALENDAR''';
     expect(find.text('Search names'), findsOneWidget);
     expect(find.text('Roster row 1'), findsNothing);
     expect(find.text('Continue'), findsOneWidget);
-    expect(find.text('How should coworkers be matched?'), findsOneWidget);
-    expect(
-      find.text('Shows people listed under your roster code on the same date.'),
-      findsOneWidget,
-    );
-    await tester.tap(find.byKey(const ValueKey('roster-coworker-scope')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Overlapping shift times').last);
-    await tester.pumpAndSettle();
-    expect(
-      find.text(
-        'Shows people whose listed work times overlap yours, even if their roster code is different.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('How should coworkers be matched?'), findsNothing);
+    expect(find.byKey(const ValueKey('roster-coworker-scope')), findsNothing);
+    expect(find.byKey(const ValueKey('roster-automatic-matching')), findsOneWidget);
     final beforeReview = await ScheduleRepository(database).getItems();
     expect(beforeReview, hasLength(1));
     expect(beforeReview.single.id, savedShift.id);
@@ -1031,7 +1019,7 @@ END:VCALENDAR''';
           greaterThanOrEqualTo(tester.getBottomLeft(worker).dy),
         );
         expect(tester.widget<FilledButton>(next).onPressed, isNull);
-        final scope = find.byKey(const ValueKey('roster-coworker-scope'));
+        final scope = find.byKey(const ValueKey('roster-automatic-matching'));
         await tester.scrollUntilVisible(scope, 180, scrollable: scrollable);
         await tester.pumpAndSettle();
         expect(tester.getSize(scope).height, greaterThan(90));
@@ -3233,7 +3221,7 @@ AL,6:00 AM-9:00 AM / 1:00 PM-4:00 PM,Split shift - summer block''';
       expect(find.text('Coworkers'), findsOneWidget);
       await tester.drag(find.byType(ListView), const Offset(0, -1000));
       await tester.pumpAndSettle();
-      expect(find.text('1 coworker to add'), findsNWidgets(2));
+      expect(find.text('1 coworker in reviewed roster'), findsNWidgets(2));
       await tester.drag(find.byType(ListView), const Offset(0, -5000));
       await tester.pumpAndSettle();
       expect(find.textContaining('Found 2 saved sections'), findsNothing);
@@ -5288,7 +5276,7 @@ Taylor Reed
       );
       expect(find.text('Search names'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('roster-coworker-scope')),
+        find.byKey(const ValueKey('roster-automatic-matching')),
         findsOneWidget,
       );
       await selectRosterStaffRow(tester, 'Synthetic employee');
@@ -6617,7 +6605,7 @@ SB,10:00 AM-4:00 PM,Workshop''';
       await selectRosterStaffRow(tester, 'Person One');
       await showBuildRosterReview(tester);
       await openImportSection(tester, 'smart-import-group-coworkers');
-      expect(find.text('1 coworker to add'), findsNWidgets(2));
+      expect(find.text('1 coworker in reviewed roster'), findsNWidgets(2));
       await openImportSection(tester, 'smart-import-group-issues');
       expect(find.text('Check shift codes'), findsWidgets);
       expect(await repository.getItems(), hasLength(2));

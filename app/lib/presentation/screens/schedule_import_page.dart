@@ -790,7 +790,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
   bool _appendIncoming = false;
   _SmartImportStep _step = _SmartImportStep.chooseFile;
   bool _coworkerRosterDetected = false;
-  RosterCoworkerScope _rosterCoworkerScope = RosterCoworkerScope.sameRosterCode;
   String? _rosterTimeZoneId;
   List<_RosterCellReview> _unresolvedRosterCells = const [];
   final _draftStore = const ScheduleImportDraftStore();
@@ -1144,7 +1143,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterDateCoverageNotice = null;
     _unresolvedRosterCells = const [];
     _coworkerRosterDetected = false;
-    _rosterCoworkerScope = RosterCoworkerScope.sameRosterCode;
     _pendingHeaderMapping = const {};
     _pendingEmployees = const [];
     _selectedEmployeeKey = null;
@@ -1264,9 +1262,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     // Keep separately edited shifts intact and never replace their titles.
     // Only same-code names are independent of the interval. Older batch
     // drafts cannot establish which scope was used in each file.
-    final sameCode = row.sameCodeCoworkers ??
-        (_sourceType != ScheduleImportSourceType.batch &&
-            _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode);
+    final sameCode = row.sameCodeCoworkers ?? false;
     final changedTimes = !listEquals(original.timeWindows, corrected.timeWindows);
     final changedAssignment =
         original.assignmentDetails.trim() != corrected.assignmentDetails.trim() ||
@@ -2992,7 +2988,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       for (final name in [
         for (final raw in row.proposal.item.coworkers)
           if (!row.associations.any((link) => link.name == raw)) raw,
-        for (final link in links) link.name,
+        for (final link in links)
+          if (link.isDirectFor(row.proposal.item.code ?? '')) link.name,
       ]) {
         if (!names.any(
           (existing) =>
@@ -4229,8 +4226,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         }
         final sourceText = 'Roster cell ${cell.rawCode}';
         final associationReview =
-            nonTimedCategory == null &&
-                _rosterCoworkerScope == RosterCoworkerScope.sharedAssignments
+            nonTimedCategory == null
             ? const RosterGridImportParser().sharedAssignmentsForCell(
                 table,
                 selectedRow: selectedRow,
@@ -4239,7 +4235,15 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 date: day,
                 employer: legend.employer,
                 zone: rosterZone,
-                legends: legendsForDrafts,
+                automatic: true,
+                rosterVersion: _documents[_sourceName]?.digest ?? _openRosterPdfDigest ?? '',
+                peerReviewEmployer: _savedWorkplace,
+                legends: [
+                  for(final entry in legendsForDrafts)
+                    if (legend.employer.trim().isNotEmpty || entry.id == legend.id ||
+                      currentRosterDefinitions.any((d)=>d.code==entry.code && d.employer==entry.employer))
+                      entry,
+                ],
                 conflicts: definitionConflicts,
                 mappedDates: {
                   for (final other in sourceCells)
@@ -4251,24 +4255,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 },
               )
             : null;
-        final coworkers =
-            associationReview?.names ??
-            (nonTimedCategory != null
-                ? const <String>[]
-                : const RosterGridImportParser().coworkersForCell(
-                    table,
-                    selectedRow: selectedRow,
-                    columnIndex: columnIndex,
-                    code: normalizedCell,
-                    date: day,
-                    employer: _savedWorkplace,
-                    legends: legendsForDrafts
-                        .where(
-                          (entry) => entry.matchesWorkplace(_savedWorkplace),
-                        )
-                        .toList(growable: false),
-                    coworkerScope: _rosterCoworkerScope,
-                  ));
+        final coworkers = associationReview?.directNames(normalizedCell) ?? const <String>[];
         final key = cellKey(sourceText, legend.employer);
         final title = _rosterEventTitle(legend, workplace: _savedWorkplace);
         final item = _identifyRosterItem(staffId, ScheduleItem(
@@ -4350,7 +4337,8 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                     ? coworkers
                     : [
                         if (evidence.isNotEmpty) ...?prior?.coworkers,
-                        for (final link in evidence) link.name,
+                        for (final link in evidence)
+                          if (link.isDirectFor(existing.code ?? '')) link.name,
                       ]) {
               if (!mergedCoworkers.any(
                 (saved) =>
@@ -4408,8 +4396,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         proposals.add(
           reviewRow.copyWith(
             planRevision: revision,
-            sameCodeCoworkers:
-                _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode,
+            sameCodeCoworkers: reviewRow.associations.isEmpty,
             included:
                 canPreselect &&
                 (revision || reviewRow.existing == null || reviewRow.coworkerOnly) &&
@@ -4921,9 +4908,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         review.columnIndex != null) {
       final day = CivilDate.fromDateTime(date);
       const parser = RosterGridImportParser();
-      if (_rosterCoworkerScope == RosterCoworkerScope.sharedAssignments) {
-        associationReview = parser.sharedAssignmentsForCell(
+      associationReview = parser.sharedAssignmentsForCell(
           table,
+          automatic: true,
+          rosterVersion: _documents[sourceName]?.digest ?? '',
+          peerReviewEmployer: _savedWorkplace,
           selectedRow: selectedRow,
           columnIndex: review.columnIndex!,
           code: code,
@@ -4933,9 +4922,11 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           zone: rosterZone,
           legends: [
             for (final entry in available)
-              if (entry.code.trim().toUpperCase() !=
-                      code.trim().toUpperCase() ||
-                  entry.id == definition.id)
+              if ((entry.code.trim().toUpperCase() !=
+                      code.trim().toUpperCase() || entry.id == definition.id) &&
+                  (definition.employer.trim().isNotEmpty || entry.id == definition.id ||
+                   _rosterLegendProposals.contains(entry) ||
+                   (_rosterLegendDetection?.definitions.any((d)=>d.code == entry.code) ?? false)))
                 entry,
           ],
           conflicts: _rosterLegendConflicts
@@ -4944,20 +4935,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               )
               .toList(),
         );
-        coworkers = associationReview.names;
-      } else {
-        coworkers = parser.coworkersForCell(
-          table,
-          selectedRow: selectedRow,
-          columnIndex: review.columnIndex!,
-          code: code,
-          selectedCodeConfirmed: true,
-          date: day,
-          employer: _savedWorkplace,
-          legends: available,
-          coworkerScope: _rosterCoworkerScope,
-        );
-      }
+      coworkers = associationReview.directNames(code);
     }
     final lowerSourceName = sourceName.toLowerCase();
     final importFormat = lowerSourceName.endsWith('.pdf')
@@ -5434,13 +5412,16 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     if (reviewed.isEmpty) return 0;
     final changed = review?.changedPeerAssignments(reviewed) ?? 0;
     final savedLinks = {for (final link in reviewed) link.workerKey: link};
+    final byPerson = {for (final link in reviewed)
+      if (link.personKey.isNotEmpty) link.personKey: link};
     return changed + evidence.where((link) {
-      final prior = savedLinks[link.workerKey];
+      final prior = byPerson[link.personKey] ?? savedLinks[link.workerKey];
       if (prior == null) return false;
       // Definition IDs can change on reimport. Compare the dated facts.
       return _normalizeStaffName(prior.name) != _normalizeStaffName(link.name) ||
           prior.code != link.code ||
           prior.role != link.role ||
+          (prior.duties.isNotEmpty && prior.duties != link.duties) ||
           prior.zone != link.zone ||
           prior.dayOffset != link.dayOffset ||
           prior.multiple != link.multiple ||
@@ -5455,7 +5436,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     List<RosterAssociation> incoming,
   ) {
     final byWorker = {for (final a in saved) a.workerKey: a};
+    final people = {for (final a in saved)
+      if (a.personKey.isNotEmpty) (a.personKey,a.code)};
     for (final a in incoming) {
+      if (a.personKey.isNotEmpty && !people.add((a.personKey,a.code))) continue;
       byWorker.putIfAbsent(a.workerKey, () => a);
     }
     return List.unmodifiable(byWorker.values);
@@ -5523,6 +5507,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           );
     var coworkerOnly = false;
     CivilDate? rosterOccurrenceDate;
+    var revisingLinks = false;
     var evidence = associationReview?.links ?? const <RosterAssociation>[];
     var reviewed = const <RosterAssociation>[];
     var unresolved = associationReview?.unresolved ?? 0;
@@ -5532,14 +5517,18 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       final savedOccurrence =
           occurrenceCoworkersByKey['${existing.id}|$occurrenceDate'];
       final priorLinks = savedOccurrence?.associations ?? const <RosterAssociation>[];
-      final conflicts = _linkConflicts(associationReview, priorLinks, evidence);
+      final retired = priorLinks.where((link) =>
+          associationReview?.supersedes(link) == true).toSet();
+      revisingLinks = retired.isNotEmpty;
+      final retained = priorLinks.where((link)=>!retired.contains(link)).toList();
+      final conflicts = _linkConflicts(associationReview, retained, evidence);
       // A printed cell and a manually corrected cell refer to the same
       // occurrence. Keep both representations of its reviewed peers in sync.
       final datedCell = !isRecurring &&
           _isImportedRosterCell(proposal.item) &&
           proposal.item.workCategory == WorkCategory.shift &&
           proposal.item.coworkers.isNotEmpty;
-      if (evidence.isNotEmpty || conflicts > 0 || datedCell) {
+      if (evidence.isNotEmpty || conflicts > 0 || datedCell || retired.isNotEmpty) {
         reviewed = priorLinks;
         if (existing.timeZoneId != proposal.item.timeZoneId ||
             _rosterEmployerKey(existing.employerName) !=
@@ -5572,7 +5561,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         // A plain same-code review must not turn saved rich associations
         // into a replacement for the incoming list. _writeOccurrence retains
         // existing evidence when no new association was proposed.
-        if (evidence.isNotEmpty) evidence = _mergeEvidence(reviewed, evidence);
+        if (evidence.isNotEmpty || retired.isNotEmpty) evidence = _mergeEvidence(retained, evidence);
       }
       final priorCoworkers = isRecurring
           ? savedOccurrence?.coworkers ?? const <String>[]
@@ -5588,13 +5577,22 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
         if (evidence.isEmpty)
           ...proposal.item.coworkers
         else
-          for (final link in evidence) link.name,
+          for (final link in evidence)
+                          if (link.isDirectFor(existing.code ?? '')) link.name,
       ]) {
         if (!mergedCoworkers.any(
           (saved) => saved.trim().toLowerCase() == name.trim().toLowerCase(),
         )) {
           mergedCoworkers.add(name);
         }
+      }
+      if (retired.isNotEmpty) {
+        final removedNames = {for (final link in retired)
+          if (link.isDirectFor(existing.code ?? '')) _normalizeStaffName(link.name)};
+        for (final link in evidence) {
+          if (link.isDirectFor(existing.code ?? '')) removedNames.remove(_normalizeStaffName(link.name));
+        }
+        mergedCoworkers.removeWhere((name)=>removedNames.contains(_normalizeStaffName(name)));
       }
       coworkerOnly = mergedCoworkers.length != existing.coworkers.length;
       if (isRecurring) {
@@ -5614,6 +5612,10 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
           (name) => !datedNames.contains(name.trim().toLowerCase()),
         );
       }
+      if (retired.isNotEmpty) {
+        rosterOccurrenceDate = occurrenceDate;
+        coworkerOnly = true;
+      }
       if (evidence.isNotEmpty) {
         rosterOccurrenceDate = occurrenceDate;
         coworkerOnly = coworkerOnly || evidence.length != reviewed.length;
@@ -5632,6 +5634,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       }
     }
     return _ImportRow(
+      requiresCoworkerReplacementConfirmation: revisingLinks,
       associations: evidence,
       reviewedAssociations: reviewed,
       unresolvedAssociations: unresolved,
@@ -5884,7 +5887,7 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _rows[i].copyWith(
                 associations: row.associations
                     .where(
-                      (link) => item.coworkers.any(
+                      (link) => !link.isDirectFor(item.code ?? '') || item.coworkers.any(
                         (n) =>
                             n.trim().toLowerCase() == link.name.toLowerCase(),
                       ),
@@ -6293,12 +6296,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
             },
             rosterAssociations: {
               for (final row in selected)
-                if (row.associations.isNotEmpty)
+                if (row.associations.isNotEmpty || row.reviewedAssociations.isNotEmpty)
                   row.occurrenceKey: row.associations,
             },
             reviewedAssociations: {
               for (final row in selected)
-                if (row.associations.isNotEmpty)
+                if (row.associations.isNotEmpty || row.reviewedAssociations.isNotEmpty)
                   row.occurrenceKey: row.reviewedAssociations,
             },
             coworkerUpdates: coworkerUpdates,
@@ -7581,7 +7584,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       (entry) => entry.$1 == _selectedRosterRow,
     );
     final canReviewPeers = selectionVisible &&
-        _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode &&
         (_rosterLegendDetection?.printedDefinitions.isNotEmpty ?? false);
     final unreviewedPeers = table.rows.indexed.where((entry) =>
         entry.$1 != _selectedRosterRow && entry.$2.labelNeedsReview).length;
@@ -7723,47 +7725,9 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
                 child: Text('Show all staff'),
               ),
             const SizedBox(height: 16),
-            if (stack)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8),
-                child: Text('How should coworkers be matched?'),
-              ),
-            DropdownButtonFormField<RosterCoworkerScope>(
-              key: const ValueKey('roster-coworker-scope'),
-              isDense: !stack,
-              initialValue: _rosterCoworkerScope,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: stack ? null : 'How should coworkers be matched?',
-                border: const OutlineInputBorder(),
-              ),
-              items: const [
-                DropdownMenuItem(
-                  value: RosterCoworkerScope.sameRosterCode,
-                  child: Text('Same roster code (recommended)'),
-                ),
-                DropdownMenuItem(
-                  value: RosterCoworkerScope.sharedAssignments,
-                  child: Text('Shared assignments'),
-                ),
-                DropdownMenuItem(
-                  value: RosterCoworkerScope.overlappingShiftTimes,
-                  child: Text('Overlapping shift times'),
-                ),
-              ],
-              onChanged: (value) => setState(() {
-                _rosterCoworkerScope =
-                    value ?? RosterCoworkerScope.sameRosterCode;
-              }),
-            ),
-            const SizedBox(height: 6),
             Text(
-              _rosterCoworkerScope == RosterCoworkerScope.sameRosterCode
-                  ? 'Shows people listed under your roster code on the same date.'
-                  : _rosterCoworkerScope ==
-                        RosterCoworkerScope.sharedAssignments
-                  ? 'Uses dated employer codes and shared references. Typical references need overlapping times. Review possible matches before saving.'
-                  : 'Shows people whose listed work times overlap yours, even if their roster code is different.',
+              'Coworkers are matched by roster code or confirmed assignment. Available services are shown separately.',
+              key: const ValueKey('roster-automatic-matching'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
             if (canReviewPeers && !selectedRowNeedsReview)
@@ -8164,6 +8128,12 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
               _NoticeCard(error: true, message: _error!),
             ],
             _stepProgress(4, 'Review changes'),
+            if (_rows.any((row)=>row.requiresCoworkerReplacementConfirmation &&
+                row.reviewedAssociations.isNotEmpty))
+              const _NoticeCard(
+                icon: Icons.people_outline,
+                message: 'Assignment changed. Check the revised crew and services under Coworkers before saving.',
+              ),
             if (_pendingConflicts && !studyOnly)
               const _NoticeCard(
                 icon: Icons.people_outline,
@@ -9423,7 +9393,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     'rosterDateCoverageNotice': _rosterDateCoverageNotice,
     'reviewWorkplace': _savedWorkplace,
     'rosterTimeZone': _rosterTimeZoneId,
-    'rosterCoworkerScope': _rosterCoworkerScope.name,
     'coworkerRosterDetected': _coworkerRosterDetected,
     'unresolvedRosterCells': _unresolvedRosterCells
         .map((cell) => cell.toJson())
@@ -9481,6 +9450,14 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
       state['sourceType'],
     );
     _rows = _draftList(state['rows']).map(_decodeImportRow).toList();
+    // Older previews could infer an entire crew from time overlap alone.
+    // Retain the draft but never commit those links under the new policy.
+    if (state['rosterCoworkerScope'] == 'overlappingShiftTimes') {
+      _rows = [for (final row in _rows)
+        if (row.proposal.item.coworkers.isNotEmpty)
+          row.copyWith(included:false,requiresLinkReview:true)
+        else row];
+    }
     _notices = _draftList(state['notices']).map((value) {
       final map = _draftMap(value);
       return ScheduleImportNotice(
@@ -9661,9 +9638,6 @@ class _ScheduleImportPageState extends ConsumerState<ScheduleImportPage> {
     _rosterDateCoverageNotice = _draftString(state['rosterDateCoverageNotice']);
     _savedWorkplace = _draftString(state['reviewWorkplace']) ?? _savedWorkplace;
     _rosterTimeZoneId = _draftString(state['rosterTimeZone']);
-    _rosterCoworkerScope =
-        _draftEnum(RosterCoworkerScope.values, state['rosterCoworkerScope']) ??
-        RosterCoworkerScope.sameRosterCode;
     _coworkerRosterDetected = state['coworkerRosterDetected'] == true;
     _unresolvedRosterCells = [
       for (final value in _draftList(state['unresolvedRosterCells']))
@@ -10576,17 +10550,22 @@ class _ProposalCard extends StatelessWidget {
                 'Some assignments need a clearer roster or matching employer definitions. Uncertain rows were skipped.',
               ),
             ),
+          if (row.requiresCoworkerReplacementConfirmation && row.reviewedAssociations.isNotEmpty)
+            for (final prior in row.reviewedAssociations)
+              if (!row.associations.any((a)=>a.workerKey==prior.workerKey))
+                Padding(
+                  padding: const EdgeInsets.only(left:44,bottom:4),
+                  child: Text('Previous assignment · ${prior.name} (${prior.code})'),
+                ),
           if (row.associations.isNotEmpty)
             ExpansionTile(
-              title: const Text('Shared assignments'),
+              title: const Text('Coworkers and services'),
               children: [
                 for (final e in row.associations)
                   ListTile(title: Text(e.name), subtitle: Text(e.description)),
               ],
             ),
-          if (!row.coworkerOnly &&
-              item.coworkers.isNotEmpty &&
-              row.associations.isEmpty)
+          if (!row.coworkerOnly && item.coworkers.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(left: 44, bottom: 4),
               child: Text('Coworkers: ${item.coworkers.join(', ')}'),

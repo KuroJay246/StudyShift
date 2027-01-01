@@ -1417,9 +1417,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Synthetic history shift'), findsOneWidget);
-    expect(find.textContaining('Nov 25'), findsOneWidget);
+    // Shift Detail includes the full month and year for past years.
+    expect(find.textContaining(RegExp(r'Nov(?:ember)? 25\b')), findsOneWidget);
     expect(find.text('Assigned supervisor'), findsOneWidget);
-    expect(find.text('Matching coworkers'), findsOneWidget);
+    expect(find.text('Coworkers'), findsOneWidget);
     expect(find.textContaining('Other occurrence coworker'), findsNothing);
     expect(find.textContaining('Acting supervisor'), findsOneWidget);
     expect(find.text('Overtime details'), findsOneWidget);

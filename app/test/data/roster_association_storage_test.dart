@@ -81,6 +81,67 @@ void main() {
     );
   }
 
+  test('dated decisions survive reopen, reject stale writes and exclude services from crew', () async {
+    final service = RosterAssociation.fromJson({
+      ..._evidence().toJson(),
+      'confidence': 'probable',
+      'rosterVersion': 'revision-one',
+    });
+    final possible = RosterAssociation.fromJson({
+      ...service.toJson(),
+      'workerKey': 'worker-b',
+      'name': 'Other operator',
+      'role': const AssignmentRole(role: OperationalRole.crew).toJson(),
+      'confidence': 'probable',
+      'rosterVersion': 'revision-one',
+    });
+    await schedule.applyRosterImport(
+      eventItems: [_shift().copyWith(coworkers: const [])],
+      reviewedItems: {_id: null},
+      coworkerUpdates: const [],
+      rosterAssociations: {
+        _key: [service, possible],
+      },
+      replaceExisting: false,
+    );
+    Future<WorkOccurrenceCoworkers> read() async =>
+        (await WorkOccurrenceCoworkerRepository(db).getAll()).single;
+    final original = await read();
+    expect(original.coworkers, isEmpty);
+    await schedule.setCrewDecision(
+      occurrence: original,
+      link: service,
+      decision: CrewDecision.workedTogether,
+    );
+    final confirmed = await read();
+    expect(confirmed.coworkers, isEmpty);
+    expect(confirmed.associations.first.decision, CrewDecision.workedTogether);
+    await expectLater(
+      schedule.setCrewDecision(
+        occurrence: original,
+        link: possible,
+        decision: CrewDecision.workedTogether,
+      ),
+      throwsFormatException,
+    );
+    await schedule.setCrewDecision(
+      occurrence: confirmed,
+      link: possible,
+      decision: CrewDecision.workedTogether,
+    );
+    final sameCrew = await read();
+    expect(sameCrew.coworkers, ['Other operator']);
+    expect((await schedule.getItems()).single.coworkers, sameCrew.coworkers);
+    await schedule.setCrewDecision(
+      occurrence: sameCrew,
+      link: sameCrew.associations.last,
+      decision: CrewDecision.separateCrew,
+    );
+    expect((await read()).coworkers, isEmpty);
+    expect((await schedule.getItems()).single.coworkers, isEmpty);
+    expect((await read()).associations.last.rosterVersion, 'revision-one');
+  });
+
   test(
     'roster-only link and replay preserve tracked and reported minutes',
     () async {

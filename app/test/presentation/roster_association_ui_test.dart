@@ -263,7 +263,10 @@ void main() {
       await _tap(t, '2 roster entries');
       _expectTeam();
       await _tap(t, 'View shift details');
-      await _tap(t, '2 roster entries');
+      await _tap(t, '2 in services');
+      expect(find.text('Services'), findsOneWidget);
+      await _tap(t, OperationalRole.support.label);
+      await _tap(t, OperationalRole.equipment.label);
       _expectTeam(dialog: true);
       expect(t.takeException(), isNull);
     },
@@ -281,7 +284,7 @@ void main() {
         more: List.generate(40, (i) => 'Teammate $i'),
       );
       await _tap(t, 'Open');
-      await _tap(t, '42 roster entries');
+      await _tap(t, '40 coworkers · 2 in services');
       final last = find.text('Teammate 39');
       await t.ensureVisible(last);
       await t.pumpAndSettle();

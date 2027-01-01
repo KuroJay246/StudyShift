@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import '../domain/civil_time_resolver.dart';
 import '../domain/roster_association.dart';
+import '../domain/roster_service.dart';
 import '../domain/work_code_legend.dart';
 import '../domain/schedule.dart';
 
@@ -831,16 +832,23 @@ String rosterNameEvidenceRevision(Iterable<OcrTextToken> observations) {
   return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
 }
 
-enum RosterCoworkerScope {
-  sameRosterCode,
-  overlappingShiftTimes,
-  sharedAssignments,
-}
-
 class RosterAssociationReview {
   const RosterAssociationReview(this.links, this.unresolved, [
     this._observedKeys = const {},
+    this._observedCodes = const {},
   ]);
+
+  final Map<String,Set<String>> _observedCodes;
+
+  /// Positive evidence of a different duty only. An absent or unreadable
+  /// entry never removes anyone. Preserve personal decisions for review.
+  bool supersedes(RosterAssociation prior) {
+    final codes = _observedCodes[prior.personKey];
+    return prior.personKey.isNotEmpty &&
+        prior.decision == CrewDecision.unreviewed &&
+        codes != null && codes.length == 1 &&
+        codes.single != prior.code.trim().toUpperCase();
+  }
 
   // Transient lookup for explicitly identified peers with resolved shifts.
   // A changed assignment can drop out of links entirely. Absence alone,
@@ -869,6 +877,13 @@ class RosterAssociationReview {
 
   final List<RosterAssociation> links;
   final int unresolved;
+  // The plain-name list is a compatibility projection. Preserve separate
+  // identities in links, including people who happen to share a display name.
+  List<String> directNames(String code) => List.unmodifiable({
+    for (final link in links)
+      if (link.isDirectFor(code)) link.name.toLowerCase(): link.name,
+  }.values);
+
   List<String> get names => List.unmodifiable(
     {for (final link in links) link.name.toLowerCase(): link.name}.values,
   );
@@ -1719,10 +1734,13 @@ class RosterGridImportParser {
     bool selectedCodeConfirmed = false,
     Map<int, CivilDate> mappedDates = const {},
     List<WorkCodeLegend> conflicts = const [],
+    bool automatic = false,
+    String rosterVersion = '',
+    String? peerReviewEmployer,
   }) {
     const unavailable = RosterAssociationReview([], 1);
     final employerKey = employer.trim().toLowerCase();
-    if (employerKey.isEmpty ||
+    if ((!automatic && employerKey.isEmpty) ||
         zone.isEmpty ||
         selectedRow < 0 ||
         selectedRow >= table.rows.length ||
@@ -1785,7 +1803,7 @@ class RosterGridImportParser {
         resolved.putIfAbsent((code, day), () => resolve(code, day));
     final root = lookup(target, date);
     if (root == null) return unavailable;
-    final sourceRole = root.assignmentRole;
+    final sourceRole = automatic ? resolveRosterRole(root) : root.assignmentRole;
     final refs = {
       for (final ref in root.flightIds)
         if (key(ref).isNotEmpty) key(ref): ref.trim(),
@@ -1802,14 +1820,24 @@ class RosterGridImportParser {
         d.assignmentRole?.explicitAssignments == true &&
         d.effectiveStartDate != null &&
         d.effectiveEndDate != null;
+    // Preserve explicit corrections made in the peer review dialog. A
+    // decision is valid only for the exact pair, date and document evidence.
+    final nameCounts = <String, int>{};
+    if (automatic) {
+      for (final row in table.rows) {
+        nameCounts.update(_peerNameKey(row.label), (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+    final hasNumber = RegExp(r'[0-9]');
     final results = <String, RosterAssociation>{};
     final observedKeys = <int, List<String Function(String)>>{};
+    final observedCodes = <String,Set<String>>{};
     var unresolved = 0;
     for (final (i, row) in table.rows.indexed) {
       if (i == selectedRow ||
           row.staffId != null &&
               row.staffId == table.rows[selectedRow].staffId ||
-          row.labelNeedsReview ||
+          (!automatic && row.labelNeedsReview) ||
           row.rowId.isNotEmpty && row.rowId == table.rows[selectedRow].rowId) {
         continue;
       }
@@ -1819,16 +1847,63 @@ class RosterGridImportParser {
         final offset = slot.value;
         if (slot.key >= row.cells.length) continue;
         final cell = row.cells[slot.key];
-        final otherCode = key(cell.text);
+        final reviewed = automatic &&
+            offset == 0 &&
+            cell.peerReviewKey != null &&
+            !cell.requiresVisualReview &&
+            cell.peerReviewKey == peerReviewKey(
+              table, selectedRow, i, columnIndex, date, peerReviewEmployer,
+            ) &&
+            rosterPdfCodeForReview(selected) == target &&
+            rosterPdfCodeForReview(cell) == target &&
+            canReviewPrintedPeer(table, i, slot.key) &&
+            nameCounts[_peerNameKey(name)] == 1;
+        if (row.labelNeedsReview && !reviewed) continue;
+        final otherCode = reviewed ? target : key(cell.text);
         if (otherCode.isEmpty || isRosterSeparator(otherCode)) continue;
-        if (cell.isAmbiguous ||
-            cell.requiresVisualReview ||
-            cell.hasUncertainColumn ||
-            cell.hasMultipleCodeText) {
+        // A native table's shading is independent of its literal printed
+        // duty. Do not interpret the color, clear review for the person's
+        // own shift, or trust alternate OCR readings.
+        final printedWithFill = automatic &&
+            cell.requiresVisualReview &&
+            !cell.hasEmbeddedStaffLabel &&
+            cell.visualMeaning == null &&
+            cell.visualFills.isNotEmpty &&
+            cell.visualFills.every((fill) => fill.source == 'pdfVectorFill') &&
+            cell.observations.length == 1 &&
+            cell.observations.single.geometryOrigin ==
+                RecognitionGeometryOrigin.pdfCharacterBounds &&
+            cell.observations.single.corroboratingObservations.isEmpty &&
+            !cell.observations.single.hasUndecodableCorroboratingEvidence &&
+            cell.alternatives.length <= 1 &&
+            rosterPdfCodeForReview(cell) == otherCode;
+        if (!reviewed &&
+            (cell.isAmbiguous ||
+                (cell.requiresVisualReview && !printedWithFill) ||
+                cell.hasUncertainColumn ||
+                cell.hasMultipleCodeText ||
+                cell.hasEmbeddedStaffLabel)) {
           if (offset == 0) unresolved++;
           continue;
         }
         final other = lookup(otherCode, date.addDays(offset));
+        // Distinguish assignment identity from the worker on this date.
+        // A repeated name without a staff ID cannot authorize replacement.
+        final personKey = automatic && (row.staffId != null ||
+            nameCounts[_peerNameKey(name)] == 1)
+            ? sha256.convert(utf8.encode(jsonEncode([
+                employerKey, date.toString(), offset,
+                if (row.staffId != null) ...['id',row.staffId]
+                else ...['name',name.toLowerCase()],
+              ]))).toString() : '';
+        final nonWorking = (byCode[otherCode] ?? const <WorkCodeLegend>[])
+            .where((d)=>d.appliesOn(date.addDays(offset))).toList();
+        if (personKey.isNotEmpty && !printedWithFill &&
+            (other != null || (nonWorking.length == 1 &&
+            nonTimedRosterCategory(nonWorking.single) != null &&
+            !conflicts.any((d)=>key(d.code)==otherCode)))) {
+          observedCodes.putIfAbsent(personKey,()=>{}).add(otherCode);
+        }
         if (other == null) {
           if (offset == 0 &&
               !(byCode[otherCode] ?? const <WorkCodeLegend>[]).any(
@@ -1863,16 +1938,19 @@ class RosterGridImportParser {
           observedKeys.putIfAbsent(offset, () => []).add(keyFor);
         }
         final role =
-            other.assignmentRole ??
+            (automatic ? resolveRosterRole(other) : other.assignmentRole) ??
             const AssignmentRole(role: OperationalRole.unknown);
+        final service = automatic && rosterServiceLabel(role) != null;
         final leftType = key(sourceRole?.referenceType ?? '');
         final rightType = key(role.referenceType);
         final leftTeam = key(sourceRole?.team ?? '');
         final rightTeam = key(role.team);
-        if (leftType != rightType ||
-            leftTeam.isNotEmpty &&
-                rightTeam.isNotEmpty &&
-                leftTeam != rightTeam) {
+        // A service's team is its function group, not a crew assignment.
+        if (!service &&
+            (leftType != rightType ||
+                (leftTeam.isNotEmpty &&
+                    rightTeam.isNotEmpty &&
+                    leftTeam != rightTeam))) {
           continue;
         }
         final otherRefs = other.flightIds
@@ -1881,12 +1959,22 @@ class RosterGridImportParser {
             .toSet();
         final shared = [
           for (final entry in refs.entries)
-            if (otherRefs.contains(entry.key)) entry.value,
+            if (leftType == rightType &&
+                otherRefs.contains(entry.key) &&
+                (!automatic ||
+                    (leftType != 'AIRLINE' &&
+                        leftType != 'CARRIER' &&
+                        ((explicit(root) && explicit(other)) ||
+                            hasNumber.hasMatch(entry.key)))))
+              entry.value,
         ];
         final sameCode = offset == 0 && target == otherCode;
-        if (shared.isEmpty && !sameCode) continue;
+        if (shared.isEmpty && !sameCode && !service) continue;
         final overlap = _definitionsOverlap(root, other, dayOffset: offset);
+        if (service && !overlap) continue;
         final confirmed =
+            !service &&
+            !printedWithFill &&
             shared.isNotEmpty &&
             offset == 0 &&
             explicit(root) &&
@@ -1900,18 +1988,28 @@ class RosterGridImportParser {
             : shared.isEmpty
             ? AssociationConfidence.unresolved
             : AssociationConfidence.probable;
-        final reason = confirmed
+        final basis = service
+            ? 'Rostered service availability · crew allocation unknown'
+            : confirmed
             ? 'Dated roster assignments'
+            : sameCode && automatic
+            ? 'Same dated roster code'
             : shared.isEmpty
             ? 'Same code only · operation unknown'
             : 'Shared legend reference and overlapping times';
+        final reason = printedWithFill
+            ? '$basis · shading not interpreted'
+            : basis;
         final worker = keyFor(otherCode);
         results.putIfAbsent(
           worker,
           () => RosterAssociation(
             workerKey: worker,
             name: name,
-            code: cell.text.trim(),
+            code: reviewed ? otherCode : cell.text.trim(),
+            rosterVersion: rosterVersion,
+            duties: other.assignmentDetails,
+            personKey: personKey,
             definitionId: other.id,
             sourceDefinitionId: root.id,
             shared: List.unmodifiable(shared),
@@ -1938,6 +2036,7 @@ class RosterGridImportParser {
       List.unmodifiable(results.values),
       unresolved,
       observedKeys,
+      observedCodes,
     );
   }
 
@@ -2016,26 +2115,8 @@ class RosterGridImportParser {
     bool selectedCodeConfirmed = false,
     CivilDate? date,
     List<WorkCodeLegend>? legends,
-    RosterCoworkerScope coworkerScope = RosterCoworkerScope.sameRosterCode,
     String? employer,
-    String? zone,
   }) {
-    if (coworkerScope == RosterCoworkerScope.sharedAssignments) {
-      if (employer == null || zone == null || date == null || legends == null) {
-        return const [];
-      }
-      return sharedAssignmentsForCell(
-        table,
-        selectedRow: selectedRow,
-        columnIndex: columnIndex,
-        code: code,
-        date: date,
-        employer: employer,
-        zone: zone,
-        legends: legends,
-        selectedCodeConfirmed: selectedCodeConfirmed,
-      ).names;
-    }
     if (selectedRow < 0 ||
         selectedRow >= table.rows.length ||
         columnIndex < 0 ||
@@ -2050,9 +2131,6 @@ class RosterGridImportParser {
             selectedCell.text.trim().toUpperCase() != target)) {
       return const [];
     }
-    final selectedDefinition = legends == null
-        ? null
-        : _uniqueDefinition(legends, target, date: date);
     final names = <String>[];
     final seenNames = <String>{};
     void addName(String name) {
@@ -2071,8 +2149,7 @@ class RosterGridImportParser {
         RegExp(r'\s+'),
         ' ',
       );
-      if (coworkerScope == RosterCoworkerScope.sameRosterCode &&
-          !cell.requiresVisualReview &&
+      if (!cell.requiresVisualReview &&
           date != null &&
           cell.peerReviewKey != null &&
           cell.peerReviewKey == peerReviewKey(
@@ -2102,41 +2179,9 @@ class RosterGridImportParser {
           name.isEmpty) {
         continue;
       }
-      if (normalized == target) {
-        addName(name);
-        continue;
-      }
-      if (coworkerScope != RosterCoworkerScope.overlappingShiftTimes ||
-          legends == null) {
-        continue;
-      }
-      final coworkerDefinition = _uniqueDefinition(
-        legends,
-        normalized,
-        date: date,
-      );
-      if (selectedDefinition == null ||
-          coworkerDefinition == null ||
-          !_definitionsOverlap(selectedDefinition, coworkerDefinition)) {
-        continue;
-      }
-      addName(name);
+      if (normalized == target) addName(name);
     }
     return List.unmodifiable(names);
-  }
-
-  WorkCodeLegend? _uniqueDefinition(
-    List<WorkCodeLegend> legends,
-    String code, {
-    CivilDate? date,
-  }) {
-    final matches = legends
-        .where((legend) => legend.code.trim().toUpperCase() == code)
-        .toList(growable: false);
-    final selected = date == null
-        ? (matches.length == 1 ? matches.single : null)
-        : selectCurrentRosterWorkCodeDefinition(matches, date);
-    return selected?.timeWindows.isNotEmpty == true ? selected : null;
   }
 
   bool _definitionsOverlap(

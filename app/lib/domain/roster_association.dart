@@ -15,6 +15,8 @@ enum OperationalRole {
   final String label;
 }
 
+enum CrewDecision { unreviewed, workedTogether, separateCrew }
+
 enum AssociationConfidence {
   confirmed('Confirmed'),
   probable('Probable'),
@@ -107,6 +109,10 @@ class RosterAssociation {
     required this.zone,
     this.multiple = false,
     this.dayOffset = 0,
+    this.decision = CrewDecision.unreviewed,
+    this.rosterVersion = '',
+    this.duties = '',
+    this.personKey = '',
   });
   final String workerKey,
       name,
@@ -121,9 +127,31 @@ class RosterAssociation {
   final AssignmentRole role;
   final bool multiple;
   final int dayOffset;
+  final CrewDecision decision;
+  final String rosterVersion;
+  final String duties;
+  final String personKey;
+  bool get isService =>
+      role.role == OperationalRole.support ||
+      role.role == OperationalRole.equipment;
+  bool isDirectFor(String ownCode) =>
+      !isService &&
+      decision != CrewDecision.separateCrew &&
+      (decision == CrewDecision.workedTogether ||
+          confidence == AssociationConfidence.confirmed ||
+          (dayOffset == 0 &&
+              code.trim().toUpperCase() == ownCode.trim().toUpperCase()));
+
+  RosterAssociation withDecision(CrewDecision value) =>
+      RosterAssociation.fromJson({...toJson(), 'decision': value.name});
   String get description => [
-    '${confidence.label} · $code',
+    '${switch (decision) {
+      CrewDecision.workedTogether => "Confirmed by you",
+      CrewDecision.separateCrew => "Separate crew",
+      CrewDecision.unreviewed => isService ? "Rostered availability" : confidence.label,
+    }} · $code',
     if (dayOffset != 0) dayOffset < 0 ? 'Previous day' : 'Next day',
+    if (duties.isNotEmpty) duties,
     if (shared.isNotEmpty)
       '${role.referenceType.isEmpty ? 'Shared' : role.referenceType} · ${shared.join(', ')}',
     if (role.role != OperationalRole.unknown) role.role.label,
@@ -131,7 +159,7 @@ class RosterAssociation {
     if (role.team.isNotEmpty) role.team,
     if (role.reportsTo.isNotEmpty) 'Reports to ${role.reportsTo}',
     if (multiple) 'Covers multiple references',
-    reason,
+    decision == CrewDecision.unreviewed ? reason : 'Roster evidence · $reason',
   ].join(' · ');
   void validate() {
     role.validate();
@@ -144,6 +172,8 @@ class RosterAssociation {
         ].any((s) => s.trim().isEmpty || s.length > 256) ||
         code.length > 128 ||
         dayOffset.abs() > 1 ||
+        rosterVersion.length > 128 ||
+        personKey.length > 128 ||
         [definitionId, sourceDefinitionId].any((s) => s.length > 512) ||
         shared.length > 100 ||
         shared.any((r) => r.trim().isEmpty || r.length > 32) ||
@@ -183,6 +213,10 @@ class RosterAssociation {
     'zone': zone,
     'multiple': multiple,
     'dayOffset': dayOffset,
+    if (decision != CrewDecision.unreviewed) 'decision': decision.name,
+    if (rosterVersion.isNotEmpty) 'rosterVersion': rosterVersion,
+    if (duties.isNotEmpty) 'duties': duties,
+    if (personKey.isNotEmpty) 'personKey': personKey,
   };
   factory RosterAssociation.fromJson(Map<String, dynamic> json) {
     try {
@@ -210,6 +244,10 @@ class RosterAssociation {
         zone: json['zone'],
         multiple: json['multiple'],
         dayOffset: json['dayOffset'] ?? 0,
+        decision: CrewDecision.values.byName(json['decision'] ?? 'unreviewed'),
+        rosterVersion: json['rosterVersion'] ?? '',
+        duties: json['duties'] ?? '',
+        personKey: json['personKey'] ?? '',
       )..validate();
     } catch (_) {
       throw const FormatException('Invalid roster association evidence.');

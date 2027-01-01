@@ -1,3 +1,4 @@
+import 'package:shift_study/domain/roster_association.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -101,7 +102,8 @@ void main() {
     final originalTokens = tokens;
     tokens = tokens.replaceAll('Synthetic partner', 'Synthetic parlner');
     await _review(tester, db);
-    expect(find.text('No new changes found'), findsOneWidget);
+    expect(find.text('No new changes found'), findsNothing);
+    expect(find.textContaining('Review linked work or uncertain matches'), findsOneWidget);
     expect(await _snapshot(db), original);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
@@ -123,7 +125,8 @@ void main() {
     for (final item in items.where((item) => !item.hasNoTime)) {
       final occurrence = await WorkOccurrenceCoworkerRepository(db)
           .getForOccurrence(item.id, item.startDate);
-      expect(occurrence!.coworkers, [
+      expect(occurrence!.coworkers, isEmpty);
+      expect(occurrence.associations.map((link) => link.name), [
         item.startDate.day == 10 ? 'Synthetic partner' : 'Another partner',
       ]);
     }
@@ -217,11 +220,7 @@ Future<void> _review(WidgetTester tester, ScheduleDatabase db) async {
   await tester.tap(find.byKey(const ValueKey('confirm-roster-dates')));
   await tester.pumpAndSettle();
   await selectRosterStaffRow(tester, 'Synthetic owner');
-  final scope = find.byKey(const ValueKey('roster-coworker-scope'));
-  await tester.ensureVisible(scope);
-  await tester.tap(scope);
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('Shared assignments').last);
+  expect(find.byKey(const ValueKey('roster-coworker-scope')), findsNothing);
   await tester.pumpAndSettle();
   await showBuildRosterReview(tester);
 }
@@ -242,7 +241,8 @@ Future<Map<String, Object?>> _snapshot(ScheduleDatabase db) async {
   }
   final links = WorkOccurrenceCoworkerRepository(db);
   final dated = await links.getForOccurrence(shift.id, date);
-  expect(dated!.coworkers, ['Synthetic partner']);
+  expect(dated!.coworkers, isEmpty);
+  expect(dated.associations.single.confidence, AssociationConfidence.probable);
   expect(dated.associations.single.shared, ['BX321']);
   return {
     'schedule': {for (final item in items) item.id: encodeReviewedItem(item)},

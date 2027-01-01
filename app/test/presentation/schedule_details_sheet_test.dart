@@ -1559,7 +1559,7 @@ void main() {
       findsNothing,
     );
     expect(find.text('Supervisor'), findsNothing);
-    expect(find.text('Matching coworkers'), findsNothing);
+    expect(find.text('Coworkers'), findsNothing);
     expect(find.text('Code / flights'), findsNothing);
     expect(find.text('Related assignments'), findsNothing);
     expect(find.text('Location / notes'), findsNothing);
@@ -2455,7 +2455,7 @@ void main() {
       await tester.ensureVisible(matchingCoworkerRow.first);
       tester.widget<InkWell>(matchingCoworkerRow.first).onTap!();
       await tester.pumpAndSettle();
-      expect(find.text('Matching coworkers'), findsNWidgets(2));
+      expect(find.text('Coworkers'), findsNWidgets(2));
       expect(
         find.byIcon(Icons.star_rounded),
         findsNWidgets(2),

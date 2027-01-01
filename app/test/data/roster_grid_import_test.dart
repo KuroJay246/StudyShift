@@ -1108,7 +1108,7 @@ void main() {
     );
   });
 
-  test('can include coworkers whose shift times overlap when selected', () {
+  test('automatic matching excludes overlap alone and retains same code', () {
     const table = RosterGridCandidate(
       page: 0,
       headerTop: .1,
@@ -1151,19 +1151,22 @@ void main() {
     ];
 
     expect(
-      parser.coworkersForCell(
+      parser.sharedAssignmentsForCell(
         table,
         selectedRow: 0,
         columnIndex: 0,
         code: 'A1',
+        date: const CivilDate(2026, 12, 18),
         legends: legends,
-        coworkerScope: RosterCoworkerScope.overlappingShiftTimes,
-      ),
-      ['Same code coworker', 'Overlapping coworker'],
+        employer: '',
+        zone: 'UTC',
+        automatic: true,
+      ).directNames('A1'),
+      ['Same code coworker'],
     );
   });
 
-  test('later roster overlaps use the latest saved code windows', () {
+  test('automatic matching excludes expired overlap-only definitions', () {
     const table = RosterGridCandidate(
       page: 0,
       headerTop: .1,
@@ -1196,20 +1199,22 @@ void main() {
       ),
     ];
     expect(
-      parser.coworkersForCell(
+      parser.sharedAssignmentsForCell(
         table,
         selectedRow: 0,
         columnIndex: 0,
         code: 'DA',
         date: const CivilDate(2026, 12, 16),
         legends: legends,
-        coworkerScope: RosterCoworkerScope.overlappingShiftTimes,
-      ),
-      ['Earlier-time coworker'],
+        employer: '',
+        zone: 'UTC',
+        automatic: true,
+      ).links,
+      isEmpty,
     );
   });
 
-  test('overnight overlap uses the shift date as the interval anchor', () {
+  test('automatic matching excludes overlap alone on overnight shifts', () {
     const table = RosterGridCandidate(
       page: 0,
       headerTop: .1,
@@ -1260,15 +1265,18 @@ void main() {
     ];
 
     expect(
-      parser.coworkersForCell(
+      parser.sharedAssignmentsForCell(
         table,
         selectedRow: 0,
         columnIndex: 0,
         code: 'N1',
+        date: const CivilDate(2026, 12, 18),
         legends: legends,
-        coworkerScope: RosterCoworkerScope.overlappingShiftTimes,
-      ),
-      ['Overlapping night shift'],
+        employer: '',
+        zone: 'UTC',
+        automatic: true,
+      ).links,
+      isEmpty,
     );
   });
 

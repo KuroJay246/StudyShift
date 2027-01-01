@@ -40,7 +40,12 @@ class WorkOccurrenceCoworkers {
     final seen = <(String, String)>{};
     for (final row in this.associations) {
       row.validate();
-      if (!names.contains(_nameKey(row.name)) ||
+      final needsName =
+          row.isDirectFor(rosterCode) ||
+          (row.confidence == AssociationConfidence.confirmed &&
+              row.decision == CrewDecision.unreviewed &&
+              row.rosterVersion.isEmpty);
+      if ((needsName && !names.contains(_nameKey(row.name))) ||
           !seen.add((row.workerKey, row.code.trim().toUpperCase()))) {
         throw const FormatException('Invalid or duplicate worker assignment.');
       }
@@ -243,7 +248,10 @@ class WorkOccurrenceCoworkers {
       originalRosterCode: originalRosterCode,
       originalEmployerName: originalEmployerName,
       coworkers: coworkers,
-      associations: previous.where((row) => names.contains(_nameKey(row.name))),
+      associations: previous.where(
+        (row) =>
+            !row.isDirectFor(rosterCode) || names.contains(_nameKey(row.name)),
+      ),
     );
   }
 }

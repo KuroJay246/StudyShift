@@ -202,20 +202,19 @@ void main() {
   });
 
   test('only direct shared operations across different codes', () {
-    expect(
-      parser.coworkersForCell(
-        table,
-        selectedRow: 0,
-        columnIndex: 0,
-        code: 'A',
-        legends: definitions,
-        date: date,
-        zone: 'UTC',
-        employer: company,
-        coworkerScope: RosterCoworkerScope.sharedAssignments,
-      ),
-      ['Worker 1', 'Worker 3'],
+    final automatic = parser.sharedAssignmentsForCell(
+      table,
+      selectedRow: 0,
+      columnIndex: 0,
+      code: 'A',
+      legends: definitions,
+      date: date,
+      zone: 'UTC',
+      employer: company,
+      automatic: true,
     );
+    expect(automatic.names, ['Worker 1', 'Worker 3']);
+    expect(automatic.directNames('A'), isEmpty);
     final result = review(table, definitions);
     expect(result.links.first.shared, ['Batch 2']);
     expect(result.links.first.confidence, AssociationConfidence.probable);
@@ -226,18 +225,7 @@ void main() {
     expect(review(table, definitions.reversed.toList()).links, result.links);
     expect(review(table, definitions, employer: '').links, isEmpty);
     expect(review(table, definitions, zone: 'Invalid/Unknown').links, isEmpty);
-    expect(
-      parser.coworkersForCell(
-        table,
-        selectedRow: 0,
-        columnIndex: 0,
-        code: 'A',
-        legends: definitions,
-        date: date,
-        coworkerScope: RosterCoworkerScope.overlappingShiftTimes,
-      ),
-      hasLength(3),
-    );
+    expect(automatic.links, result.links);
   });
   test('direct references are independent of roles, people and staffing', () {
     final t = grid([

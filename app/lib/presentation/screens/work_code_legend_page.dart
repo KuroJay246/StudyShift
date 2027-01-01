@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/dependencies.dart';
 import '../../application/work_code_references.dart';
 import '../../domain/roster_association.dart';
+import '../../domain/roster_service.dart';
 import '../../domain/schedule.dart';
 import '../../domain/supervisor_profile.dart';
 import '../../domain/work_code_legend.dart';
@@ -2587,7 +2588,19 @@ class _WorkCodeLegendEditorDialogState
   Widget _roleOptions() => ExpansionTile(
     tilePadding: EdgeInsets.zero,
     title: const Text('Role and assignments'),
-    subtitle: Text(_role?.label ?? 'Optional for each employer'),
+    subtitle: _role != null
+        ? Text(_role!.label)
+        : ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _meaning,
+            builder: (_, value, child) {
+              final group = rosterServiceLabel(serviceFromDuties(value.text));
+              return Text(
+                group == null
+                    ? 'Optional for each employer'
+                    : 'From work details · $group',
+              );
+            },
+          ),
     children: [
       DropdownButtonFormField<OperationalRole>(
         initialValue: _role,
@@ -2604,6 +2617,15 @@ class _WorkCodeLegendEditorDialogState
         _roleField('Job title', _roleTitle, (v) => _roleTitle = v),
         _roleField('Reports to (role)', _reportsTo, (v) => _reportsTo = v),
         _roleField('Team or shared function', _team, (v) => _team = v),
+        if (_role == OperationalRole.support ||
+            _role == OperationalRole.equipment)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Use the same shared function to group different codes under Services. '
+              'Leave it blank to group by job title.',
+            ),
+          ),
         _roleField('Reference type', _referenceType, (v) => _referenceType = v),
         if (widget.persistOnSave ||
             (_effectiveStartDate != null && _effectiveEndDate != null))
