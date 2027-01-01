@@ -99,6 +99,10 @@ WeatherPlace? _decodePlaceString(String? value) {
   }
 }
 
+class _SupersededForecast implements Exception {
+  const _SupersededForecast();
+}
+
 class WeatherRepository {
   const WeatherRepository({
     required this.preferences,
@@ -220,9 +224,14 @@ class WeatherRepository {
             'fetchedAt': fetchedAt.toIso8601String(),
           }),
         );
+        // A refresh can be invalidated while Drift is writing. Returning
+        // false here would commit a stale snapshot, so roll back instead.
+        if (isCurrent?.call() == false) throw const _SupersededForecast();
         return true;
       });
-      if (!saved) return null;
+      if (!saved || isCurrent?.call() == false) return null;
+    } on _SupersededForecast {
+      return null;
     } on Object {
       // A failed optional cache write must not mask the live result.
       if (!stillSelected(await preferences.load())) return null;
