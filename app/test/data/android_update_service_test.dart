@@ -11,6 +11,96 @@ import 'package:shift_study/domain/android_release_manifest.dart';
 import 'package:shift_study/platform/app_version_bridge.dart';
 
 void main() {
+  group('GitHub Stable', () {
+    const asset =
+        'https://github.com/KuroJay246/StudyShift/releases/download/v0.4.2/app-personal-release.apk';
+    const cdn =
+        'https://release-assets.githubusercontent.com/github-production-release-asset/1447645190/b9b380b6-32fd-43e2-b099-78a966648199?sig=test';
+    final bytes = utf8.encode('synthetic APK bytes');
+
+    Future<AndroidUpdateCheckResult> check(Map<String, Object?> changes) {
+      final feed = _manifest(versionCode: 62003)
+        ..['githubStable'] = {
+          ..._manifest(apkUrl: asset),
+          'status': 'Stable release',
+          ...changes,
+        };
+      return AndroidUpdateService(
+        client: MockClient((request) async => _jsonResponse(feed, request)),
+        updateDirectory: Directory.systemTemp,
+      ).check(installed: _installed(), sdk: 36, supportedAbis: ['arm64-v8a']);
+    }
+
+    test(
+      'newer pinned GitHub build supersedes the legacy Drive entry',
+      () async {
+        final result = await check({});
+        expect(result.status, AndroidUpdateStatus.updateAvailable);
+        expect(result.release?.apkUrl.toString(), asset);
+        for (final changes in [
+          {'version': '0.4.3'},
+          {'status': 'Preview'},
+          {'apkUrl': asset.replaceFirst('KuroJay246', 'other')},
+          {'apkUrl': '$asset?url=other'},
+          {'signingCertificateSha256': 'F' * 64},
+        ]) {
+          expect(
+            (await check(changes)).status,
+            AndroidUpdateStatus.feedUnavailable,
+          );
+        }
+      },
+    );
+
+    test(
+      'accepts only a matching GitHub repository redirect and digest',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('ss-gh-');
+        addTearDown(() => dir.delete(recursive: true));
+        for (final target in [
+          cdn,
+          cdn.replaceFirst('1447645190', '999'),
+          cdn.replaceFirst('https:', 'http:'),
+          cdn.replaceFirst('.com/', '.com.invalid/'),
+          cdn.replaceFirst('.com/', '.com:9999/'),
+          cdn.replaceFirst('https://', 'https://other@'),
+          asset,
+        ]) {
+          var requests = 0;
+          final service = AndroidUpdateService(
+            updateDirectory: dir,
+            client: MockClient((request) async {
+              if (++requests == 1) {
+                return http.Response(
+                  '',
+                  302,
+                  headers: {'location': target},
+                  request: request,
+                );
+              }
+              return http.Response.bytes(
+                bytes,
+                200,
+                headers: {'content-type': 'application/octet-stream'},
+                request: request,
+              );
+            }),
+          );
+          final transfer = service.download(
+            _release(apkUrl: Uri.parse(asset), bytes: bytes),
+          );
+          if (target == cdn) {
+            expect(await (await transfer).readAsBytes(), bytes);
+            expect(requests, 2);
+          } else {
+            await expectLater(transfer, throwsFormatException);
+            expect(requests, 1);
+          }
+        }
+      },
+    );
+  });
+
   group('AndroidUpdateService.check', () {
     test('uses the pinned StudyShift release feed', () {
       expect(

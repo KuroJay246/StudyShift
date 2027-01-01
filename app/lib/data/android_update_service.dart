@@ -111,7 +111,7 @@ class AndroidUpdateService {
         response.stream,
         timeout: _remainingManifestReadTime(stopwatch),
       );
-      final release = AndroidReleaseManifest.parse(jsonDecode(body));
+      final release = _selectStableRelease(jsonDecode(body));
       if (release.apkSizeBytes > maximumApkBytes) {
         return const AndroidUpdateCheckResult(
           AndroidUpdateStatus.incompatibleRelease,
@@ -147,6 +147,42 @@ class AndroidUpdateService {
       );
     }
   }
+
+  // Existing Android clients only understand the Drive entry. New clients
+  // also read an optional, fully specified release from the same pinned feed.
+  static AndroidReleaseManifest _selectStableRelease(Object? feed) {
+    final legacy = AndroidReleaseManifest.parse(feed);
+    if (feed is! Map || !feed.containsKey('githubStable')) return legacy;
+    final entry = feed['githubStable'];
+    final stable = AndroidReleaseManifest.parse(entry);
+    if (entry is! Map ||
+        entry['status'] != 'Stable release' ||
+        !_isGitHubRelease(stable) ||
+        stable.signingCertificateSha256 != legacy.signingCertificateSha256 ||
+        (stable.versionCode == legacy.versionCode &&
+            (stable.apkSha256 != legacy.apkSha256 ||
+                stable.version != legacy.version))) {
+      throw const FormatException('Conflicting Stable release metadata.');
+    }
+    return stable.isNewerThan(legacy.versionCode) ? stable : legacy;
+  }
+
+  static bool _isGitHubRelease(AndroidReleaseManifest release) =>
+      release.apkUrl.toString() ==
+      'https://github.com/KuroJay246/StudyShift/releases/download/'
+      'v${release.version}/app-personal-release.apk';
+
+  // GitHub redirects to a signed asset scoped to the StudyShift repository ID.
+  static bool _isGitHubAsset(Uri uri) =>
+      uri.scheme == 'https' &&
+      uri.host == 'release-assets.githubusercontent.com' &&
+      uri.port == 443 &&
+      uri.userInfo.isEmpty &&
+      !uri.hasFragment &&
+      RegExp(
+        r'^/github-production-release-asset/1447645190/'
+        r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$',
+      ).hasMatch(uri.path);
 
   Duration _remainingManifestReadTime(Stopwatch stopwatch) {
     final remaining = manifestReadTimeout - stopwatch.elapsed;
@@ -198,9 +234,8 @@ class AndroidUpdateService {
   }) async {
     final uri = release.apkUrl;
     final fileId = _driveFileId(uri);
-    if (!_isAllowedDriveUrl(uri) ||
-        fileId == null ||
-        release.apkSizeBytes > maximumApkBytes) {
+    final github = _isGitHubRelease(release);
+    if ((!github && fileId == null) || release.apkSizeBytes > maximumApkBytes) {
       throw const FormatException('The APK download source is not supported.');
     }
     if (cancellation?.isCancelled ?? false) {
@@ -234,8 +269,9 @@ class AndroidUpdateService {
           throw const UpdateDownloadCancelled();
         }
         final responseUri = response.request?.url ?? currentUri;
-        if (!_isAllowedDriveUrl(responseUri) ||
-            _driveFileId(responseUri) != fileId) {
+        if (github
+            ? responseUri != currentUri
+            : _driveFileId(responseUri) != fileId) {
           throw const FormatException(
             'The APK download location could not be verified.',
           );
@@ -248,7 +284,10 @@ class AndroidUpdateService {
             );
           }
           final nextUri = currentUri.resolve(location);
-          if (!_isAllowedDriveUrl(nextUri) || _driveFileId(nextUri) != fileId) {
+          await response.stream.listen(null).cancel();
+          if (github
+              ? redirects != 0 || !_isGitHubAsset(nextUri)
+              : _driveFileId(nextUri) != fileId) {
             throw const FormatException(
               'The APK download location could not be verified.',
             );
@@ -262,7 +301,7 @@ class AndroidUpdateService {
             .first
             .trim()
             .toLowerCase();
-        if (contentType == 'text/html') {
+        if (contentType == 'text/html' && fileId != null) {
           if (confirmedWarning || response.statusCode != HttpStatus.ok) {
             throw const FormatException(
               'Google Drive did not provide the APK file.',
@@ -280,7 +319,7 @@ class AndroidUpdateService {
         if (contentType != 'application/octet-stream' &&
             contentType != 'application/vnd.android.package-archive') {
           throw const FormatException(
-            'Google Drive did not provide a verified APK file.',
+            'The download did not provide a verified APK file.',
           );
         }
         if (!_validFullFileResponse(response, release.apkSizeBytes)) {
