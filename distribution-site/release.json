@@ -27,10 +27,10 @@
     "schemaVersion": 2,
     "available": true,
     "status": "Stable release",
-    "version": "0.5.4",
+    "version": "0.5.5",
     "releaseDate": "2027-01-01",
     "applicationId": "app.shiftstudy.mobile",
-    "versionCode": 62281,
+    "versionCode": 62282,
     "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
     "minimumSdk": 26,
     "architectures": [
@@ -38,13 +38,13 @@
       "armeabi-v7a",
       "x86_64"
     ],
-    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.4/app-personal-release.apk",
-    "apkSha256": "67edecc1f7920897956c3f6d150639dbf5a7140a7ba4b4e98b9272b78dd37da7",
-    "apkSizeBytes": 59868662,
+    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.5/app-personal-release.apk",
+    "apkSha256": "0f2be5832f17abb38028f2e58408aedb25aab5a6847850ef0043063afc013965",
+    "apkSizeBytes": 60068306,
     "compatibilityNotice": "Android 8.0 or newer.",
     "releaseNotes": [
-      "Smart Import separates more shift legend headings from employee rows, including adjacent panels. Confirm flagged spellings and printed shift times before saving.",
-      "Unreviewed staff may remain excluded from coworker links. Existing records are not reimported automatically."
+      "Smart Import keeps printed roster columns and scan evidence separate. Preview the PDF, check flagged names and codes, and confirm dated coworkers before saving.",
+      "Improved large draft recovery, weekly spreadsheet timetables, exam times, weather validation and widget refresh. Existing rosters remain unchanged until you review an import."
     ]
   }
 }
