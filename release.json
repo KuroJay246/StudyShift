@@ -22,5 +22,30 @@
     "Review changes to saved Work Directory descriptions and references before replacing them. Existing saved descriptions stay as they are until you edit or replace them.",
     "Weather settings keep location recovery available when permission is denied. You can also choose a fixed place.",
     "Improved widget refresh scheduling, older shift labels, and readability of long import headings at larger text sizes."
-  ]
+  ],
+  "githubStable": {
+    "schemaVersion": 2,
+    "available": true,
+    "status": "Stable release",
+    "version": "0.5.7",
+    "releaseDate": "2027-01-01",
+    "applicationId": "app.shiftstudy.mobile",
+    "versionCode": 62284,
+    "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
+    "minimumSdk": 26,
+    "architectures": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86_64"
+    ],
+    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.7/app-personal-release.apk",
+    "apkSha256": "a66a52393eedb3379483e4035d8b686c94cde2faeffcaf1eb3ec534728516889",
+    "apkSizeBytes": 60170174,
+    "compatibilityNotice": "Android 8.0 or newer.",
+    "releaseNotes": [
+      "Today has a new Add action when the day is empty. Dark cards, work filters, shift details, hours and widget setup are easier to read.",
+      "Smart Import separates shift codes, times and alternate readings. Review hours and coworkers before saving eligible corrected shifts. Clear day-off marks no longer block otherwise valid code changes.",
+      "App updates now check GitHub Stable directly and verify the release details before downloading."
+    ]
+  }
 }
