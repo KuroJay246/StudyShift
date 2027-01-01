@@ -30,6 +30,23 @@ bool isRosterLegendHeading(String text) =>
     rosterLegendSectionHeadings.contains(text) ||
     RegExp(r'^SHI[FE]TLEGEND$').hasMatch(text.replaceAll(' ', ''));
 
+// Several definition panels can share the calendar header. Require the
+// whole side strip to be headings so a note cannot hide roster evidence.
+bool isRosterLegendStrip(String text) {
+  if (isRosterLegendHeading(text)) return true;
+  if (text.isEmpty) return false;
+  final words = text.split(' ');
+  var start = 0;
+  for (var end = 1; end <= words.length; end++) {
+    // Even a character-by-character split of SHIFT LEGEND has 11 words.
+    if (end - start > 11) return false;
+    if (isRosterLegendHeading(words.sublist(start, end).join(' '))) {
+      start = end;
+    }
+  }
+  return start == words.length;
+}
+
 enum RecognitionSource {
   unknown,
   pdfText,
@@ -2682,7 +2699,7 @@ class RosterGridImportParser {
       rows[headerIndex].where((token) => token.centerX > cells.last.$2),
     );
     final body = rows.skip(headerIndex + 1);
-    final staffRows = isRosterLegendHeading(sideHeading)
+    final staffRows = isRosterLegendStrip(sideHeading)
         ? _groupRows(
             body
                 .expand((row) => row)

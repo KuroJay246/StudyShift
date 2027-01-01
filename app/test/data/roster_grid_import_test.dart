@@ -481,7 +481,21 @@ void main() {
     }
   });
 
-  for (final heading in ['SHIFT LEGEND', 'SHIFT DEFINITIONS', 'WORK CODE LEGEND', 'SHIET LEGEND']) {
+  test('side legend strips require complete headings and no other text', () {
+    expect(isRosterLegendStrip('SHI FT LEGEND WORK CODE LEGEND'), isTrue);
+    expect(isRosterLegendStrip('SEE SHIFT LEGEND BELOW'), isFalse);
+    expect(isRosterLegendStrip('SHIFT LEGEND 17'), isFalse);
+    expect(isRosterLegendStrip('SHIFT LEGEND SHIFT'), isFalse);
+    expect(isRosterLegendStrip(''), isFalse);
+  });
+
+  for (final heading in [
+    'SHIFT LEGEND',
+    'SHIFT DEFINITIONS',
+    'WORK CODE LEGEND',
+    'SHIET LEGEND',
+    'SHIFT LEGEND | SHIFT DEFINITIONS',
+  ]) {
     test('a side legend cannot split one staff name across two rows ($heading)', () {
       final tokens = _gridWithMissedHeaders({})
         ..removeWhere((word) => word.text.startsWith('Synthetic Staff'));
@@ -501,12 +515,20 @@ void main() {
           bottom: .095,
         ),
         OcrTextToken(
-          text: heading.split(' ').skip(1).join(' '),
+          text: heading.split(' | ').first.split(' ').skip(1).join(' '),
           left: .73,
           right: .8,
           top: .08,
           bottom: .095,
         ),
+        if (heading.contains(' | '))
+          OcrTextToken(
+            text: heading.split(' | ').last,
+            left: .82,
+            right: .98,
+            top: .08,
+            bottom: .095,
+          ),
         OcrTextToken(text: 'DA', left: .65, right: .69, top: .129, bottom: .144),
         OcrTextToken(text: 'Alex', left: .01, right: .04, top: .14, bottom: .155),
         OcrTextToken(
