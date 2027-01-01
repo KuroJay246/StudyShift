@@ -3735,7 +3735,9 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
           );
 
     return AlertDialog(
-      scrollable: compact,
+      // Keep the same EditableText subtree while the keyboard animates.
+      // Switching scrollable at the compact breakpoint drops input focus.
+      scrollable: true,
       insetPadding: compact
           ? const EdgeInsets.all(8)
           : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
@@ -3745,259 +3747,254 @@ class _OvertimeHoursDialogState extends State<_OvertimeHoursDialog> {
             : ((widget.current?.minutes ?? 0) > 0 ? 'Edit overtime' : 'Log overtime'),
       ),
       content: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: 400,
-          maxHeight: compact ? double.infinity : mediaQuery.size.height * .58,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                isCallOut
-                    ? 'Call-out this extra time is for'
-                    : 'Shift this overtime is for',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isCallOut
+                  ? 'Call-out this extra time is for'
+                  : 'Shift this overtime is for',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-              const SizedBox(height: 6),
-              Card(
-                margin: EdgeInsets.zero,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                  title: Text(widget.shift.title),
-                  subtitle: Text(
-                    [
-                      if (widget.shift.code?.isNotEmpty == true)
-                        widget.shift.code!,
-                      widget.dateLabel,
-                      for (final interval in widget.shift.intervals)
-                        formatInterval(
-                          interval,
-                          use24Hour: widget.use24Hour,
-                          relativeToOccurrence: true,
-                        ),
-                      '${_hoursText(WorkHoursSummary.sumIntervalMinutes(widget.shift.intervals))} rostered',
-                    ].join(' · '),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Extra time worked',
-                style: Theme.of(context).textTheme.titleSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                widget.fromSavedIntervals
-                    ? 'Saved actual intervals already include the time worked. Logging extra does not extend them.'
-                    : widget.trackedMinutes != null
-                    ? '${_hoursText(widget.trackedMinutes!)} tracked. Extra time is classified separately and is not added to tracked hours.'
-                    : widget.pendingHours
-                    ? 'Extra time stays pending until you confirm the work.'
-                    : 'For double day, leave extra time blank unless you worked longer.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _hoursController,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Hours',
-                        hintText: '0',
-                        errorText: _error,
+            ),
+            const SizedBox(height: 6),
+            Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                title: Text(widget.shift.title),
+                subtitle: Text(
+                  [
+                    if (widget.shift.code?.isNotEmpty == true)
+                      widget.shift.code!,
+                    widget.dateLabel,
+                    for (final interval in widget.shift.intervals)
+                      formatInterval(
+                        interval,
+                        use24Hour: widget.use24Hour,
+                        relativeToOccurrence: true,
                       ),
-                      onChanged: (_) => setState(() => _error = null),
-                      onSubmitted: (_) => _save(),
+                    '${_hoursText(WorkHoursSummary.sumIntervalMinutes(widget.shift.intervals))} rostered',
+                  ].join(' · '),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Extra time worked',
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              widget.fromSavedIntervals
+                  ? 'Saved actual intervals already include the time worked. Logging extra does not extend them.'
+                  : widget.trackedMinutes != null
+                  ? '${_hoursText(widget.trackedMinutes!)} tracked. Extra time is classified separately and is not added to tracked hours.'
+                  : widget.pendingHours
+                  ? 'Extra time stays pending until you confirm the work.'
+                  : 'For double day, leave extra time blank unless you worked longer.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _hoursController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Hours',
+                      hintText: '0',
+                      errorText: _error,
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _minutesController,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Minutes',
-                        hintText: '0–59',
-                      ),
-                      onChanged: (_) => setState(() => _error = null),
-                      onSubmitted: (_) => _save(),
-                    ),
-                  ),
-                ],
-              ),
-              if (preview == null && callOut == null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Hours breakdown',
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        invalidDuration
-                            ? 'Use 0–59 minutes and a total of up to 24 hours.'
-                            : 'Enter any extra time that is not already in your tracked work time.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
+                    onChanged: (_) => setState(() => _error = null),
+                    onSubmitted: (_) => _save(),
                   ),
                 ),
-              ] else ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Hours breakdown',
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 8),
-                      _OvertimeSummaryRow(
-                        label: isCallOut
-                            ? 'Scheduled call-out hours'
-                            : 'Daily base for this employer',
-                        value: _hoursText(scheduledMinutes),
-                      ),
-                      _OvertimeSummaryRow(
-                        label: isCallOut
-                            ? 'Extra time logged'
-                            : 'Daily extra including this entry',
-                        value: _hoursText(combinedDailyOvertimeMinutes),
-                      ),
-                      if (callOut != null) ...[
-                        if (callOut.doubleDayMinutes > 0)
-                          _OvertimeSummaryRow(
-                            label: 'Double day at 2\u00d7',
-                            value: _hoursText(callOut.doubleDayMinutes),
-                          ),
-                        const Divider(height: 16),
-                        if (widget.trackedMinutes == null && !widget.pendingHours)
-                          Text(
-                            _callOutEstimateSource(parsedMinutes ?? 0),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        _OvertimeSummaryRow(
-                          label: widget.fromSavedIntervals
-                              ? 'Recorded total'
-                              : widget.trackedMinutes != null
-                              ? 'Tracked total'
-                              : widget.pendingHours
-                              ? 'Estimated total'
-                              : 'Total hours',
-                          value: _hoursText(callOut.totalMinutes),
-                          emphasized: true,
-                        ),
-                        if (callOut.doubleDayMinutes > 0 && callOut.atCallOutRate > 0)
-                          _OvertimeSummaryRow(
-                            label: callOutRateLabel(widget.overtimeMultiplier),
-                            value: _hoursText(callOut.atCallOutRate),
-                          ),
-                        if (callOut.doubleDayMinutes == 0)
-                          Text('${callOutRateLabel(widget.overtimeMultiplier)} from the first hour. No top-up applies.'),
-                      ] else if (preview != null) ...[
-                        _OvertimeSummaryRow(
-                          label: 'Daily extra credit preview',
-                          value: _hoursText(preview.creditedAdditionalMinutes),
-                        ),
-                        if (widget.standardDayMinutes != null) ...[
-                          Text(
-                            'Top-up fills the gap to ${_hoursText(widget.standardDayMinutes!)} at your regular rate.',
-                          ),
-                          _OvertimeSummaryRow(
-                            label: 'Standard-rate top-up',
-                            value: _hoursText(preview.standardRateTopUpMinutes),
-                          ),
-                          _OvertimeSummaryRow(
-                            label:
-                                '${overtimeRateName(widget.overtimeMultiplier)} overtime',
-                            value: _hoursText(preview.premiumEligibleMinutes),
-                          ),
-                          const Divider(height: 16),
-                          _OvertimeSummaryRow(
-                            label: 'Total hours credited',
-                            value: _hoursText(preview.totalCreditedMinutes),
-                            emphasized: true,
-                          ),
-                        ],
-                      ],
-                    ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _minutesController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Minutes',
+                      hintText: '0–59',
+                    ),
+                    onChanged: (_) => setState(() => _error = null),
+                    onSubmitted: (_) => _save(),
                   ),
                 ),
               ],
+            ),
+            if (preview == null && callOut == null) ...[
               const SizedBox(height: 12),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                childrenPadding: const EdgeInsets.only(bottom: 8),
-                initiallyExpanded: false,
-                title: const Text('Optional details'),
-                subtitle: const Text(
-                  'Double day, meal allowance and supervisor',
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                children: [
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Double day'),
-                    subtitle: Text(
-                      _doubleDay
-                          ? '${_hoursText(widget.doubleDayMinutes)} at 2\u00d7 pay. Extra time stays separate.'
-                          : 'Double the rate for this shift only.',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Hours breakdown',
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    value: _doubleDay,
-                    onChanged: (value) => setState(() {
-                      _doubleDay = value ?? false;
-                      _error = null;
-                    }),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _supervisorController,
-                    decoration: const InputDecoration(labelText: 'Supervisor'),
-                  ),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Meal allowance received'),
-                    value: _mealAllowanceReceived,
-                    onChanged: (value) => setState(() {
-                      _mealAllowanceReceived = value ?? false;
-                      _error = null;
-                    }),
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    Text(
+                      invalidDuration
+                          ? 'Use 0–59 minutes and a total of up to 24 hours.'
+                          : 'Enter any extra time that is not already in your tracked work time.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Hours breakdown',
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 8),
+                    _OvertimeSummaryRow(
+                      label: isCallOut
+                          ? 'Scheduled call-out hours'
+                          : 'Daily base for this employer',
+                      value: _hoursText(scheduledMinutes),
+                    ),
+                    _OvertimeSummaryRow(
+                      label: isCallOut
+                          ? 'Extra time logged'
+                          : 'Daily extra including this entry',
+                      value: _hoursText(combinedDailyOvertimeMinutes),
+                    ),
+                    if (callOut != null) ...[
+                      if (callOut.doubleDayMinutes > 0)
+                        _OvertimeSummaryRow(
+                          label: 'Double day at 2\u00d7',
+                          value: _hoursText(callOut.doubleDayMinutes),
+                        ),
+                      const Divider(height: 16),
+                      if (widget.trackedMinutes == null && !widget.pendingHours)
+                        Text(
+                          _callOutEstimateSource(parsedMinutes ?? 0),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      _OvertimeSummaryRow(
+                        label: widget.fromSavedIntervals
+                            ? 'Recorded total'
+                            : widget.trackedMinutes != null
+                            ? 'Tracked total'
+                            : widget.pendingHours
+                            ? 'Estimated total'
+                            : 'Total hours',
+                        value: _hoursText(callOut.totalMinutes),
+                        emphasized: true,
+                      ),
+                      if (callOut.doubleDayMinutes > 0 && callOut.atCallOutRate > 0)
+                        _OvertimeSummaryRow(
+                          label: callOutRateLabel(widget.overtimeMultiplier),
+                          value: _hoursText(callOut.atCallOutRate),
+                        ),
+                      if (callOut.doubleDayMinutes == 0)
+                        Text('${callOutRateLabel(widget.overtimeMultiplier)} from the first hour. No top-up applies.'),
+                    ] else if (preview != null) ...[
+                      _OvertimeSummaryRow(
+                        label: 'Daily extra credit preview',
+                        value: _hoursText(preview.creditedAdditionalMinutes),
+                      ),
+                      if (widget.standardDayMinutes != null) ...[
+                        Text(
+                          'Top-up fills the gap to ${_hoursText(widget.standardDayMinutes!)} at your regular rate.',
+                        ),
+                        _OvertimeSummaryRow(
+                          label: 'Standard-rate top-up',
+                          value: _hoursText(preview.standardRateTopUpMinutes),
+                        ),
+                        _OvertimeSummaryRow(
+                          label:
+                              '${overtimeRateName(widget.overtimeMultiplier)} overtime',
+                          value: _hoursText(preview.premiumEligibleMinutes),
+                        ),
+                        const Divider(height: 16),
+                        _OvertimeSummaryRow(
+                          label: 'Total hours credited',
+                          value: _hoursText(preview.totalCreditedMinutes),
+                          emphasized: true,
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
               ),
             ],
-          ),
+            const SizedBox(height: 12),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              initiallyExpanded: false,
+              title: const Text('Optional details'),
+              subtitle: const Text(
+                'Double day, meal allowance and supervisor',
+              ),
+              children: [
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Double day'),
+                  subtitle: Text(
+                    _doubleDay
+                        ? '${_hoursText(widget.doubleDayMinutes)} at 2\u00d7 pay. Extra time stays separate.'
+                        : 'Double the rate for this shift only.',
+                  ),
+                  value: _doubleDay,
+                  onChanged: (value) => setState(() {
+                    _doubleDay = value ?? false;
+                    _error = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _supervisorController,
+                  decoration: const InputDecoration(labelText: 'Supervisor'),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Meal allowance received'),
+                  value: _mealAllowanceReceived,
+                  onChanged: (value) => setState(() {
+                    _mealAllowanceReceived = value ?? false;
+                    _error = null;
+                  }),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
       actions: [
