@@ -27,10 +27,10 @@
     "schemaVersion": 2,
     "available": true,
     "status": "Stable release",
-    "version": "0.5.8",
+    "version": "0.5.9",
     "releaseDate": "2027-01-01",
     "applicationId": "app.shiftstudy.mobile",
-    "versionCode": 62285,
+    "versionCode": 62286,
     "signingCertificateSha256": "31d5ddc387f6511257d40be366fd1b08260f71048873b4eb7c51d19a409bc31e",
     "minimumSdk": 26,
     "architectures": [
@@ -38,13 +38,14 @@
       "armeabi-v7a",
       "x86_64"
     ],
-    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.8/app-personal-release.apk",
-    "apkSha256": "2018ca2ae6170cc29c7f398ff7fa9e8084e61fdc1fc87033f663eaf23dab420e",
-    "apkSizeBytes": 60170114,
+    "apkUrl": "https://github.com/KuroJay246/StudyShift/releases/download/v0.5.9/app-personal-release.apk",
+    "apkSha256": "c49fa59226d23ff7ec846366c9528cf47b05f7a4495e12a1a61fb91a649dafb4",
+    "apkSizeBytes": 60259630,
     "compatibilityNotice": "Android 8.0 or newer.",
     "releaseNotes": [
-      "Fixed the keyboard closing when entering overtime hours or minutes for shifts and call-outs.",
-      "You can enter, edit and save overtime without losing focus when the keyboard opens. Existing records and pay calculations are unchanged."
+      "Work hours and Shift detail now show the double-day equivalent separately from extra time. The overtime keyboard fix is included.",
+      "Improved weather refresh, widget privacy, Plans filtering and opening events while editing.",
+      "Simplified coworker details and improved roster review for conflicting text and dated assignments."
     ]
   }
 }
