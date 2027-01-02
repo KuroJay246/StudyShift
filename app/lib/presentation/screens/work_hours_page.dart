@@ -192,15 +192,15 @@ class _TrackedCredit extends StatelessWidget {
             if (row.fact.pending)
               const Text('Work so far only. Not submitted or approved.'),
             if (row.creditedOutside case final credit?)
-              _HoursRow(label: 'Additional hours credited', minutes: credit),
+              WorkHoursRow(label: 'Additional hours credited', minutes: credit),
             if (row.ordinaryTopUp case final topUp?) ...[
-              _HoursRow(label: 'Standard-rate top-up', minutes: topUp),
+              WorkHoursRow(label: 'Standard-rate top-up', minutes: topUp),
               if (topUp > 0)
                 Text(
                   'Regular payable hours already include this top-up.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
-              _HoursRow(
+              WorkHoursRow(
                 label: 'Overtime from extra',
                 minutes: row.overtimeOutside!,
               ),
@@ -208,9 +208,9 @@ class _TrackedCredit extends StatelessWidget {
             if (row.classified) ...[
               const Divider(),
               for (final e in row.minutes.entries)
-                _HoursRow(label: '${e.key.label} payable', minutes: e.value),
+                WorkHoursRow(label: '${e.key.label} payable', minutes: e.value),
               const Divider(height: 20),
-              _HoursRow(
+              WorkHoursRow(
                 label: 'Total payable base',
                 minutes: row.base!,
                 emphasized: true,
@@ -262,6 +262,7 @@ class WorkHoursPage extends StatelessWidget {
     required this.dailySummary,
     this.overtimeMultiplier = 1.5,
     this.pendingMinutes = 0,
+    this.doubleDay = false,
     super.key,
   });
 
@@ -277,6 +278,7 @@ class WorkHoursPage extends StatelessWidget {
   final WorkHoursSummary? dailySummary;
   final double overtimeMultiplier;
   final int pendingMinutes;
+  final bool doubleDay;
 
   @override
   Widget build(BuildContext context) {
@@ -341,11 +343,11 @@ class WorkHoursPage extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Column(
                 children: [
-                  _HoursRow(
+                  WorkHoursRow(
                     label: 'Rostered hours',
                     minutes: view?.fact.scheduledMinutes ?? rosteredMinutes,
                   ),
-                  _HoursRow(
+                  WorkHoursRow(
                     label:
                         actual == null && estimatedMinutes == null && logged > 0
                         ? 'Pending extra'
@@ -353,29 +355,29 @@ class WorkHoursPage extends StatelessWidget {
                     minutes: logged,
                   ),
                   if (tracking != null) ...[
-                    _HoursRow(
+                    WorkHoursRow(
                       label: 'Worked within roster',
                       minutes: tracking.inside,
                     ),
-                    _HoursRow(
+                    WorkHoursRow(
                       label: 'Worked outside roster',
                       minutes: tracking.outside,
                     ),
                     if (view!.fact.pending)
-                      _HoursRow(
+                      WorkHoursRow(
                         label: 'Remaining scheduled',
                         minutes: tracking.remaining,
                       ),
                   ],
                   const Divider(height: 20),
                   if (actual != null)
-                    _HoursRow(
+                    WorkHoursRow(
                       label: 'Total actual hours worked',
                       minutes: actual,
                       emphasized: true,
                     )
                   else if (estimatedMinutes != null) ...[
-                    _HoursRow(
+                    WorkHoursRow(
                       label: 'Estimated hours worked',
                       minutes: estimatedMinutes!,
                       emphasized: true,
@@ -388,6 +390,13 @@ class WorkHoursPage extends StatelessWidget {
                     ),
                   ] else
                     const Text('Actual hours pending confirmation'),
+                  if (doubleDay)
+                    DoubleDayEquivalent(
+                      baseMinutes: doubleDayBaseMinutes(
+                        scheduledMinutes: view?.fact.scheduledMinutes ?? rosteredMinutes,
+                        actualMinutes: actual,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -419,26 +428,26 @@ class WorkHoursPage extends StatelessWidget {
                       )
                     : Column(
                         children: [
-                          _HoursRow(
-                            label: 'Regular hours',
+                          WorkHoursRow(
+                            label: doubleDay ? 'Base hours' : 'Regular hours',
                             minutes: dailySummary!.regularMinutes,
                           ),
-                          _HoursRow(
+                          WorkHoursRow(
                             label: trackedOnly
                                 ? 'Credit from logged extra'
                                 : 'Additional hours credited',
                             minutes: dailySummary!.creditedAdditionalMinutes,
                           ),
-                          _HoursRow(
+                          WorkHoursRow(
                             label: 'Standard-rate top-up',
                             minutes: dailySummary!.standardRateTopUpMinutes,
                           ),
-                          _HoursRow(
+                          WorkHoursRow(
                             label: overtimeRateHoursLabel(overtimeMultiplier),
                             minutes: dailySummary!.premiumEligibleMinutes,
                           ),
                           const Divider(height: 20),
-                          _HoursRow(
+                          WorkHoursRow(
                             label: 'Total credited working hours',
                             minutes: dailySummary!.totalCreditedMinutes,
                             emphasized: true,
@@ -512,7 +521,7 @@ class WorkHoursPage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _HoursRow(
+                    WorkHoursRow(
                       label: 'Training hours',
                       minutes: trainingMinutes,
                     ),
@@ -528,8 +537,36 @@ class WorkHoursPage extends StatelessWidget {
   }
 }
 
-class _HoursRow extends StatelessWidget {
-  const _HoursRow({
+/// Only the eligible shift portion is doubled. The extra-time rate and
+/// physical duration are independent of this comparison.
+class DoubleDayEquivalent extends StatelessWidget {
+  const DoubleDayEquivalent({required this.baseMinutes, super.key});
+
+  final int baseMinutes;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 16),
+        WorkHoursRow(
+          label: 'Double day · ${_formatHours(baseMinutes)} × 2',
+          minutes: doubleDayPayMinutes(baseMinutes),
+          emphasized: true,
+        ),
+        Text(
+          'Normal-pay equivalent, excluding extra time',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+class WorkHoursRow extends StatelessWidget {
+  const WorkHoursRow({
+    super.key,
     required this.label,
     required this.minutes,
     this.emphasized = false,

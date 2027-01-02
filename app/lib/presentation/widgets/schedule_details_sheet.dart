@@ -2176,6 +2176,7 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                             onTap: () => Navigator.of(context).push<void>(
                               MaterialPageRoute(
                                 builder: (_) => WorkHoursPage(
+                                  doubleDay: overtimeAdjustment?.doubleDay == true,
                                   trackedItemId: workSession == null
                                       ? null
                                       : detailItem.id,
@@ -2339,6 +2340,7 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                         clipBehavior: Clip.antiAlias,
                         child: ExpansionTile(
                           leading: const Icon(Icons.receipt_long_outlined),
+                          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
                           title: const Text('Overtime details'),
                           subtitle: Text(
                             [
@@ -2376,42 +2378,29 @@ class _ScheduleDetailsPageState extends ConsumerState<_ScheduleDetailsPage> {
                                 Text(
                                   'Daily preview includes ${_hoursText(preview.pendingMinutes)} awaiting confirmation',
                                 ),
-                              _OvertimeDetailLine(
+                              WorkHoursRow(
                                 label: 'Additional hours credited',
-                                value: _hoursText(
-                                  hoursSummary.creditedAdditionalMinutes,
-                                ),
+                                minutes: hoursSummary.creditedAdditionalMinutes,
                               ),
                               if (hoursSummary.standardDayMinutes != null) ...[
-                                _OvertimeDetailLine(
+                                WorkHoursRow(
                                   label: 'Standard-rate top-up',
-                                  value: _hoursText(
-                                    hoursSummary.standardRateTopUpMinutes,
-                                  ),
+                                  minutes: hoursSummary.standardRateTopUpMinutes,
                                 ),
-                                _OvertimeDetailLine(
+                                WorkHoursRow(
                                   label: overtimeRateHoursLabel(
                                     overtimeMultiplier,
                                   ),
-                                  value: _hoursText(
-                                    hoursSummary.premiumEligibleMinutes,
-                                  ),
+                                  minutes: hoursSummary.premiumEligibleMinutes,
                                 ),
-                                _OvertimeDetailLine(
+                                WorkHoursRow(
                                   label: 'Total credited working hours',
-                                  value: _hoursText(
-                                    hoursSummary.totalCreditedMinutes,
-                                  ),
+                                  minutes: hoursSummary.totalCreditedMinutes,
                                 ),
                               ],
                             ],
                             if (overtimeAdjustment.doubleDay)
-                              _OvertimeDetailLine(
-                                label: 'Equivalent at normal pay',
-                                value: _hoursText(
-                                  doubleDayPayMinutes(doubleDayMinutes),
-                                ),
-                              ),
+                              DoubleDayEquivalent(baseMinutes: doubleDayMinutes),
                             if (overtimeAdjustment.mealAllowanceReceived)
                               const _OvertimeDetailLine(
                                 label: 'Meal allowance',

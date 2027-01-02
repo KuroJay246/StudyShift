@@ -11,6 +11,36 @@ import 'package:shift_study/domain/work_overtime.dart';
 import 'package:shift_study/presentation/screens/work_hours_page.dart';
 
 void main() {
+  testWidgets('double day shows the base equivalent separately from extra time', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(
+      home: WorkHoursPage(
+        shiftTitle: 'Store cover',
+        date: CivilDate(2031, 3, 4),
+        rosteredMinutes: 480,
+        extraMinutes: 60,
+        totalMinutes: null,
+        estimatedMinutes: 540,
+        doubleDay: true,
+        trainingMinutes: 0,
+        dailySummary: WorkHoursSummary(
+          scheduledMinutes: 480,
+          overtimeMinutes: 60,
+          regularMinutes: 480,
+          premiumEligibleMinutes: 60,
+          standardDayMinutes: 480,
+        ),
+      ),
+    ));
+    expect(find.text('Double day · 8h × 2'), findsOneWidget);
+    expect(find.text('16h'), findsOneWidget);
+    expect(find.text('9h'), findsNWidgets(2));
+    expect(find.text('Normal-pay equivalent, excluding extra time'), findsOneWidget);
+    expect(find.text('Time-and-a-half hours'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('work hours stack measured values at 320dp and double text', (
     tester,
   ) async {

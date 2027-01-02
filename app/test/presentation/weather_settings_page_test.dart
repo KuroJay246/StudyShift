@@ -585,7 +585,9 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: MaterialApp(home: const WeatherSettingsPage()),
+        child: MaterialApp(
+          home: WeatherSettingsPage(clock: () => DateTime.utc(2026, 11, 14, 12)),
+        ),
       ),
     );
     await tester.pumpAndSettle();
